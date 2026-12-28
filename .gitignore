@@ -1,0 +1,27 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Node
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# 环境与密钥（绝不提交）
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# 编辑器与系统
+.DS_Store
+.idea/
+.vscode/
+*.log
+
+# 本地数据与产物
+/data/
+/tmp/
+/output/
