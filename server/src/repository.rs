@@ -1,0 +1,342 @@
+//! SQLx repositories. Missing and inaccessible resources both return RowNotFound.
+use serde_json::Value;
+use sqlx::{PgPool, Result};
+use uuid::Uuid;
+
+use crate::domain::{
+    Channel, ChannelCapability, CreditAccount, CreditLedgerEntry, GenerationJob, Inspiration,
+    Lyrics, MusicGene, NewVersion, Project, Song, SongVersion,
+};
+
+#[derive(Clone, Copy)]
+pub struct Page {
+    limit: i64,
+    offset: i64,
+}
+
+impl Page {
+    pub fn new(limit: u32, offset: u32) -> Option<Self> {
+        (1..=100).contains(&limit).then_some(Self {
+            limit: limit.into(),
+            offset: offset.into(),
+        })
+    }
+}
+
+/// Constructed with the authenticated user's ID, never an owner from a request body.
+#[derive(Clone)]
+pub struct Workspace {
+    db: PgPool,
+    user_id: Uuid,
+}
+
+impl Workspace {
+    pub fn new(db: PgPool, user_id: Uuid) -> Self {
+        Self { db, user_id }
+    }
+
+    pub async fn create_project(&self, name: &str, description: &str) -> Result<Project> {
+        sqlx::query_as(
+            "INSERT INTO projects (user_id, name, description) VALUES ($1, $2, $3) RETURNING *",
+        )
+        .bind(self.user_id)
+        .bind(name)
+        .bind(description)
+        .fetch_one(&self.db)
+        .await
+    }
+
+    pub async fn project(&self, id: Uuid) -> Result<Project> {
+        sqlx::query_as("SELECT * FROM projects WHERE user_id = $1 AND id = $2")
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_one(&self.db)
+            .await
+    }
+
+    pub async fn projects(&self, page: Page) -> Result<Vec<Project>> {
+        sqlx::query_as(
+            "SELECT * FROM projects WHERE user_id = $1
+             ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
+        )
+        .bind(self.user_id)
+        .bind(page.limit)
+        .bind(page.offset)
+        .fetch_all(&self.db)
+        .await
+    }
+
+    pub async fn create_song(&self, project_id: Uuid, title: &str) -> Result<Song> {
+        sqlx::query_as(
+            "INSERT INTO songs (user_id, project_id, title)
+             SELECT user_id, id, $3 FROM projects WHERE user_id = $1 AND id = $2
+             RETURNING *",
+        )
+        .bind(self.user_id)
+        .bind(project_id)
+        .bind(title)
+        .fetch_one(&self.db)
+        .await
+    }
+
+    pub async fn song(&self, id: Uuid) -> Result<Song> {
+        sqlx::query_as("SELECT * FROM songs WHERE user_id = $1 AND id = $2")
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_one(&self.db)
+            .await
+    }
+
+    pub async fn songs(&self, project_id: Uuid, page: Page) -> Result<Vec<Song>> {
+        self.project(project_id).await?;
+        sqlx::query_as(
+            "SELECT * FROM songs WHERE user_id = $1 AND project_id = $2
+             ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4",
+        )
+        .bind(self.user_id)
+        .bind(project_id)
+        .bind(page.limit)
+        .bind(page.offset)
+        .fetch_all(&self.db)
+        .await
+    }
+
+    pub async fn create_version(&self, song_id: Uuid, input: &NewVersion) -> Result<SongVersion> {
+        let mut tx = self.db.begin().await?;
+        // Lock the song before reading MAX in a separate statement. Under READ COMMITTED
+        // a waiting writer will then see the previous writer's committed version number.
+        sqlx::query("UPDATE songs SET updated_at = clock_timestamp() WHERE user_id = $1 AND id = $2 RETURNING id")
+            .bind(self.user_id)
+            .bind(song_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let version = sqlx::query_as(
+            "INSERT INTO song_versions
+                (song_id, version_number, parent_version_id, change_summary, params, genes, created_at)
+             SELECT $1, (SELECT COALESCE(MAX(version_number), 0) + 1 FROM song_versions WHERE song_id = $1),
+                    $2, $3, $4, $5, clock_timestamp()
+             WHERE $2::uuid IS NULL OR EXISTS
+                (SELECT 1 FROM song_versions WHERE song_id = $1 AND id = $2)
+             RETURNING *",
+        )
+        .bind(song_id)
+        .bind(input.parent_version_id)
+        .bind(&input.change_summary)
+        .bind(&input.params)
+        .bind(&input.genes)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(version)
+    }
+
+    pub async fn version(&self, id: Uuid) -> Result<SongVersion> {
+        sqlx::query_as(
+            "SELECT v.* FROM song_versions v JOIN songs s ON s.id = v.song_id
+             WHERE s.user_id = $1 AND v.id = $2",
+        )
+        .bind(self.user_id)
+        .bind(id)
+        .fetch_one(&self.db)
+        .await
+    }
+
+    pub async fn versions(&self, song_id: Uuid, page: Page) -> Result<Vec<SongVersion>> {
+        self.song(song_id).await?;
+        sqlx::query_as(
+            "SELECT v.* FROM song_versions v JOIN songs s ON s.id = v.song_id
+             WHERE s.user_id = $1 AND s.id = $2
+             ORDER BY v.version_number LIMIT $3 OFFSET $4",
+        )
+        .bind(self.user_id)
+        .bind(song_id)
+        .bind(page.limit)
+        .bind(page.offset)
+        .fetch_all(&self.db)
+        .await
+    }
+
+    pub async fn create_lyrics(
+        &self,
+        version_id: Uuid,
+        sections: &Value,
+        forbidden_words: &[String],
+    ) -> Result<Lyrics> {
+        sqlx::query_as(
+            "INSERT INTO lyrics (version_id, sections, forbidden_words)
+             SELECT v.id, $3, $4 FROM song_versions v JOIN songs s ON s.id = v.song_id
+             WHERE s.user_id = $1 AND v.id = $2 RETURNING *",
+        )
+        .bind(self.user_id)
+        .bind(version_id)
+        .bind(sections)
+        .bind(forbidden_words)
+        .fetch_one(&self.db)
+        .await
+    }
+
+    pub async fn lyrics(&self, version_id: Uuid) -> Result<Lyrics> {
+        sqlx::query_as(
+            "SELECT l.* FROM lyrics l JOIN song_versions v ON l.version_id = v.id
+             JOIN songs s ON s.id = v.song_id WHERE s.user_id = $1 AND v.id = $2",
+        )
+        .bind(self.user_id)
+        .bind(version_id)
+        .fetch_one(&self.db)
+        .await
+    }
+
+    pub async fn create_music_gene(
+        &self,
+        song_id: Option<Uuid>,
+        name: &str,
+        genes: &Value,
+    ) -> Result<MusicGene> {
+        sqlx::query_as(
+            "INSERT INTO music_genes (user_id, song_id, name, genes)
+             SELECT $1, $2, $3, $4 WHERE $2::uuid IS NULL OR EXISTS
+                 (SELECT 1 FROM songs WHERE user_id = $1 AND id = $2)
+             RETURNING *",
+        )
+        .bind(self.user_id)
+        .bind(song_id)
+        .bind(name)
+        .bind(genes)
+        .fetch_one(&self.db)
+        .await
+    }
+
+    pub async fn music_gene(&self, id: Uuid) -> Result<MusicGene> {
+        sqlx::query_as("SELECT * FROM music_genes WHERE user_id = $1 AND id = $2")
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_one(&self.db)
+            .await
+    }
+
+    pub async fn create_inspiration(
+        &self,
+        kind: &str,
+        content: &str,
+        tags: &[String],
+    ) -> Result<Inspiration> {
+        sqlx::query_as(
+            "INSERT INTO inspirations (user_id, kind, content, tags) VALUES ($1, $2, $3, $4)
+             RETURNING *",
+        )
+        .bind(self.user_id)
+        .bind(kind)
+        .bind(content)
+        .bind(tags)
+        .fetch_one(&self.db)
+        .await
+    }
+
+    pub async fn inspiration(&self, id: Uuid) -> Result<Inspiration> {
+        sqlx::query_as("SELECT * FROM inspirations WHERE user_id = $1 AND id = $2")
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_one(&self.db)
+            .await
+    }
+
+    pub async fn credit_account(&self) -> Result<CreditAccount> {
+        sqlx::query("INSERT INTO credit_accounts (user_id) VALUES ($1) ON CONFLICT DO NOTHING")
+            .bind(self.user_id)
+            .execute(&self.db)
+            .await?;
+        sqlx::query_as("SELECT * FROM credit_accounts WHERE user_id = $1")
+            .bind(self.user_id)
+            .fetch_one(&self.db)
+            .await
+    }
+
+    // Mutations must update both the ledger and account in one transaction (S4).
+    pub async fn credit_ledger(&self, page: Page) -> Result<Vec<CreditLedgerEntry>> {
+        sqlx::query_as(
+            "SELECT * FROM credit_ledger WHERE user_id = $1
+             ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
+        )
+        .bind(self.user_id)
+        .bind(page.limit)
+        .bind(page.offset)
+        .fetch_all(&self.db)
+        .await
+    }
+
+    pub async fn create_job(
+        &self,
+        song_id: Option<Uuid>,
+        kind: &str,
+        params: &Value,
+    ) -> Result<GenerationJob> {
+        sqlx::query_as(
+            "INSERT INTO generation_jobs (user_id, song_id, kind, params)
+             SELECT $1, $2, $3, $4 WHERE $2::uuid IS NULL OR EXISTS
+                 (SELECT 1 FROM songs WHERE user_id = $1 AND id = $2)
+             RETURNING *",
+        )
+        .bind(self.user_id)
+        .bind(song_id)
+        .bind(kind)
+        .bind(params)
+        .fetch_one(&self.db)
+        .await
+    }
+
+    pub async fn job(&self, id: Uuid) -> Result<GenerationJob> {
+        sqlx::query_as("SELECT * FROM generation_jobs WHERE user_id = $1 AND id = $2")
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_one(&self.db)
+            .await
+    }
+}
+
+/// Global channel configuration is separate from user workspaces.
+pub struct Channels(pub PgPool);
+
+impl Channels {
+    pub async fn create(&self, name: &str, base_url: &str) -> Result<Channel> {
+        sqlx::query_as("INSERT INTO channels (name, base_url) VALUES ($1, $2) RETURNING *")
+            .bind(name)
+            .bind(base_url)
+            .fetch_one(&self.0)
+            .await
+    }
+
+    pub async fn get(&self, id: Uuid) -> Result<Channel> {
+        sqlx::query_as("SELECT * FROM channels WHERE id = $1")
+            .bind(id)
+            .fetch_one(&self.0)
+            .await
+    }
+
+    pub async fn add_capability(
+        &self,
+        channel_id: Uuid,
+        model: &str,
+        capability: &str,
+        params: &Value,
+    ) -> Result<ChannelCapability> {
+        sqlx::query_as(
+            "INSERT INTO channel_capabilities (channel_id, model, capability, params)
+             VALUES ($1, $2, $3, $4) RETURNING *",
+        )
+        .bind(channel_id)
+        .bind(model)
+        .bind(capability)
+        .bind(params)
+        .fetch_one(&self.0)
+        .await
+    }
+
+    pub async fn capabilities(&self, channel_id: Uuid) -> Result<Vec<ChannelCapability>> {
+        sqlx::query_as(
+            "SELECT * FROM channel_capabilities WHERE channel_id = $1 ORDER BY model, capability",
+        )
+        .bind(channel_id)
+        .fetch_all(&self.0)
+        .await
+    }
+}

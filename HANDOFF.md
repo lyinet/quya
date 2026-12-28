@@ -1,60 +1,52 @@
-# S1 工程骨架与开发基线 · 复核通过
+# S3 核心数据模型与迁移 · 开发交接
 
 ## 1. 当前总目标与验收标准
 
-按 `docs/roadmap-v1.md` 的 S1 建立可在本机启动的单仓库，要求后端检查与健康单测、前端构建、CI YAML 校验均通过，且能按开发文档复现品牌页与 API 联调。
-
-**2026-12-28 复核结论：S1 通过。** 初测发现两处问题，已修复并复测。未发现用占位实现或静态在线状态代替 S1 功能的情况。半句与 Quya Studio 在本切片仅做产品展示。
+在 S2 账户系统上新增 11 张核心表，交付 Rust 领域模型、仓储和项目、歌曲、版本的最小 REST，通过本机 PostgreSQL 迁移、真实仓储测试及工作区 Cargo 测试。2026-12-28 本地开发验收通过，待 S3 复核。
 
 ## 2. 已完成改动清单
 
-本轮修复和补测涉及以下文件。
-
-- `server/src/config.rs` 的 `Config::parse` 拒绝端口 0。修复前操作系统分配随机端口，Vite 仍指向 0。新增 `rejects_ephemeral_ports_for_the_dev_proxy`，覆盖 IPv4、IPv6 和端口上界。
-- `server/src/main.rs` 的 `openapi_describes_health_response` 补查健康模型的 `status`、`service`、`version` 三个必填字符串字段。
-- `web/src/ServiceStatus.tsx` 调用新增的 `web/src/health.ts` 中的 `isQuyaHealthy`。修复前只要状态为 ok 就会显示在线，现同时核对服务名和非空版本，允许版本升级及扩展字段。
-- 新增 `web/tests/health.test.mjs`，覆盖有效、服务不符、异常状态及缺失或错误字段。`web/package.json` 增加 Node 内置测试命令，`Makefile` 的 `test` 接入前端测试，现有 CI 自动执行。无新增依赖。
-- `README.md`、`docs/development.md` 说明页面加载时检查、失败重试、端口范围和逐项验证命令。`HANDOFF.md` 更新为本次复核结果。
-
-已逐项核对上一轮的其余实现。
-
-- `Cargo.toml`、`Cargo.lock`、`server/Cargo.toml` 管理工作区和依赖。`Config::load`、`main`、`run`、`app`、`health`、`ApiDoc` 提供配置加载、tracing、Axum、健康检查及 OpenAPI。
-- `web/package-lock.json`、`web/tsconfig.json`、`web/eslint.config.js`、`web/vite.config.ts` 配置前端工具与同源代理。`web/index.html`、`web/public/quya.svg`、`web/src/main.tsx`、`web/src/App.tsx`、`web/src/styles.css` 实现 React 品牌页和 Tailwind 样式。
-- `.env.example`、`docker-compose.yml`、`Makefile`、`.github/workflows/ci.yml` 覆盖示例配置、三服务拓扑、开发和验收入口、push 与 pull request 检查。
+- `server/migrations/0002_core.sql` 新增 projects、songs、song_versions、lyrics、music_genes、inspirations、credit_accounts、credit_ledger、generation_jobs、channels、channel_capabilities。复合外键约束项目和歌曲归属、同歌曲父版本和任务引用。版本编号、流水幂等键、能力声明有唯一约束，参数和基因使用 JSONB。保留 `0001_users.sql` 原样。
+- `server/Cargo.toml`、`Cargo.lock` 启用 SQLx JSON 和时间类型、Utoipa UUID 和时间支持。`server/build.rs` 监听迁移目录变化，重建时更新内嵌迁移。
+- `server/src/lib.rs` 导出 `domain` 和 `repository`。`server/src/domain.rs` 定义 11 张表的 SQLx FromRow 模型和手动版本输入 NewVersion。对外时间按 RFC 3339 序列化。
+- `server/src/repository.rs` 的 Workspace 隔离用户，Channels 读写全局渠道和能力，Page 控制分页。create_version 在事务中先更新并锁定歌曲，再分配版本编号，失败时回滚。credit_account 按需创建零余额账户，credit_ledger 只读。
+- `server/src/catalog.rs` 的 routes、Session、CatalogDoc 提供 9 个需登录的操作和 OpenAPI 定义。集合 GET、POST 分别使用 `/api/projects`、`/api/projects/{project_id}/songs`、`/api/songs/{song_id}/versions`，详情 GET 使用 `/api/projects/{project_id}`、`/api/songs/{song_id}`、`/api/versions/{version_id}`。
+- `server/src/main.rs` 复用 authenticated_user、ApiError::not_found，接入路由和 OpenAPI，将原有认证集成测试改用隔离数据库及随机测试数据。
+- `server/src/integration/mod.rs` 的 with_database 按用例创建临时 schema，跑完整迁移后清理。`server/src/integration/repository.rs` 覆盖 11 张表、并发写入、跨用户访问、数据库约束、重复迁移。`server/src/integration/catalog.rs` 覆盖 HTTP 合约、校验、认证、分页及 OpenAPI。
+- `.github/workflows/ci.yml` 为测试引入临时 PostgreSQL 14 服务，仅映射回环地址，并强制执行数据库用例。`README.md`、`docs/development.md` 更新启动条件、验证命令及 REST 示例。`HANDOFF.md` 替换原有 S1 交接内容。
 
 ## 3. 已运行验证与真实结果
 
-本机使用 Rust/Cargo 1.101.0、Node.js 22.24.0、npm 10.9.9。修复前后均执行了检查，以下为通过的结果。
+本机 Rust 1.101.0、PostgreSQL 14.25、Node.js 22.24.0。使用项目内工具缓存及进程注入的本地数据库凭据。以下命令均退出 0。
 
-- `npm --prefix web ci` 输出 `added 173 packages in 1m`。核对了前端锁文件与包声明。
-- 在 `server/` 执行 `cargo check`、`cargo test`、`cargo clippy --all-targets --locked -- -D warnings`、`cargo build --locked`，均退出 0。初测 3 项通过，修复后输出如下。
+- `psql -X -h 127.0.0.1 -U quya -d quya_dev` 先在事务中试跑迁移并回滚。随后实际启动编译后的后端，public 从只有版本 1 升级到版本 2。查询 `_sqlx_migrations` 返回 `1|users|t`、`2|core|t`，共 13 张表，含用户和迁移记录。再次启动正常。
+- `cargo build --locked --offline`、`make lint` 通过，含 rustfmt、严格 Clippy 和 ESLint。
+- `QUYA_RUN_DB_TESTS=1 make test` 通过，含 `cargo check --workspace --locked` 和 `cargo test --workspace --locked`。最后一次实测输出如下。
 
 ```text
-test config::tests::parses_bind_address_and_rejects_invalid_config ... ok
-test config::tests::rejects_ephemeral_ports_for_the_dev_proxy ... ok
-test tests::health_returns_ok_and_version ... ok
-test tests::openapi_describes_health_response ... ok
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.48s
+# pass 3
+# fail 0
+✓ 19 modules transformed.
+✓ built in 677ms
 ```
 
-- 在 `web/` 执行 `npm test`、`npm run build`、`npm run lint`，均退出 0。测试输出 `# pass 3`、`# fail 0`。TypeScript 严格检查通过，Vite 8.4.6 输出 `18 modules transformed`，HTML 0.61 kB、CSS 10.61 kB、JS 223.47 kB。
-- 根目录 `make lint`、`make test` 均退出 0，包含 `cargo fmt --all --check`、工作区 Clippy 严格检查、ESLint、Cargo 检查、两端共 7 项测试和生产构建。
-- `make dev` 和 `npm --prefix web run preview` 启动成功。用 `curl -fsS` 分别请求 3000、5173、4173 的 `/api/health`，均为 HTTP 200，正文为 `{"status":"ok","service":"quya-server","version":"0.1.0"}`。三处 `/api/openapi.json` 内容一致，OpenAPI 3.1.0 正确引用 Health 模型。POST 健康路径返回 405，未知 API 返回 404。
-- Chromium 146 + Playwright 在开发页和生产预览各检查 8 种宽度（320 至 1440 像素），四项品牌文案、布局、卡片、主题切换均通过。503、无效 JSON、异常状态、缺字段和其他服务响应均显示「连接失败」，重试可恢复。后两项修复前误报「服务在线」。
-- 分开运行 `cargo run --locked` 与 `npm --prefix web run dev -- --port 5174`，指定 API 3100，代理跟随成功。实际停掉后端再刷新显示失败，重启并点重试恢复在线。另拦截请求不返回，从刷新到失败提示实测 5.44 秒，重试恢复。测试进程已退出，所有测试端口已释放。
-- 独立进程验证配置文件、进程变量优先、tracing 路径不含查询参数及 SIGINT。错误文件、无效地址、无效日志过滤器和端口 0 均以状态 1 退出，端口 0 修复前会启动。
-- `actionlint .github/workflows/ci.yml` 退出 0。PyYAML 和 jsonschema 对工作流、Compose 校验通过。经 SHA-256 校验的独立 Compose v2.39.4 执行 `tmp/review/docker-compose --env-file .env.example config --quiet` 退出 0，服务为 postgres、server、web。
-- `git diff --check` 通过；另对未跟踪文件检查行尾与空白。原有文档保留，`LICENSE` 和 `NOTICE` 未改动。
+- 真实数据库测试中 12 个并发分支加根版本的编号为 1 至 13。用本地临时脚本 `python3 tmp/s3-smoke.py` 启动真实 HTTP 服务，注册、创建返回 201，输入错误 400，未认证 401，跨用户和跨歌曲父版本 404。16 个并发子版本的编号为 2 至 17；重启、登录、JSONB 持久化和分页复查通过。OpenAPI 3.1.0 含 7 条路径和 10 个操作（含健康检查）。服务已停止，查询确认临时 schema、测试用户、项目和版本均为 0。
+- `tmp/bin/actionlint .github/workflows/ci.yml`、PyYAML 工作流检查、`git diff --check` 和新增文件空白检查通过。初次编译的 OpenAPI 空前缀错误已通过统一嵌套到 `/api` 修复，当前无遗留失败。
+
+- S3 补测发现项目 POST 把位置数组当作对象并返回 201（预期 400）。在 `server/src/catalog.rs` 使用 JsonObject 限定顶层对象，`server/src/integration/catalog.rs` 覆盖项目、歌曲、版本三处数组输入。修复后 `QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked --offline` 通过全部 13 项。
+
+- `server/src/integration/repository.rs` 新增版本写入失败回滚和同用户跨歌曲任务关联测试。前者验证参数违反检查约束后时间戳和版本号不变，后者验证错误关联触发外键约束，同歌曲关联可读回。`QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked --offline` 最新为 15 passed，0 failed，0 ignored。
 
 ## 4. 未完成事项与下一步第一条指令
 
-1. S1 本机验收无遗留失败。调度方先执行 `git status --short -uall` 核对清单，包括未跟踪的工程文件与两份新增前端文件，再由调度方提交、推送。
-2. 推送后查看 GitHub Actions 托管结果。本机完成静态拓扑校验，未启动 Docker 容器。两项均不阻塞 S1 本地验收。
-3. 收到 S2 开发指令后，先读本文件及 `docs/roadmap-v1.md` 的 S2 小节，再开展用户与账户系统。本次未进入 S2。
+1. 下一会话先执行 `git status --short -uall`，阅读本文件和 `docs/roadmap-v1.md` 的 S3 小节，按第 2 节文件清单复核 S3。开发已完成，勿重复建表。
+2. 按 `docs/development.md` 准备本机连接和项目内缓存，执行 `QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked` 和 `make lint`。复核时优先检查用户隔离、跨歌曲父版本与并发编号。
+3. 调度方负责提交和推送并核对 GitHub Actions。未在本机启动 Docker，未验证托管 CI。收到 S4 指令后再实现积分预扣、结算、退回和幂等业务事务。
 
 ## 5. 关键约束与已排雷结论
 
-- 仅操作本项目，保密配置不入库。未执行提交或推送。复核脚本、工具与日志位于被忽略的 `tmp/review/`，工程测试和 CI 不依赖该目录。
-- 本机按 `docs/development.md` 设置项目内的 `tmp/cargo`、`tmp/rustup`、`tmp/npm` 缓存。先完成 `npm --prefix web ci`，再执行 `make lint` 和 `make test`。
-- 在根目录启动后端以加载根目录的可选配置。API 默认 3000，开发页 5173，预览 4173。Compose 数据库使用主机 5433，避免与本机 5432 冲突。
-- S1 健康检查只反映 API 响应能力，不依赖数据库和外部服务。页面加载及手动重试时检查，不做定时轮询。
+- 仅操作当前项目。未提交、未推送，未改动 LICENSE、NOTICE、Web 源码和 S2 迁移。临时冒烟脚本和缓存均位于 Git 忽略的 `tmp/`，正式测试不依赖它们。凭据通过进程配置传入，禁止输出或写入仓库。
+- 本机开发库已应用 0002，后续结构调整需新增迁移。避免用 psql 向该库重复导入文件。CI 的临时服务配置只用于独立 runner，不适用于共享环境。
+- 数据库测试优先使用 QUYA_TEST_DATABASE_URL，然后使用 QUYA_DATABASE_URL 或本机默认地址。测试角色需要在目标库创建 schema 的权限。显式设置 QUYA_RUN_DB_TESTS=1 可确保数据库不可用时报告失败。
+- S3 的最小接口提供创建、列表、详情。用户 ID 来自 access 身份。版本只追加，父版本可省略。其他资源仅有基础存储能力，后续业务流程和前端不在本轮范围内。

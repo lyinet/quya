@@ -1,0 +1,160 @@
+//! Persistent data types. Only the three public catalog resources are HTTP responses.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::FromRow;
+use time::OffsetDateTime;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+#[derive(Debug, FromRow, Serialize, ToSchema)]
+pub struct Project {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub name: String,
+    pub description: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, FromRow, Serialize, ToSchema)]
+pub struct Song {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub project_id: Uuid,
+    pub title: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, FromRow, Serialize, ToSchema)]
+pub struct SongVersion {
+    pub id: Uuid,
+    pub song_id: Uuid,
+    pub version_number: i32,
+    pub parent_version_id: Option<Uuid>,
+    pub generation_job_id: Option<Uuid>,
+    pub change_summary: String,
+    #[schema(value_type = Object)]
+    pub params: Value,
+    #[schema(value_type = Object)]
+    pub genes: Value,
+    pub model: Option<String>,
+    pub audio_url: Option<String>,
+    pub cost_credits: i64,
+    pub satisfaction: Option<i16>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+fn empty_object() -> Value {
+    serde_json::json!({})
+}
+
+/// Manual versions cannot set job results, cost or the server-assigned number.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewVersion {
+    pub parent_version_id: Option<Uuid>,
+    #[serde(default)]
+    #[schema(max_length = 2000)]
+    pub change_summary: String,
+    #[serde(default = "empty_object")]
+    #[schema(value_type = Object)]
+    pub params: Value,
+    #[serde(default = "empty_object")]
+    #[schema(value_type = Object)]
+    pub genes: Value,
+}
+
+#[derive(Debug, FromRow)]
+pub struct Lyrics {
+    pub id: Uuid,
+    pub version_id: Uuid,
+    pub sections: Value,
+    pub forbidden_words: Vec<String>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, FromRow)]
+pub struct MusicGene {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub song_id: Option<Uuid>,
+    pub name: String,
+    pub genes: Value,
+    pub actual_genes: Option<Value>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, FromRow)]
+pub struct Inspiration {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub kind: String,
+    pub content: String,
+    pub tags: Vec<String>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, FromRow)]
+pub struct CreditAccount {
+    pub user_id: Uuid,
+    pub balance: i64,
+    pub frozen: i64,
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, FromRow)]
+pub struct CreditLedgerEntry {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub kind: String,
+    pub balance_delta: i64,
+    pub frozen_delta: i64,
+    pub idempotency_key: String,
+    pub created_at: OffsetDateTime,
+}
+
+#[derive(Debug, FromRow)]
+pub struct GenerationJob {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub song_id: Option<Uuid>,
+    pub channel_id: Option<Uuid>,
+    pub kind: String,
+    pub status: String,
+    pub params: Value,
+    pub result: Option<Value>,
+    pub attempts: i32,
+    pub cost_credits: i64,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, FromRow)]
+pub struct Channel {
+    pub id: Uuid,
+    pub name: String,
+    pub base_url: String,
+    pub enabled: bool,
+    pub priority: i32,
+    pub weight: i32,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, FromRow)]
+pub struct ChannelCapability {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub model: String,
+    pub capability: String,
+    pub params: Value,
+}

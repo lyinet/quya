@@ -1,4 +1,7 @@
+mod catalog;
 mod config;
+#[cfg(test)]
+mod integration;
 
 use std::{
     error::Error,
@@ -135,6 +138,10 @@ impl ApiError {
 
     const fn unauthorized() -> Self {
         Self::new(StatusCode::UNAUTHORIZED, "unauthorized", "认证失败")
+    }
+
+    const fn not_found() -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found", "请求的资源不存在")
     }
 
     const fn conflict() -> Self {
@@ -376,12 +383,15 @@ async fn login(
     Ok(Json(issue_auth_response(&state, user)?))
 }
 
-async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<User>, ApiError> {
-    let user_id = decode_user_id(&state, bearer_token(&headers)?, "access")?;
-    let user = find_user(&state.db, user_id)
+async fn authenticated_user(state: &AppState, headers: &HeaderMap) -> Result<User, ApiError> {
+    let user_id = decode_user_id(state, bearer_token(headers)?, "access")?;
+    find_user(&state.db, user_id)
         .await?
-        .ok_or_else(ApiError::unauthorized)?;
-    Ok(Json(user))
+        .ok_or_else(ApiError::unauthorized)
+}
+
+async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<User>, ApiError> {
+    Ok(Json(authenticated_user(&state, &headers).await?))
 }
 
 async fn refresh(
@@ -397,7 +407,7 @@ async fn refresh(
 }
 
 async fn not_found() -> ApiError {
-    ApiError::new(StatusCode::NOT_FOUND, "not_found", "请求的资源不存在")
+    ApiError::not_found()
 }
 
 async fn method_not_allowed() -> ApiError {
@@ -411,6 +421,7 @@ async fn method_not_allowed() -> ApiError {
 #[derive(OpenApi)]
 #[openapi(
     paths(health),
+    nest((path = "/api", api = catalog::CatalogDoc)),
     components(schemas(
         Health,
         User,
@@ -431,6 +442,7 @@ fn router() -> Router<AppState> {
         .route("/api/auth/login", post(login))
         .route("/api/auth/me", get(me))
         .route("/api/auth/refresh", post(refresh))
+        .nest("/api", catalog::routes())
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
@@ -564,31 +576,24 @@ mod tests {
 
     #[tokio::test]
     async fn auth_flow_register_login_me_and_refresh() {
-        let database_url = std::env::var("QUYA_TEST_DATABASE_URL")
-            .or_else(|_| std::env::var("QUYA_DATABASE_URL"))
-            .unwrap_or_else(|_| "postgres://quya@127.0.0.1:5432/quya_dev".to_owned());
-        let mut options = database_url.parse::<PgConnectOptions>().unwrap();
-        if let Ok(password) = std::env::var("PGPASSWORD") {
-            options = options.password(&password);
-        }
-        let pool = match PgPoolOptions::new()
-            .max_connections(5)
-            .connect_with(options)
-            .await
-        {
-            Ok(pool) => pool,
-            Err(_) if std::env::var_os("QUYA_RUN_DB_TESTS").is_none() => return,
-            Err(_) => panic!("数据库集成测试无法连接数据库"),
-        };
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        integration::with_database(auth_flow).await;
+    }
+
+    async fn auth_flow(pool: PgPool) {
+        let password = Uuid::new_v4().to_string();
         let email = format!("s2-{}@example.test", Uuid::new_v4());
-        let state = AppState::new(pool.clone(), "test-only-key-with-32-characters!!");
+        let state = AppState::new(pool, Uuid::new_v4().to_string());
         let service = app_with_state(state);
         let register = Request::builder()
             .method("POST")
             .uri("/api/auth/register")
             .header(CONTENT_TYPE, "application/json")
-            .body(Body::from(serde_json::to_vec(&json!({"email": email, "password": "correct horse battery staple", "display_name": "测试用户"})).unwrap()))
+            .body(Body::from(
+                serde_json::to_vec(
+                    &json!({"email": email, "password": password, "display_name": "测试用户"}),
+                )
+                .unwrap(),
+            ))
             .unwrap();
         let response = service.clone().oneshot(register).await.unwrap();
         assert_eq!(response.status(), StatusCode::CREATED);
@@ -604,10 +609,7 @@ mod tests {
             .uri("/api/auth/login")
             .header(CONTENT_TYPE, "application/json")
             .body(Body::from(
-                serde_json::to_vec(
-                    &json!({"email": email, "password": "correct horse battery staple"}),
-                )
-                .unwrap(),
+                serde_json::to_vec(&json!({"email": email, "password": password})).unwrap(),
             ))
             .unwrap();
         let response = service.clone().oneshot(login).await.unwrap();
@@ -644,11 +646,5 @@ mod tests {
                 .unwrap();
         assert_ne!(refreshed["access_token"], Value::Null);
         assert_ne!(refreshed["refresh_token"], Value::Null);
-
-        sqlx::query("DELETE FROM users WHERE id = $1")
-            .bind(Uuid::parse_str(&user_id).unwrap())
-            .execute(&pool)
-            .await
-            .unwrap();
     }
 }

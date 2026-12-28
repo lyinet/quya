@@ -59,16 +59,16 @@
 
 ## 仓库状态
 
-**S1 · 工程骨架与开发基线** 已落地。`server/` 提供 Axum 健康检查与 OpenAPI 文档，`web/` 的 React 品牌页在加载时检查服务连接，失败后可手动重试。「半句」与 Quya Studio 目前为产品预览，创作功能将按 [V1 路线图](docs/roadmap-v1.md) 分片实现。
+**S3 · 核心数据模型与迁移** 已实现。后端提供账户认证和项目、歌曲、版本的创建与查询接口。Web 端已有品牌页和账户入口，创作界面与生成链路按 [V1 路线图](docs/roadmap-v1.md) 后续切片实现。
 
-安装 Rust stable、Node.js 22（≥ 22.13）和 GNU Make 后，在仓库根目录运行：
+准备 Rust stable、Node.js 22（≥ 22.13）、GNU Make 和 PostgreSQL 14，按[开发指南](docs/development.md) 配置本地数据库连接与 JWT 签名密钥后，在仓库根目录运行：
 
 ```bash
 npm --prefix web ci
 make dev
 ```
 
-打开 [曲芽音乐](http://127.0.0.1:5173)，可直接访问 [健康检查](http://127.0.0.1:3000/api/health) 和 [OpenAPI JSON](http://127.0.0.1:3000/api/openapi.json)。S1 本地启动无需数据库和 Docker。运行 `make lint`、`make test` 验证工程，详见 [开发指南](docs/development.md)。
+打开 [曲芽音乐](http://127.0.0.1:5173)，可直接访问 [健康检查](http://127.0.0.1:3000/api/health) 和 [OpenAPI JSON](http://127.0.0.1:3000/api/openapi.json)。服务启动时自动执行 SQLx 迁移，无需 Docker。运行 `make lint` 和 `QUYA_RUN_DB_TESTS=1 make test` 验证工程与数据库仓储。
 
 ## 参与贡献
 

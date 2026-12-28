@@ -1,0 +1,229 @@
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{
+        Request, StatusCode,
+        header::{AUTHORIZATION, CONTENT_TYPE},
+    },
+};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+use super::{user, with_database};
+use crate::{ApiDoc, AppState, OpenApi, app_with_state, issue_token};
+
+async fn request(
+    app: &Router,
+    token: &str,
+    path: &str,
+    payload: Option<Value>,
+    status: StatusCode,
+) -> Value {
+    let mut req = Request::builder().uri(path);
+    if !token.is_empty() {
+        req = req.header(AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let request = match payload {
+        Some(data) => req
+            .method("POST")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(data.to_string())),
+        None => req.body(Body::empty()),
+    }
+    .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), status, "{path}");
+    assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
+    let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    let value: Value = serde_json::from_slice(&body).unwrap();
+    if status.is_client_error() {
+        let code = match status {
+            StatusCode::BAD_REQUEST => "invalid_request",
+            StatusCode::UNAUTHORIZED => "unauthorized",
+            StatusCode::NOT_FOUND => "not_found",
+            _ => unreachable!(),
+        };
+        assert_eq!(value["error"]["code"], code);
+        assert!(value["error"]["message"].is_string());
+    }
+    value
+}
+
+#[test]
+fn openapi_declares_catalog_security_and_payloads() {
+    let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
+    assert_eq!(
+        doc["components"]["securitySchemes"]["bearerAuth"]["scheme"],
+        "bearer"
+    );
+    for (collection, item, model) in [
+        ("/api/projects", "/api/projects/{project_id}", "Project"),
+        (
+            "/api/projects/{project_id}/songs",
+            "/api/songs/{song_id}",
+            "Song",
+        ),
+        (
+            "/api/songs/{song_id}/versions",
+            "/api/versions/{version_id}",
+            "SongVersion",
+        ),
+    ] {
+        for (path, method, status) in [
+            (collection, "get", "200"),
+            (collection, "post", "201"),
+            (item, "get", "200"),
+        ] {
+            let operation = &doc["paths"][path][method];
+            assert_eq!(operation["security"], json!([{"bearerAuth": []}]), "{path}");
+            let schema = &operation["responses"][status]["content"]["application/json"]["schema"];
+            let reference = if method == "get" && path == collection {
+                &schema["items"]["$ref"]
+            } else {
+                &schema["$ref"]
+            };
+            assert_eq!(reference, &format!("#/components/schemas/{model}"));
+        }
+    }
+    assert_eq!(
+        doc["components"]["schemas"]["NewVersion"]["properties"]["genes"]["type"],
+        "object"
+    );
+}
+
+#[tokio::test]
+async fn catalog_create_read_list_validate_and_isolate_users() {
+    use StatusCode as S;
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        let state = AppState::new(db, Uuid::new_v4().to_string());
+        let access = issue_token(&state, owner, "access", 60).unwrap();
+        let second = issue_token(&state, other, "access", 60).unwrap();
+        let refresh = issue_token(&state, owner, "refresh", 60).unwrap();
+        let missing = issue_token(&state, Uuid::new_v4(), "access", 60).unwrap();
+        let app = app_with_state(state);
+        let projects = "/api/projects";
+        for invalid in ["", &refresh, &missing] {
+            request(&app, invalid, projects, None, S::UNAUTHORIZED).await;
+        }
+        for payload in [
+            json!({"name":"　"}),
+            json!({"name":"曲".repeat(121)}),
+            json!({"name":"项目","user_id":other}),
+        ] {
+            request(&app, &access, projects, Some(payload), S::BAD_REQUEST).await;
+        }
+        for path in [
+            "/api/projects/not-a-uuid",
+            "/api/projects?limit=0",
+            "/api/projects?limit=101",
+            "/api/projects?offset=-1",
+        ] {
+            request(&app, &access, path, None, S::BAD_REQUEST).await;
+        }
+        let p = request(
+            &app,
+            &access,
+            projects,
+            Some(json!({"name":"  小样  "})),
+            S::CREATED,
+        )
+        .await;
+        assert_eq!(p["user_id"], owner.to_string());
+        assert_eq!(p["name"], "小样");
+        let project = format!("{projects}/{}", p["id"].as_str().unwrap());
+        let songs = format!("{project}/songs");
+        assert_eq!(request(&app, &access, &project, None, S::OK).await, p);
+        assert_eq!(
+            request(&app, &access, projects, None, S::OK).await,
+            json!([p])
+        );
+        assert_eq!(
+            request(&app, &second, projects, None, S::OK).await,
+            json!([])
+        );
+        request(
+            &app,
+            &access,
+            &songs,
+            Some(json!({"title":""})),
+            S::BAD_REQUEST,
+        )
+        .await;
+        let s = request(
+            &app,
+            &access,
+            &songs,
+            Some(json!({"title":"清晨"})),
+            S::CREATED,
+        )
+        .await;
+        assert_eq!(s["project_id"], p["id"]);
+        let song = format!("/api/songs/{}", s["id"].as_str().unwrap());
+        let versions = format!("{song}/versions");
+        // A positional sequence must never be accepted as an object, even with matching types.
+        for (path, array) in [
+            (projects, json!(["项目", "描述"])),
+            (songs.as_str(), json!(["歌名"])),
+            (versions.as_str(), json!([null, "初版", {}, {}])),
+        ] {
+            request(&app, &access, path, Some(array), S::BAD_REQUEST).await;
+        }
+        assert_eq!(request(&app, &access, &song, None, S::OK).await, s);
+        assert_eq!(
+            request(&app, &access, &songs, None, S::OK).await,
+            json!([s])
+        );
+        for payload in [
+            json!({"params":[]}),
+            json!({"genes":null}),
+            json!({"cost_credits":3}),
+            json!({"params":{"nested":"\u{0000}"}}),
+        ] {
+            request(&app, &access, &versions, Some(payload), S::BAD_REQUEST).await;
+        }
+        request(
+            &app,
+            &access,
+            &versions,
+            Some(json!({"parent_version_id":Uuid::new_v4()})),
+            S::NOT_FOUND,
+        )
+        .await;
+        let root = request(&app, &access, &versions, Some(json!({})), S::CREATED).await;
+        assert_eq!(root["version_number"], 1);
+        assert_eq!(root["params"], json!({}));
+        assert_eq!(root["genes"], json!({}));
+        let payload =
+            json!({"parent_version_id":root["id"],"params":{"bpm":90},"genes":{"mood":["平静"]}});
+        let v = request(&app, &access, &versions, Some(payload.clone()), S::CREATED).await;
+        assert_eq!(v["version_number"], 2);
+        assert_eq!(v["song_id"], s["id"]);
+        assert_eq!(v["parent_version_id"], root["id"]);
+        assert_eq!(v["genes"], payload["genes"]);
+        assert_eq!(v["params"], payload["params"]);
+        let version = format!("/api/versions/{}", v["id"].as_str().unwrap());
+        assert_eq!(request(&app, &access, &version, None, S::OK).await, v);
+        let paged = format!("{versions}?limit=1&offset=1");
+        assert_eq!(
+            request(&app, &access, &paged, None, S::OK).await,
+            json!([v])
+        );
+
+        for path in [&project, &songs, &song, &versions, &version] {
+            request(&app, &second, path, None, S::NOT_FOUND).await;
+        }
+        request(
+            &app,
+            &second,
+            &songs,
+            Some(json!({"title":"跨用户"})),
+            S::NOT_FOUND,
+        )
+        .await;
+        request(&app, &second, &versions, Some(json!({})), S::NOT_FOUND).await;
+    })
+    .await;
+}
