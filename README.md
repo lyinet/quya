@@ -59,7 +59,16 @@
 
 ## 仓库状态
 
-**初始化阶段**：正在搭建项目骨架与产品文档，代码将按 V1.0 优先级逐步落地。
+**S1 · 工程骨架与开发基线** 已落地。`server/` 提供 Axum 健康检查与 OpenAPI 文档，`web/` 的 React 品牌页在加载时检查服务连接，失败后可手动重试。「半句」与 Quya Studio 目前为产品预览，创作功能将按 [V1 路线图](docs/roadmap-v1.md) 分片实现。
+
+安装 Rust stable、Node.js 22（≥ 22.13）和 GNU Make 后，在仓库根目录运行：
+
+```bash
+npm --prefix web ci
+make dev
+```
+
+打开 [曲芽音乐](http://127.0.0.1:5173)，可直接访问 [健康检查](http://127.0.0.1:3000/api/health) 和 [OpenAPI JSON](http://127.0.0.1:3000/api/openapi.json)。S1 本地启动无需数据库和 Docker。运行 `make lint`、`make test` 验证工程，详见 [开发指南](docs/development.md)。
 
 ## 参与贡献
 

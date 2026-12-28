@@ -1,0 +1,61 @@
+# 仅用于本地开发。容器之间使用服务名，主机端口只绑定回环地址。
+services:
+  postgres:
+    image: postgres:14
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-quya_dev}
+      POSTGRES_USER: ${POSTGRES_USER:-quya}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请使用 .env.example 配置本地数据库}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  server:
+    image: rust:1-bookworm
+    working_dir: /workspace
+    command: ["cargo", "run", "--locked"]
+    environment:
+      QUYA_BIND_ADDR: 0.0.0.0:3000
+      RUST_LOG: ${RUST_LOG:-info,tower_http=debug}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./Cargo.toml:/workspace/Cargo.toml:ro
+      - ./Cargo.lock:/workspace/Cargo.lock:ro
+      - ./server:/workspace/server:ro
+      - cargo-target:/workspace/target
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      start_period: 5m
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  web:
+    image: node:22-bookworm-slim
+    working_dir: /workspace/web
+    command: ["sh", "-c", "npm ci && npm run dev -- --host 0.0.0.0"]
+    environment:
+      QUYA_API_TARGET: http://server:3000
+    depends_on:
+      server:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5173:5173"
+    volumes:
+      - ./web:/workspace/web:ro
+      - web-deps:/workspace/web/node_modules
+
+volumes:
+  pgdata:
+  cargo-target:
+  web-deps:
