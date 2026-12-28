@@ -1,8 +1,37 @@
-use std::{env, io::ErrorKind, net::SocketAddr};
+use std::{env, io::ErrorKind, net::SocketAddr, sync::Arc};
 
+use quya_server::channels::ChannelCipher;
 use tracing_subscriber::EnvFilter;
+use zeroize::Zeroizing;
+
+#[derive(Clone, Default)]
+pub struct ChannelSettings {
+    pub cipher: Option<Arc<ChannelCipher>>,
+    pub allow_loopback: bool,
+}
+
+impl ChannelSettings {
+    fn load() -> Result<Self, &'static str> {
+        let key = Zeroizing::new(setting("QUYA_CHANNEL_ENCRYPTION_KEY", "")?);
+        let cipher = if key.is_empty() {
+            None
+        } else {
+            Some(Arc::new(ChannelCipher::from_hex(&key)?))
+        };
+        let allow_loopback = match setting("QUYA_CHANNEL_ALLOW_LOOPBACK", "0")?.as_str() {
+            "0" => false,
+            "1" => true,
+            _ => return Err("QUYA_CHANNEL_ALLOW_LOOPBACK 应为 0 或 1"),
+        };
+        Ok(Self {
+            cipher,
+            allow_loopback,
+        })
+    }
+}
 
 pub struct Config {
+    pub channels: ChannelSettings,
     pub bind_addr: SocketAddr,
     pub database_url: String,
     pub jwt_secret: String,
@@ -35,6 +64,7 @@ impl Config {
         Ok(Self {
             database_url,
             jwt_secret,
+            channels: ChannelSettings::load()?,
             ..config
         })
     }
@@ -47,6 +77,7 @@ impl Config {
         }
         Ok(Self {
             bind_addr,
+            channels: ChannelSettings::default(),
             database_url: String::new(),
             jwt_secret: String::new(),
             log_filter: EnvFilter::try_new(log).map_err(|_| "RUST_LOG 过滤器无效")?,

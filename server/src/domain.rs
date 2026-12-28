@@ -147,7 +147,7 @@ pub struct GenerationJob {
     pub updated_at: OffsetDateTime,
 }
 
-#[derive(Debug, FromRow)]
+#[derive(Debug, FromRow, Serialize, ToSchema)]
 pub struct Channel {
     pub id: Uuid,
     pub name: String,
@@ -155,7 +155,28 @@ pub struct Channel {
     pub enabled: bool,
     pub priority: i32,
     pub weight: i32,
+    pub api_key_masked: Option<String>,
+    pub health_status: String,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub checked_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, FromRow, Serialize, ToSchema)]
+pub struct ChannelModel {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub model: String,
+    pub capabilities: Vec<String>,
+    pub enabled: bool,
+    pub priority: i32,
+    pub weight: i32,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
 }
 

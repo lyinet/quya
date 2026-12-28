@@ -4,14 +4,14 @@ use sqlx::{PgPool, Result};
 use uuid::Uuid;
 
 use crate::domain::{
-    Channel, ChannelCapability, CreditAccount, CreditLedgerEntry, GenerationJob, Inspiration,
-    Lyrics, MusicGene, NewVersion, Project, Song, SongVersion,
+    ChannelCapability, CreditAccount, CreditLedgerEntry, GenerationJob, Inspiration, Lyrics,
+    MusicGene, NewVersion, Project, Song, SongVersion,
 };
 
 #[derive(Clone, Copy)]
 pub struct Page {
-    limit: i64,
-    offset: i64,
+    pub(crate) limit: i64,
+    pub(crate) offset: i64,
 }
 
 impl Page {
@@ -297,21 +297,6 @@ impl Workspace {
 pub struct Channels(pub PgPool);
 
 impl Channels {
-    pub async fn create(&self, name: &str, base_url: &str) -> Result<Channel> {
-        sqlx::query_as("INSERT INTO channels (name, base_url) VALUES ($1, $2) RETURNING *")
-            .bind(name)
-            .bind(base_url)
-            .fetch_one(&self.0)
-            .await
-    }
-
-    pub async fn get(&self, id: Uuid) -> Result<Channel> {
-        sqlx::query_as("SELECT * FROM channels WHERE id = $1")
-            .bind(id)
-            .fetch_one(&self.0)
-            .await
-    }
-
     pub async fn add_capability(
         &self,
         channel_id: Uuid,
@@ -320,7 +305,11 @@ impl Channels {
         params: &Value,
     ) -> Result<ChannelCapability> {
         sqlx::query_as(
-            "INSERT INTO channel_capabilities (channel_id, model, capability, params)
+            "WITH ensure_model AS (
+                INSERT INTO channel_models (channel_id, model) VALUES ($1, $2)
+                ON CONFLICT (channel_id, model) DO NOTHING
+             )
+             INSERT INTO channel_capabilities (channel_id, model, capability, params)
              VALUES ($1, $2, $3, $4) RETURNING *",
         )
         .bind(channel_id)

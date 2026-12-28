@@ -8,6 +8,7 @@ use sqlx::{
 use uuid::Uuid;
 
 mod catalog;
+mod channels;
 mod credits;
 mod repository;
 

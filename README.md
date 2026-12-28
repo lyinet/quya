@@ -59,7 +59,9 @@
 
 ## 仓库状态
 
-**S4 · 积分系统** 已实现。后端提供账户认证、项目与歌曲版本管理、[积分余额和流水查询](docs/development.md#6-s4-积分系统)。管理员充值、冻结、结算和退回通过内部服务调用。Web 端已有品牌页和账户入口，创作界面与生成链路按 [V1 路线图](docs/roadmap-v1.md) 后续切片实现。
+**S5 · [渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理)** 已实现。管理员可通过 API 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。
+
+后端还提供账户认证、项目与歌曲版本管理、[积分余额和流水查询](docs/development.md#6-s4-积分系统)。管理员充值、冻结、结算和退回通过内部服务调用。Web 端已有品牌页和账户入口，创作界面与生成链路按 [V1 路线图](docs/roadmap-v1.md) 后续切片实现。
 
 准备 Rust stable、Node.js 22（≥ 22.13）、GNU Make 和 PostgreSQL 14，按[开发指南](docs/development.md) 配置本地数据库连接与 JWT 签名密钥后，在仓库根目录运行：
 

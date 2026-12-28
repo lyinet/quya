@@ -1,5 +1,7 @@
+mod admin;
 mod catalog;
 mod config;
+mod input;
 #[cfg(test)]
 mod integration;
 
@@ -32,7 +34,7 @@ use tower_http::trace::TraceLayer;
 use utoipa::{OpenApi, ToSchema};
 use uuid::Uuid;
 
-use config::Config;
+use config::{ChannelSettings, Config};
 
 const ACCESS_TOKEN_SECONDS: u64 = 15 * 60;
 const REFRESH_TOKEN_SECONDS: u64 = 30 * 24 * 60 * 60;
@@ -40,6 +42,7 @@ const REFRESH_TOKEN_SECONDS: u64 = 30 * 24 * 60 * 60;
 #[derive(Clone)]
 struct AppState {
     db: PgPool,
+    channels: ChannelSettings,
     jwt_secret: Arc<[u8]>,
 }
 
@@ -47,6 +50,7 @@ impl AppState {
     fn new(db: PgPool, jwt_secret: impl Into<String>) -> Self {
         Self {
             db,
+            channels: ChannelSettings::default(),
             jwt_secret: Arc::from(jwt_secret.into().into_bytes()),
         }
     }
@@ -421,7 +425,7 @@ async fn method_not_allowed() -> ApiError {
 #[derive(OpenApi)]
 #[openapi(
     paths(health),
-    nest((path = "/api", api = catalog::CatalogDoc)),
+    nest((path = "/api", api = catalog::CatalogDoc), (path = "/api/admin", api = admin::AdminDoc)),
     components(schemas(
         Health,
         User,
@@ -443,6 +447,7 @@ fn router() -> Router<AppState> {
         .route("/api/auth/me", get(me))
         .route("/api/auth/refresh", post(refresh))
         .nest("/api", catalog::routes())
+        .nest("/api/admin", admin::routes())
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
@@ -466,10 +471,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         bind_addr,
         database_url,
         jwt_secret,
+        channels,
         log_filter,
     } = config;
     tracing_subscriber::fmt().with_env_filter(log_filter).init();
-    run(bind_addr, database_url, jwt_secret).await?;
+    run(bind_addr, database_url, jwt_secret, channels).await?;
     Ok(())
 }
 
@@ -477,6 +483,7 @@ async fn run(
     bind_addr: std::net::SocketAddr,
     database_url: String,
     jwt_secret: String,
+    channels: ChannelSettings,
 ) -> io::Result<()> {
     let connect_options = database_url
         .parse::<PgConnectOptions>()
@@ -492,7 +499,11 @@ async fn run(
         .map_err(|_| io::Error::other("数据库迁移失败"))?;
     let listener = TcpListener::bind(bind_addr).await?;
     tracing::info!(address = %listener.local_addr()?, "曲芽音乐 API 已启动");
-    axum::serve(listener, app_with_state(AppState::new(pool, jwt_secret)))
+    let state = AppState {
+        channels,
+        ..AppState::new(pool, jwt_secret)
+    };
+    axum::serve(listener, app_with_state(state))
         .with_graceful_shutdown(async {
             if let Err(error) = tokio::signal::ctrl_c().await {
                 tracing::error!(%error, "无法监听退出信号");

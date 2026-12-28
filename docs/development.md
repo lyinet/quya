@@ -51,7 +51,7 @@ curl -fsS http://127.0.0.1:3000/api/openapi.json
 {"status":"ok","service":"quya-server","version":"0.1.0"}
 ```
 
-最后一条返回 OpenAPI 3.1 文档，含健康检查、项目、歌曲、版本和积分查询接口。健康检查本身只验证 API 进程可以响应。
+最后一条返回 OpenAPI 3.1 文档，含健康检查、项目、歌曲、版本、积分查询和渠道管理接口。`/api/health` 只验证 API 进程可以响应。检查渠道上游的方法见第 7 节。
 
 页面加载时发起一次检查，收到成功响应且 `status` 为 `ok`、`service` 为 `quya-server`、`version` 为非空字符串才显示「服务在线」。请求超过 5 秒或返回异常时显示「连接失败」。可在分开启动的两个终端中停掉后端并刷新页面，确认出现失败提示，再启动后端并点击「重试」确认恢复。
 
@@ -64,6 +64,8 @@ curl -fsS http://127.0.0.1:3000/api/openapi.json
 | `QUYA_BIND_ADDR` | `127.0.0.1:3000` | 后端监听的 IP 与端口（1 至 65535）。Vite 默认根据该地址转发 `/api`，无法跟随端口 0 随机分配的地址 |
 | `QUYA_DATABASE_URL` | `postgres://quya@127.0.0.1:5432/quya_dev` | 后端数据库，支持通过 `PGPASSWORD` 单独传入密码 |
 | `QUYA_JWT_SECRET` | 仅限开发的占位值 | 设置至少 32 字节的独立随机值，勿在共享环境使用默认值 |
+| `QUYA_CHANNEL_ENCRYPTION_KEY` | 空 | 后端加密渠道凭据用的 32 字节随机值，按 64 个十六进制字符传入。所有实例和重启后的进程必须使用相同值 |
+| `QUYA_CHANNEL_ALLOW_LOOPBACK` | `0` | 设为 `1` 可对本机回环 IP 上的测试服务做健康检查。Compose 中回环指向 server 容器本身 |
 | `RUST_LOG` | `info,tower_http=debug` | tracing 日志级别。设置为 `info` 可减少请求日志 |
 | `QUYA_API_TARGET` | 自动跟随监听地址 | 仅供 Vite 开发及预览代理使用，覆盖时填写完整 HTTP 地址 |
 | `POSTGRES_DB`、`POSTGRES_USER`、`POSTGRES_PASSWORD` | 见 `.env.example` | 仅供本地 Compose 初始化 PostgreSQL，前端无需数据库凭据 |
@@ -180,3 +182,51 @@ JOIN credit_ledger AS f ON f.id = s.freeze_id
 WHERE f.kind <> 'freeze' OR f.frozen_delta <= 0
    OR f.balance_delta::numeric + f.frozen_delta <> 0;
 ```
+
+## 7. S5 渠道与模型能力管理
+
+### 配置和授权
+
+渠道是全局配置。在启动服务前设置独立的加密主密钥，与 JWT 签名密钥分开保管。仅在一次性测试库中可用下列命令生成临时值，命令不会输出密钥。持久库应从安全存储向后端注入固定值并单独备份。更换主密钥不会自动重加密已有记录。
+
+```bash
+export QUYA_CHANNEL_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+```
+
+主密钥留空时可读脱敏配置、管理无凭据渠道、清除旧凭据。写入凭据或探测需要解密的渠道时，缺少主密钥或解密失败返回 503。非空主密钥格式无效、回环开关不为 0 或 1 时，服务拒绝启动。
+
+先注册或登录，使用 access JWT 作 Bearer 认证。由数据库维护人员核对账户 UUID 后在 psql 中授权。每个管理请求重新查询 `users.is_admin`，改为 `false` 后下一次请求即被拒绝。匿名或使用 refresh JWT 返回 401，普通用户返回 403。
+
+```sql
+\prompt '管理员账户 UUID ' admin_id
+UPDATE users SET is_admin = true WHERE id = :'admin_id'::uuid;
+```
+
+### 管理 API
+
+以下路径相对于 `/api/admin/channels`。列表支持 `limit`（1 至 100，默认 50）和 `offset`（默认 0）。新建成功返回 201，删除返回 204，查询、更新、探测与路由成功返回 200。
+
+| 路径 | 方法 | 操作 |
+| --- | --- | --- |
+| 基础路径 | GET、POST | 渠道列表、新建渠道 |
+| `/{channel_id}` | GET、PATCH、DELETE | 查询、更新、删除渠道 |
+| `/{channel_id}/models` | GET、POST | 模型列表、新建模型 |
+| `/{channel_id}/models/{model_id}` | GET、PATCH、DELETE | 查询、更新、删除当前渠道的模型 |
+| `/{channel_id}/health` | POST | 无需请求体，检查上游并保存结果 |
+| `/route` | POST | 预览一个满足条件的模型，不创建任务、不扣积分 |
+
+1. 新建渠道可传 `{"name":"演示渠道","base_url":"https://example.test/v1","priority":10,"weight":3}`。示例域名仅演示格式，探测时换成实际服务地址。渠道默认停用。基础地址使用 HTTPS，禁止用户名、密码、查询参数和片段。不要把凭据放在地址、名称或模型名中。
+2. 向渠道的 `/models` 提交 `{"model":"music-v1","capabilities":["music","continue","persona"]}`。模型默认启用。能力不可重复，至少包含 `text`、`music`、`image`、`video` 之一，还可声明 `continue`、`inpaint`、`persona`、`reference_audio`、`cover`、`stems`、`lyrics`、`instrumental`。PATCH 提供能力列表时整体替换，未改动的能力保留原 ID 和参数。
+3. 渠道需要认证时，通过受保护的连接在新建或 PATCH 的 JSON 中传入只写字段 `api_key`。仅接受 1 至 4096 个可见 ASCII 字符，不接受掩码。应用使用 AES-256-GCM、随机 nonce 和绑定渠道 ID 与地址的附加数据加密。响应中 `api_key_masked` 为 `********` 或 `null`。省略密钥保留原值，清除用 `{"clear_api_key":true}`。已保存凭据时修改地址必须同时重设或清除凭据。
+4. 调用健康检查并确认 `health_status` 为 `healthy`，再对渠道 PATCH `{"enabled":true}`。向 `/route` 提交 `{"capabilities":["music","continue"]}`，检查返回的 `channel_id`、`model_id` 和 `model`。也可只查询扩展能力。无匹配项返回 404，空列表、重复或未知能力返回 400。
+
+渠道名全局唯一，模型名在渠道内唯一。重复名称或删除仍有任务引用的渠道返回 409。删除渠道会级联删除模型及其能力，删除模型也会清除对应能力。
+
+### 健康状态与路由
+
+- 探测使用 `GET {base_url}/models`，有凭据时带 Bearer 认证。5 秒内返回 2xx 即健康。超时、网络失败、地址被阻止和其他状态均记为 `unhealthy`。调用方应查看响应中的 `health_status` 与 `checked_at`，不会收到上游响应体。探测期间配置变更返回 409，旧结果不会覆盖新配置。
+- 探测禁用代理和重定向，检查并固定 DNS 解析结果。默认禁止回环及私网。仅在本机测试时可启用回环开关，使用如 `http://127.0.0.1:9000/v1` 的 IP 地址。地址或凭据变更会将健康状态重置为 `unknown`。
+- 路由只考虑已启用渠道中的已启用模型，排除 `unhealthy`，允许尚未探测的 `unknown`。预览本身不联网、不解密。一个模型须同时满足所有请求能力。渠道优先级、模型优先级依次从高到低比较，默认均为 0。仅在最高的相同优先级组合内先按渠道权重抽取渠道，再按模型权重抽取模型。权重均为正整数，默认 1。
+- `0005_channels.sql` 按旧渠道和模型名回填模型，保留已有能力及参数。旧地址不符合新规则时接口返回空地址并排除其路由，通过 PATCH 更正。旧模型缺少服务类型时也不参与路由，补齐能力后恢复。若旧地址曾含凭据，请在上游轮换并通过只写字段重新配置。
+
+在第 1 节的数据库环境中运行 `QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked channels`。测试使用独立的 PostgreSQL schema 和本机临时 HTTP 服务，无需真实供应商凭据。

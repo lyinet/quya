@@ -1,29 +1,21 @@
 //! Authenticated project, song, version and credit routes.
-use std::{fmt, marker::PhantomData};
-
 use axum::{
     Json, Router,
-    extract::{
-        FromRequestParts, Path, Query,
-        rejection::{JsonRejection, PathRejection, QueryRejection},
-    },
+    extract::FromRequestParts,
     http::{StatusCode, request::Parts},
     routing::get,
 };
 use quya_server::{
     domain::{CreditAccount, CreditLedgerEntry, NewVersion, Project, Song, SongVersion},
-    repository::{Page, Workspace},
+    repository::Workspace,
 };
-use serde::{
-    Deserialize, Deserializer,
-    de::{MapAccess, Visitor, value::MapAccessDeserializer},
-};
+use serde::Deserialize;
 use utoipa::{
-    IntoParams, Modify, OpenApi, ToSchema,
+    Modify, OpenApi, ToSchema,
     openapi::security::{Http, HttpAuthScheme, SecurityScheme},
 };
-use uuid::Uuid;
 
+use crate::input::{Id, ListQuery, Pagination, Payload, body, id, page};
 use crate::{ApiError, AppState, ErrorResponse, authenticated_user};
 
 pub(super) fn routes() -> Router<AppState> {
@@ -67,61 +59,6 @@ impl From<sqlx::Error> for ApiError {
             _ => Self::internal(),
         }
     }
-}
-
-type Id = Result<Path<Uuid>, PathRejection>;
-// Derived structs also accept positional sequences. Require an object at the
-// boundary and forward its entries directly so duplicate fields still fail.
-struct JsonObject<T>(T);
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for JsonObject<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ObjectVisitor<T>(PhantomData<T>);
-
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
-            type Value = JsonObject<T>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a JSON object")
-            }
-
-            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
-                T::deserialize(MapAccessDeserializer::new(map)).map(JsonObject)
-            }
-        }
-
-        deserializer.deserialize_map(ObjectVisitor(PhantomData))
-    }
-}
-
-type Payload<T> = Result<Json<JsonObject<T>>, JsonRejection>;
-type ListQuery = Result<Query<Pagination>, QueryRejection>;
-
-fn id(path: Id) -> Result<Uuid, ApiError> {
-    path.map(|Path(value)| value)
-        .map_err(|_| ApiError::bad_request("资源 ID 应为 UUID"))
-}
-
-fn body<T>(payload: Payload<T>) -> Result<T, ApiError> {
-    payload
-        .map(|Json(JsonObject(value))| value)
-        .map_err(|_| ApiError::bad_request("请求体无效"))
-}
-
-#[derive(Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-#[serde(deny_unknown_fields)]
-struct Pagination {
-    #[param(minimum = 1, maximum = 100, default = 50)]
-    limit: Option<u32>,
-    #[param(minimum = 0, default = 0)]
-    offset: Option<u32>,
-}
-
-fn page(query: ListQuery) -> Result<Page, ApiError> {
-    let Query(options) = query.map_err(|_| ApiError::bad_request("分页参数无效"))?;
-    Page::new(options.limit.unwrap_or(50), options.offset.unwrap_or(0))
-        .ok_or_else(|| ApiError::bad_request("limit 应为 1 到 100"))
 }
 
 #[derive(Deserialize, ToSchema)]
