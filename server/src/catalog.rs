@@ -1,4 +1,4 @@
-//! Authenticated project, song and version routes.
+//! Authenticated project, song, version and credit routes.
 use std::{fmt, marker::PhantomData};
 
 use axum::{
@@ -11,7 +11,7 @@ use axum::{
     routing::get,
 };
 use quya_server::{
-    domain::{NewVersion, Project, Song, SongVersion},
+    domain::{CreditAccount, CreditLedgerEntry, NewVersion, Project, Song, SongVersion},
     repository::{Page, Workspace},
 };
 use serde::{
@@ -37,6 +37,8 @@ pub(super) fn routes() -> Router<AppState> {
             get(versions).post(create_version),
         )
         .route("/versions/{version_id}", get(version))
+        .route("/credits/balance", get(credit_balance))
+        .route("/credits/ledger", get(credit_ledger))
 }
 
 struct Session(Workspace);
@@ -253,6 +255,25 @@ async fn version(Session(repo): Session, path: Id) -> Result<Json<SongVersion>, 
     Ok(Json(repo.version(id(path)?).await?))
 }
 
+/// Available and frozen credits for the signed-in user.
+#[utoipa::path(get, path = "/credits/balance",
+    responses((status = 200, body = CreditAccount), (status = 401, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn credit_balance(Session(repo): Session) -> Result<Json<CreditAccount>, ApiError> {
+    Ok(Json(repo.credit_account().await?))
+}
+
+/// The signed-in user's credit movements, newest first.
+#[utoipa::path(get, path = "/credits/ledger", params(Pagination),
+    responses((status = 200, body = [CreditLedgerEntry]), (status = 400, body = ErrorResponse), (status = 401, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn credit_ledger(
+    Session(repo): Session,
+    query: ListQuery,
+) -> Result<Json<Vec<CreditLedgerEntry>>, ApiError> {
+    Ok(Json(repo.credit_ledger(page(query)?).await?))
+}
+
 struct BearerAuth;
 
 impl Modify for BearerAuth {
@@ -268,8 +289,10 @@ impl Modify for BearerAuth {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(projects, create_project, project, songs, create_song, song, versions, create_version, version),
-    components(schemas(CreateProject, CreateSong, NewVersion, Project, Song, SongVersion)),
+    paths(projects, create_project, project, songs, create_song, song, versions, create_version, version,
+        credit_balance, credit_ledger),
+    components(schemas(CreateProject, CreateSong, NewVersion, Project, Song, SongVersion,
+        CreditAccount, CreditLedgerEntry)),
     modifiers(&BearerAuth)
 )]
 pub(super) struct CatalogDoc;

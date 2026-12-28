@@ -51,7 +51,7 @@ curl -fsS http://127.0.0.1:3000/api/openapi.json
 {"status":"ok","service":"quya-server","version":"0.1.0"}
 ```
 
-最后一条返回 OpenAPI 3.1 文档，含健康检查和项目、歌曲、版本接口。健康检查本身只验证 API 进程可以响应。
+最后一条返回 OpenAPI 3.1 文档，含健康检查、项目、歌曲、版本和积分查询接口。健康检查本身只验证 API 进程可以响应。
 
 页面加载时发起一次检查，收到成功响应且 `status` 为 `ok`、`service` 为 `quya-server`、`version` 为非空字符串才显示「服务在线」。请求超过 5 秒或返回异常时显示「连接失败」。可在分开启动的两个终端中停掉后端并刷新页面，确认出现失败提示，再启动后端并点击「重试」确认恢复。
 
@@ -136,3 +136,47 @@ Compose 将数据库映射到 5433，避免与本机 PostgreSQL 14 的 5432 冲�
 - 项目名称、歌曲标题去除首尾空白后需有 1 到 120 个字符。项目描述和修改说明可省略，最长 2000 字符。版本允许空对象 `{}`，`params` 和 `genes` 默认为空对象。可通过 `parent_version_id` 指定同一首歌的已有版本。每首歌的版本从 1 开始编号，多个分支共享编号序列。
 - 认证失败返回 401，资源不存在、属于其他用户或父版本属于其他歌曲均返回 404。无效字段和分页参数返回 400，错误结构为 `{"error":{"code":"invalid_request","message":"请求体无效"}}`。
 - S3 的版本只追加。歌词、基因档案、灵感、积分、任务和渠道已具备表结构和仓储，业务写入流程与 HTTP 接口按后续切片逐步开放。
+
+## 6. S4 积分系统
+
+积分以整数记账。`balance` 是当前可用积分，`frozen` 是正在等待结算的积分。两者相加为账户剩余积分，总额不能超过 64 位有符号整数上限。新用户首次查询余额时自动创建零余额账户，尚无流水时列表返回 `[]`。
+
+### 登录后查询
+
+沿用第 5 节的认证方式。两个 GET 只查询登录用户，未登录或使用刷新凭据时返回 401。
+
+| 路径 | HTTP 200 响应 |
+| --- | --- |
+| `/api/credits/balance` | 对象，含 `user_id`、`balance`、`frozen`、`updated_at` |
+| `/api/credits/ledger?limit=50&offset=0` | 按记账时间倒序的数组，含 `id`、`user_id`、`kind`、`balance_delta`、`frozen_delta`、`freeze_id`、`created_at` |
+
+时间为 RFC 3339。流水分页沿用第 5 节的范围与默认值，无效参数返回 400。结算与退回的 `freeze_id` 指向预扣流水，其余为 `null`。每笔流水的两个增量分别加到可用和冻结余额上。内部幂等键和管理员 ID 不对外返回。
+
+### 服务端记账
+
+`quya_server::repository::Workspace` 的用户 ID 来自可信身份。迁移 `0003_credits.sql` 为用户增加 `is_admin`，默认为假。管理员资格由数据库维护人员授予，注册不能授予该权限。S4 只开放两个查询接口，写入方法在 `server/src/credits.rs` 中，成功均返回 `CreditLedgerEntry`。
+
+| 调用 | 流水类型 | 可用变动 | 冻结变动 |
+| --- | --- | ---: | ---: |
+| 管理员调用 `admin_top_up(recipient, amount, key)` | `top_up` | +充值额 | 0 |
+| 账户本人调用 `freeze(amount, key)` | `freeze` | −预扣额 | +预扣额 |
+| 本人调用 `settle(freeze_id, cost, key)`，实扣大于 0 | `settle` | 预扣额 − 实扣额 | −预扣额 |
+| 本人调用 `refund(freeze_id, key)` 或按 0 结算 | `refund` | +预扣额 | −预扣额 |
+
+充值、冻结金额必须为正。保存 `freeze` 返回的流水 `id`，结算时传入该值。实扣范围为 0 到该笔预扣额，结算一次性解冻整笔。例如，充值 100 后冻结 30，余额为 70 可用、30 冻结。实扣 18 会返还 12，余额变为 82 可用、0 冻结。
+
+每个入账账户共享一个幂等键空间。键为 1 到 128 字节，不能有首尾空白或控制字符。为不同步骤分配不同的稳定键，如 `job:<id>:freeze` 和 `job:<id>:finish`。重试时使用原键和原参数，服务返回原流水。充值重试仍会检查当前管理员权限，权限已撤销时返回 `NotAdmin`。相同键改动操作、充值人、金额或冻结引用会返回 `IdempotencyConflict`。换键重复结算返回 `AlreadySettled`。余额不足、越权、越额或写入失败时整个事务回滚，失败不占用键。
+
+在第 1 节的数据库环境下运行 `QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked credits` 可验证余额守恒、并发重试、事务回滚、迁移约束及 HTTP 合约。
+
+已有 S3 数据库按启动流程自动升级，历史流水保留原值，不推断缺失的管理员身份。`0004_credit_freeze_target.sql` 限定可结算的预扣流水必须为 `freeze`，且可用积分减少额等于冻结积分增加额。其他历史变动仍可查询，不能作为预扣重试成功的凭据或用于结算。升级前若已在 0003 下将结算或退回关联到了不符合上述条件的旧流水，需先核对这些关联，避免新外键校验失败。
+
+仅在已应用 0003 的库中用以下只读查询检查，结果应为 0。结果非零时先核对原始账目，不要自动改写历史流水。
+
+```sql
+SELECT count(*) AS invalid_freeze_links
+FROM credit_ledger AS s
+JOIN credit_ledger AS f ON f.id = s.freeze_id
+WHERE f.kind <> 'freeze' OR f.frozen_delta <= 0
+   OR f.balance_delta::numeric + f.frozen_delta <> 0;
+```

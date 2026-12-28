@@ -8,9 +8,23 @@ use sqlx::{
 use uuid::Uuid;
 
 mod catalog;
+mod credits;
 mod repository;
 
 pub(super) async fn with_database<F, Fut>(test: F)
+where
+    F: FnOnce(PgPool) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    with_schema(|db| async move {
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        test(db).await;
+    })
+    .await;
+}
+
+// Upgrade tests need the same isolation and cleanup before the first migration.
+async fn with_schema<F, Fut>(test: F)
 where
     F: FnOnce(PgPool) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
@@ -51,7 +65,6 @@ where
             .connect_with(options)
             .await
             .unwrap();
-        sqlx::migrate!("./migrations").run(&db).await.unwrap();
         test(db).await;
     })
     .await;

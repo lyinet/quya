@@ -210,15 +210,23 @@ async fn repository_credit_accounts_are_unique_and_ledger_is_scoped() {
             repo.credit_account().await.unwrap().updated_at,
             account.updated_at
         );
-        let fixture = "INSERT INTO credit_ledger (user_id, kind, balance_delta, idempotency_key)
-                       VALUES ($1, 'top_up', 10, 'first')";
-        sqlx::query(fixture).bind(owner).execute(&db).await.unwrap();
+        sqlx::query("UPDATE users SET is_admin = true WHERE id = $1")
+            .bind(owner)
+            .execute(&db)
+            .await
+            .unwrap();
+        repo.admin_top_up(owner, 10, "first").await.unwrap();
+        assert_eq!(repo.credit_account().await.unwrap().balance, 10);
+        // Bypass the service only to verify the unique constraint itself.
         sql_state(
-            sqlx::query(fixture)
-                .bind(owner)
-                .execute(&db)
-                .await
-                .unwrap_err(),
+            sqlx::query(
+                "INSERT INTO credit_ledger (user_id, admin_id, kind, balance_delta, idempotency_key)
+                 VALUES ($1, $1, 'top_up', 10, 'first')",
+            )
+            .bind(owner)
+            .execute(&db)
+            .await
+            .unwrap_err(),
             "23505",
         );
         assert_eq!(

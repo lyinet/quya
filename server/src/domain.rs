@@ -1,4 +1,4 @@
-//! Persistent data types. Only the three public catalog resources are HTTP responses.
+//! Persistent data types and the fields exposed by the authenticated API.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::FromRow;
@@ -103,22 +103,31 @@ pub struct Inspiration {
     pub updated_at: OffsetDateTime,
 }
 
-#[derive(Debug, FromRow)]
+#[derive(Debug, FromRow, Serialize, ToSchema)]
 pub struct CreditAccount {
     pub user_id: Uuid,
+    /// Available to spend, excluding frozen credits.
     pub balance: i64,
     pub frozen: i64,
+    #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
 }
 
-#[derive(Debug, FromRow)]
+#[derive(Debug, FromRow, PartialEq, Serialize, ToSchema)]
 pub struct CreditLedgerEntry {
     pub id: Uuid,
     pub user_id: Uuid,
+    /// top_up, freeze, settle or refund.
     pub kind: String,
     pub balance_delta: i64,
     pub frozen_delta: i64,
+    /// Original freeze entry, present for settlements and refunds.
+    pub freeze_id: Option<Uuid>,
+    #[serde(skip)]
+    pub admin_id: Option<Uuid>,
+    #[serde(skip)]
     pub idempotency_key: String,
+    #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
 }
 

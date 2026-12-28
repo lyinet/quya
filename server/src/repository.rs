@@ -26,8 +26,8 @@ impl Page {
 /// Constructed with the authenticated user's ID, never an owner from a request body.
 #[derive(Clone)]
 pub struct Workspace {
-    db: PgPool,
-    user_id: Uuid,
+    pub(crate) db: PgPool,
+    pub(crate) user_id: Uuid,
 }
 
 impl Workspace {
@@ -251,7 +251,7 @@ impl Workspace {
             .await
     }
 
-    // Mutations must update both the ledger and account in one transaction (S4).
+    // Mutations live in the credit service and commit the account and entry together.
     pub async fn credit_ledger(&self, page: Page) -> Result<Vec<CreditLedgerEntry>> {
         sqlx::query_as(
             "SELECT * FROM credit_ledger WHERE user_id = $1

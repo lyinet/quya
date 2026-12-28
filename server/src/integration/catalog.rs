@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::{user, with_database};
 use crate::{ApiDoc, AppState, OpenApi, app_with_state, issue_token};
 
-async fn request(
+pub(super) async fn request(
     app: &Router,
     token: &str,
     path: &str,
@@ -42,6 +42,7 @@ async fn request(
             StatusCode::BAD_REQUEST => "invalid_request",
             StatusCode::UNAUTHORIZED => "unauthorized",
             StatusCode::NOT_FOUND => "not_found",
+            StatusCode::METHOD_NOT_ALLOWED => "method_not_allowed",
             _ => unreachable!(),
         };
         assert_eq!(value["error"]["code"], code);
