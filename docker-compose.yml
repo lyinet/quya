@@ -23,6 +23,8 @@ services:
     environment:
       QUYA_BIND_ADDR: 0.0.0.0:3000
       RUST_LOG: ${RUST_LOG:-info,tower_http=debug}
+      QUYA_DATABASE_URL: postgres://quya:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-quya_dev}
+      QUYA_JWT_SECRET: ${QUYA_JWT_SECRET:-replace-with-a-random-string-at-least-32-characters}
     depends_on:
       postgres:
         condition: service_healthy

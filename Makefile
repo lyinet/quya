@@ -6,6 +6,7 @@ dev:
 	@test -x web/node_modules/.bin/vite || npm --prefix web ci
 	cargo build --locked
 	@set -e; \
+	: "$${QUYA_JWT_SECRET:=replace-with-a-random-string-at-least-32-characters}"; export QUYA_JWT_SECRET; \
 	cargo run --locked & api=$$!; \
 	(cd web && exec ./node_modules/.bin/vite) & web=$$!; \
 	trap 'kill "$$api" "$$web" 2>/dev/null || true; wait' EXIT; \

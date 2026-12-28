@@ -29,6 +29,17 @@
 button, summary { cursor: pointer; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
 header { border-bottom: 1px solid var(--line); }
+.brand-mark {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  color: var(--ink);
+  font-size: clamp(1rem, 2vw, 1.25rem);
+  font-weight: 700;
+  letter-spacing: -.025em;
+}
+.account-link { color: var(--muted); font-size: .875rem; }
+.account-link:hover, .text-button:hover, .auth-switch button { color: var(--accent); }
 [role="status"], .intro, details { color: var(--muted); }
 .indicator {
   width: 8px;
@@ -49,6 +60,20 @@ header { border-bottom: 1px solid var(--line); }
   height: 38px;
 }
 .theme-switch:hover, summary:hover strong { color: var(--accent); }
+.hero-actions, .account-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-top: 2rem; }
+.primary-button, .secondary-button, .text-button {
+  border-radius: 999px;
+  font-size: .9rem;
+  font-weight: 700;
+  padding: .78rem 1.25rem;
+  transition: transform .15s ease, background-color .15s ease, color .15s ease;
+}
+.primary-button { color: #fffaf2; background: var(--accent); box-shadow: 0 8px 18px color-mix(in srgb, var(--accent) 22%, transparent); }
+.primary-button:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.04); }
+.primary-button:disabled { cursor: wait; opacity: .6; }
+.secondary-button { border: 1px solid var(--line); color: var(--ink); background: var(--surface); }
+.secondary-button:hover { border-color: var(--accent); color: var(--accent); }
+.text-button { padding-inline: .4rem; color: var(--muted); }
 
 .hero { padding-block: clamp(4rem, 9vh, 7.5rem); }
 h1 {
@@ -160,6 +185,40 @@ summary svg {
 .studio { background: #e9e7ff; stroke: #6853bf; }
 strong { display: block; color: var(--ink); font-size: 1.35rem; margin-bottom: .15rem; }
 details p { padding: 0 clamp(1.25rem, 2.4vw, 2rem) 1.5rem; }
+
+.auth-main { display: grid; min-height: calc(100svh - 105px); place-items: center; padding-block: 3rem 5rem; }
+.auth-card, .account-card {
+  width: min(100%, 31rem);
+  max-width: 31rem;
+  border: 1px solid var(--line);
+  border-radius: 28px;
+  background: var(--surface);
+  padding: clamp(1.5rem, 5vw, 3rem);
+  box-shadow: 0 24px 70px color-mix(in srgb, var(--ink) 7%, transparent);
+}
+.auth-heading h1, .account-card h1 { margin: .75rem 0 .5rem; font-size: clamp(2rem, 6vw, 3rem); letter-spacing: -.055em; line-height: 1.15; white-space: normal; }
+.auth-heading p, .account-email, .account-card > p { color: var(--muted); font-size: .95rem; line-height: 1.7; }
+.auth-form { display: grid; gap: 1rem; margin-top: 2rem; }
+.auth-form label { display: grid; gap: .45rem; color: var(--ink); font-size: .85rem; font-weight: 700; }
+.auth-form input {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--ink);
+  background: var(--bg);
+  font: inherit;
+  padding: .78rem .9rem;
+}
+.auth-form input::placeholder { color: color-mix(in srgb, var(--muted) 75%, transparent); }
+.auth-form input:focus { border-color: var(--accent); outline: 2px solid color-mix(in srgb, var(--accent) 20%, transparent); }
+.auth-submit { width: 100%; margin-top: .35rem; }
+.form-error { color: #c83c1a; font-size: .875rem; line-height: 1.6; }
+.auth-switch { margin-top: 1.5rem; color: var(--muted); font-size: .875rem; text-align: center; }
+.auth-switch button { font-weight: 700; }
+.placeholder-panel { margin-top: 2rem; border: 1px dashed var(--line); border-radius: 18px; padding: 1.25rem; }
+.placeholder-panel strong { font-size: 1rem; }
+.placeholder-panel p { color: var(--muted); font-size: .9rem; line-height: 1.75; margin-top: .5rem; }
+.account-actions { margin-top: 2rem; }
 
 @media (max-width: 47.99rem) {
   .hero { padding-block: 2.75rem; gap: 2.5rem; }

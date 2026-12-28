@@ -4,6 +4,8 @@ use tracing_subscriber::EnvFilter;
 
 pub struct Config {
     pub bind_addr: SocketAddr,
+    pub database_url: String,
+    pub jwt_secret: String,
     pub log_filter: EnvFilter,
 }
 
@@ -15,10 +17,26 @@ impl Config {
             Err(dotenvy::Error::Io(err)) if err.kind() == ErrorKind::NotFound => {}
             Err(_) => return Err("无法读取或解析 .env"),
         }
-        Self::parse(
+        let config = Self::parse(
             &setting("QUYA_BIND_ADDR", "127.0.0.1:3000")?,
             &setting("RUST_LOG", "info,tower_http=debug")?,
-        )
+        )?;
+        let database_url = setting(
+            "QUYA_DATABASE_URL",
+            "postgres://quya@127.0.0.1:5432/quya_dev",
+        )?;
+        let jwt_secret = setting(
+            "QUYA_JWT_SECRET",
+            "replace-this-development-secret-before-deploying",
+        )?;
+        if jwt_secret.trim().len() < 32 {
+            return Err("QUYA_JWT_SECRET 至少需要 32 个字符");
+        }
+        Ok(Self {
+            database_url,
+            jwt_secret,
+            ..config
+        })
     }
 
     fn parse(addr: &str, log: &str) -> Result<Self, &'static str> {
@@ -29,6 +47,8 @@ impl Config {
         }
         Ok(Self {
             bind_addr,
+            database_url: String::new(),
+            jwt_secret: String::new(),
             log_filter: EnvFilter::try_new(log).map_err(|_| "RUST_LOG 过滤器无效")?,
         })
     }

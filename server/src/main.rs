@@ -1,20 +1,285 @@
 mod config;
 
-use std::error::Error;
+use std::{
+    error::Error,
+    io,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-use axum::{Json, Router, extract::Request, routing::get};
-use config::Config;
-use serde::Serialize;
+use argon2::{
+    Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
+    password_hash::{SaltString, rand_core::OsRng},
+};
+use axum::{
+    Json, Router,
+    extract::{Json as ExtractJson, State, rejection::JsonRejection},
+    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
+use serde::{Deserialize, Serialize};
+use sqlx::{
+    PgPool, Row,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
 use utoipa::{OpenApi, ToSchema};
+use uuid::Uuid;
 
-#[derive(Serialize, ToSchema)]
+use config::Config;
+
+const ACCESS_TOKEN_SECONDS: u64 = 15 * 60;
+const REFRESH_TOKEN_SECONDS: u64 = 30 * 24 * 60 * 60;
+
+#[derive(Clone)]
+struct AppState {
+    db: PgPool,
+    jwt_secret: Arc<[u8]>,
+}
+
+impl AppState {
+    fn new(db: PgPool, jwt_secret: impl Into<String>) -> Self {
+        Self {
+            db,
+            jwt_secret: Arc::from(jwt_secret.into().into_bytes()),
+        }
+    }
+
+    #[cfg(test)]
+    fn unconfigured() -> Self {
+        Self::new(
+            PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new()),
+            "unconfigured-test-secret-with-at-least-32-chars",
+        )
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
 struct Health {
     #[schema(example = "ok")]
     status: &'static str,
     service: &'static str,
     version: &'static str,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct User {
+    #[schema(value_type = String)]
+    id: Uuid,
+    email: String,
+    display_name: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+struct RegisterRequest {
+    email: String,
+    password: String,
+    #[serde(default, alias = "name", alias = "username")]
+    display_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+struct LoginRequest {
+    email: String,
+    password: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+struct RefreshRequest {
+    #[serde(alias = "token")]
+    refresh_token: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct AuthResponse {
+    user: User,
+    access_token: String,
+    refresh_token: String,
+    token_type: &'static str,
+    expires_in: u64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct ErrorDetail {
+    code: &'static str,
+    message: &'static str,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct ErrorResponse {
+    error: ErrorDetail,
+}
+
+#[derive(Debug)]
+struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: &'static str,
+}
+
+impl ApiError {
+    const fn new(status: StatusCode, code: &'static str, message: &'static str) -> Self {
+        Self {
+            status,
+            code,
+            message,
+        }
+    }
+
+    const fn bad_request(message: &'static str) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "invalid_request", message)
+    }
+
+    const fn unauthorized() -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, "unauthorized", "认证失败")
+    }
+
+    const fn conflict() -> Self {
+        Self::new(StatusCode::CONFLICT, "email_exists", "邮箱已注册")
+    }
+
+    const fn internal() -> Self {
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "服务器内部错误",
+        )
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(ErrorResponse {
+                error: ErrorDetail {
+                    code: self.code,
+                    message: self.message,
+                },
+            }),
+        )
+            .into_response()
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Claims {
+    sub: String,
+    exp: usize,
+    iat: usize,
+    token_type: String,
+}
+
+fn now_seconds() -> Result<u64, ApiError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .map_err(|_| ApiError::internal())
+}
+
+fn issue_token(
+    state: &AppState,
+    user_id: Uuid,
+    token_type: &str,
+    lifetime: u64,
+) -> Result<String, ApiError> {
+    let now = now_seconds()?;
+    let claims = Claims {
+        sub: user_id.to_string(),
+        iat: now as usize,
+        exp: now.saturating_add(lifetime) as usize,
+        token_type: token_type.to_owned(),
+    };
+    encode(
+        &Header::new(Algorithm::HS256),
+        &claims,
+        &EncodingKey::from_secret(&state.jwt_secret),
+    )
+    .map_err(|_| ApiError::internal())
+}
+
+fn issue_auth_response(state: &AppState, user: User) -> Result<AuthResponse, ApiError> {
+    Ok(AuthResponse {
+        access_token: issue_token(state, user.id, "access", ACCESS_TOKEN_SECONDS)?,
+        refresh_token: issue_token(state, user.id, "refresh", REFRESH_TOKEN_SECONDS)?,
+        user,
+        token_type: "Bearer",
+        expires_in: ACCESS_TOKEN_SECONDS,
+    })
+}
+
+fn decode_user_id(state: &AppState, token: &str, expected_type: &str) -> Result<Uuid, ApiError> {
+    let validation = Validation::new(Algorithm::HS256);
+    let data = decode::<Claims>(
+        token,
+        &DecodingKey::from_secret(&state.jwt_secret),
+        &validation,
+    )
+    .map_err(|_| ApiError::unauthorized())?;
+    if data.claims.token_type != expected_type {
+        return Err(ApiError::unauthorized());
+    }
+    Uuid::parse_str(&data.claims.sub).map_err(|_| ApiError::unauthorized())
+}
+
+fn bearer_token(headers: &HeaderMap) -> Result<&str, ApiError> {
+    let value = headers
+        .get(AUTHORIZATION)
+        .ok_or_else(ApiError::unauthorized)?;
+    let value = value.to_str().map_err(|_| ApiError::unauthorized())?;
+    value
+        .strip_prefix("Bearer ")
+        .filter(|token| !token.is_empty())
+        .ok_or_else(ApiError::unauthorized)
+}
+
+fn validate_email(email: &str) -> Result<String, ApiError> {
+    let normalized = email.trim().to_lowercase();
+    let valid = normalized.len() <= 254
+        && normalized.contains('@')
+        && !normalized.starts_with('@')
+        && !normalized.ends_with('@')
+        && !normalized.contains(char::is_whitespace);
+    if !valid {
+        return Err(ApiError::bad_request("邮箱格式无效"));
+    }
+    Ok(normalized)
+}
+
+fn validate_password(password: &str) -> Result<(), ApiError> {
+    if !(8..=128).contains(&password.chars().count()) {
+        return Err(ApiError::bad_request("密码长度需为 8 到 128 个字符"));
+    }
+    Ok(())
+}
+
+fn hash_password(password: &str) -> Result<String, ApiError> {
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|_| ApiError::internal())
+}
+
+async fn find_user(db: &PgPool, user_id: Uuid) -> Result<Option<User>, ApiError> {
+    let row = sqlx::query("SELECT id, email, display_name FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|_| ApiError::internal())?;
+    row.map(|row| {
+        Ok(User {
+            id: row.try_get("id").map_err(|_| ApiError::internal())?,
+            email: row.try_get("email").map_err(|_| ApiError::internal())?,
+            display_name: row
+                .try_get("display_name")
+                .map_err(|_| ApiError::internal())?,
+        })
+    })
+    .transpose()
 }
 
 /// 检查 API 进程是否可用，不访问数据库或外部服务。
@@ -30,33 +295,192 @@ async fn health() -> Json<Health> {
     })
 }
 
+async fn register(
+    State(state): State<AppState>,
+    payload: Result<ExtractJson<RegisterRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<AuthResponse>), ApiError> {
+    let payload = payload.map_err(|_| ApiError::bad_request("请求体无效"))?.0;
+    let email = validate_email(&payload.email)?;
+    validate_password(&payload.password)?;
+    let password_hash = hash_password(&payload.password)?;
+    let display_name = payload
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| email.split('@').next().unwrap_or("曲芽用户").to_owned());
+    if display_name.chars().count() > 80 {
+        return Err(ApiError::bad_request("昵称不能超过 80 个字符"));
+    }
+    let user_id = Uuid::new_v4();
+    let row = sqlx::query(
+        "INSERT INTO users (id, email, password_hash, display_name) VALUES ($1, $2, $3, $4) RETURNING id, email, display_name",
+    )
+    .bind(user_id)
+    .bind(email)
+    .bind(password_hash)
+    .bind(display_name)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|error| {
+        if error.as_database_error().and_then(|error| error.code()).as_deref() == Some("23505") {
+            ApiError::conflict()
+        } else {
+            ApiError::internal()
+        }
+    })?;
+    let user = User {
+        id: row.try_get("id").map_err(|_| ApiError::internal())?,
+        email: row.try_get("email").map_err(|_| ApiError::internal())?,
+        display_name: row
+            .try_get("display_name")
+            .map_err(|_| ApiError::internal())?,
+    };
+    Ok((
+        StatusCode::CREATED,
+        Json(issue_auth_response(&state, user)?),
+    ))
+}
+
+async fn login(
+    State(state): State<AppState>,
+    payload: Result<ExtractJson<LoginRequest>, JsonRejection>,
+) -> Result<Json<AuthResponse>, ApiError> {
+    let payload = payload.map_err(|_| ApiError::bad_request("请求体无效"))?.0;
+    let email = validate_email(&payload.email)?;
+    let row =
+        sqlx::query("SELECT id, email, display_name, password_hash FROM users WHERE email = $1")
+            .bind(email)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|_| ApiError::internal())?
+            .ok_or_else(ApiError::unauthorized)?;
+    let password_hash: String = row
+        .try_get("password_hash")
+        .map_err(|_| ApiError::internal())?;
+    let parsed_hash = PasswordHash::new(&password_hash).map_err(|_| ApiError::internal())?;
+    if Argon2::default()
+        .verify_password(payload.password.as_bytes(), &parsed_hash)
+        .is_err()
+    {
+        return Err(ApiError::unauthorized());
+    }
+    let user = User {
+        id: row.try_get("id").map_err(|_| ApiError::internal())?,
+        email: row.try_get("email").map_err(|_| ApiError::internal())?,
+        display_name: row
+            .try_get("display_name")
+            .map_err(|_| ApiError::internal())?,
+    };
+    Ok(Json(issue_auth_response(&state, user)?))
+}
+
+async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<User>, ApiError> {
+    let user_id = decode_user_id(&state, bearer_token(&headers)?, "access")?;
+    let user = find_user(&state.db, user_id)
+        .await?
+        .ok_or_else(ApiError::unauthorized)?;
+    Ok(Json(user))
+}
+
+async fn refresh(
+    State(state): State<AppState>,
+    payload: Result<ExtractJson<RefreshRequest>, JsonRejection>,
+) -> Result<Json<AuthResponse>, ApiError> {
+    let payload = payload.map_err(|_| ApiError::bad_request("请求体无效"))?.0;
+    let user_id = decode_user_id(&state, &payload.refresh_token, "refresh")?;
+    let user = find_user(&state.db, user_id)
+        .await?
+        .ok_or_else(ApiError::unauthorized)?;
+    Ok(Json(issue_auth_response(&state, user)?))
+}
+
+async fn not_found() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "not_found", "请求的资源不存在")
+}
+
+async fn method_not_allowed() -> ApiError {
+    ApiError::new(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "method_not_allowed",
+        "请求方法不被支持",
+    )
+}
+
 #[derive(OpenApi)]
-#[openapi(paths(health), components(schemas(Health)))]
+#[openapi(
+    paths(health),
+    components(schemas(
+        Health,
+        User,
+        RegisterRequest,
+        LoginRequest,
+        RefreshRequest,
+        AuthResponse,
+        ErrorResponse
+    ))
+)]
 struct ApiDoc;
 
-fn app() -> Router {
+fn router() -> Router<AppState> {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/openapi.json", get(async || Json(ApiDoc::openapi())))
-        .layer(TraceLayer::new_for_http().make_span_with(|request: &Request| {
+        .route("/api/auth/register", post(register))
+        .route("/api/auth/login", post(login))
+        .route("/api/auth/me", get(me))
+        .route("/api/auth/refresh", post(refresh))
+        .fallback(not_found)
+        .method_not_allowed_fallback(method_not_allowed)
+        .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
             tracing::info_span!("http", method = %request.method(), path = request.uri().path())
         }))
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
-    let config = Config::load()?;
-    tracing_subscriber::fmt()
-        .with_env_filter(config.log_filter)
-        .init();
-    run(config.bind_addr)?;
-    Ok(())
+fn app_with_state(state: AppState) -> Router {
+    router().with_state(state)
+}
+
+#[cfg(test)]
+fn app() -> Router {
+    app_with_state(AppState::unconfigured())
 }
 
 #[tokio::main]
-async fn run(addr: std::net::SocketAddr) -> std::io::Result<()> {
-    let listener = TcpListener::bind(addr).await?;
+async fn main() -> Result<(), Box<dyn Error>> {
+    let config = Config::load()?;
+    let Config {
+        bind_addr,
+        database_url,
+        jwt_secret,
+        log_filter,
+    } = config;
+    tracing_subscriber::fmt().with_env_filter(log_filter).init();
+    run(bind_addr, database_url, jwt_secret).await?;
+    Ok(())
+}
+
+async fn run(
+    bind_addr: std::net::SocketAddr,
+    database_url: String,
+    jwt_secret: String,
+) -> io::Result<()> {
+    let connect_options = database_url
+        .parse::<PgConnectOptions>()
+        .map_err(|_| io::Error::other("数据库连接配置无效"))?;
+    let pool = PgPoolOptions::new()
+        .max_connections(10)
+        .connect_with(connect_options)
+        .await
+        .map_err(|_| io::Error::other("数据库连接失败"))?;
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .map_err(|_| io::Error::other("数据库迁移失败"))?;
+    let listener = TcpListener::bind(bind_addr).await?;
     tracing::info!(address = %listener.local_addr()?, "曲芽音乐 API 已启动");
-    axum::serve(listener, app())
+    axum::serve(listener, app_with_state(AppState::new(pool, jwt_secret)))
         .with_graceful_shutdown(async {
             if let Err(error) = tokio::signal::ctrl_c().await {
                 tracing::error!(%error, "无法监听退出信号");
@@ -70,7 +494,10 @@ mod tests {
     use super::*;
     use axum::{
         body::{Body, to_bytes},
-        http::{StatusCode, header::CONTENT_TYPE},
+        http::{
+            Request,
+            header::{AUTHORIZATION, CONTENT_TYPE},
+        },
     };
     use serde_json::{Value, json};
     use tower::ServiceExt;
@@ -111,5 +538,117 @@ mod tests {
             assert!(required.contains(&json!(field)), "{field} must be required");
             assert_eq!(health["properties"][field]["type"], "string");
         }
+    }
+
+    #[tokio::test]
+    async fn method_not_allowed_uses_the_unified_error_response() {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/auth/me")
+            .body(Body::empty())
+            .unwrap();
+        let response = app().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({
+                "error": {
+                    "code": "method_not_allowed",
+                    "message": "请求方法不被支持"
+                }
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn auth_flow_register_login_me_and_refresh() {
+        let database_url = std::env::var("QUYA_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("QUYA_DATABASE_URL"))
+            .unwrap_or_else(|_| "postgres://quya@127.0.0.1:5432/quya_dev".to_owned());
+        let mut options = database_url.parse::<PgConnectOptions>().unwrap();
+        if let Ok(password) = std::env::var("PGPASSWORD") {
+            options = options.password(&password);
+        }
+        let pool = match PgPoolOptions::new()
+            .max_connections(5)
+            .connect_with(options)
+            .await
+        {
+            Ok(pool) => pool,
+            Err(_) if std::env::var_os("QUYA_RUN_DB_TESTS").is_none() => return,
+            Err(_) => panic!("数据库集成测试无法连接数据库"),
+        };
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let email = format!("s2-{}@example.test", Uuid::new_v4());
+        let state = AppState::new(pool.clone(), "test-only-key-with-32-characters!!");
+        let service = app_with_state(state);
+        let register = Request::builder()
+            .method("POST")
+            .uri("/api/auth/register")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&json!({"email": email, "password": "correct horse battery staple", "display_name": "测试用户"})).unwrap()))
+            .unwrap();
+        let response = service.clone().oneshot(register).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let registered: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        let user_id = registered["user"]["id"].as_str().unwrap().to_owned();
+        let access_token = registered["access_token"].as_str().unwrap().to_owned();
+        let refresh_token = registered["refresh_token"].as_str().unwrap().to_owned();
+
+        let login = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_vec(
+                    &json!({"email": email, "password": "correct horse battery staple"}),
+                )
+                .unwrap(),
+            ))
+            .unwrap();
+        let response = service.clone().oneshot(login).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let logged_in: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(logged_in["user"]["id"], user_id);
+
+        let me = Request::builder()
+            .uri("/api/auth/me")
+            .header(AUTHORIZATION, format!("Bearer {access_token}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = service.clone().oneshot(me).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let current: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(current["id"], user_id);
+
+        let refresh = Request::builder()
+            .method("POST")
+            .uri("/api/auth/refresh")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_vec(&json!({"refresh_token": refresh_token})).unwrap(),
+            ))
+            .unwrap();
+        let response = service.oneshot(refresh).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let refreshed: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_ne!(refreshed["access_token"], Value::Null);
+        assert_ne!(refreshed["refresh_token"], Value::Null);
+
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(Uuid::parse_str(&user_id).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
     }
 }
