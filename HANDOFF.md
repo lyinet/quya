@@ -1,78 +1,84 @@
-# S4 积分系统 · 复核交接
+# S8 半句 · AI 音乐制作人（三方向方案）复核交接
 
 ## 1. 当前总目标与验收标准
 
-按 `docs/roadmap-v1.md` 的 S4 实现积分账户和流水、管理员充值、预扣、实扣与退回、幂等重试以及两个登录用户查询接口，通过幂等与余额一致性单测、PostgreSQL 迁移和项目检查构建。**2026-12-28 UTC 复核通过**，本轮发现的两处问题已修复并回归验证。
+按 `docs/roadmap-v1.md` 的 S8，登录用户能与半句连续对话，保存并恢复会话，经本地 `LlmProvider` 生成恰好三套含标题、曲风、情绪、乐器、演唱、视角的方案，服务端用 JSON Schema 校验后保存，前端按接口内容展示卡片。以 Mock 三方案接口、Schema 单测和仓库检查构建通过为验收标准。
+
+**2026-12-29 UTC 复核通过。** 接手时本文件仍是 S4 复核记录，实际 S8 代码位于工作区，含未跟踪的新文件。本次按 S8 路线图与开发指南核对，未改动积分逻辑。
 
 ## 2. 已完成改动清单
 
-本轮复核变更如下。
+本轮修复与补测如下。
 
-- `server/migrations/0004_credit_freeze_target.sql` 追加生成列 `held_amount`，重建 `credit_ledger_freeze_target` 和 `credit_ledger_freeze_fk`。S3 允许任意正冻结增量，原外键能把普通调整流水当作预扣。新外键要求同账户、同金额且确为可用转冻结的等额 `freeze` 流水，保留原有历史数据和单次结算约束。
-- `server/src/credits.rs` 的 `Operation::matches` 核对冻结时两个增量，`Posting::prepare` 使用 `held_amount` 判断能否结算，避免畸形历史流水被认作成功重试或被解冻。`Posting::apply` 先检查可用余额，修复全部积分已冻结且达到上限时再次预扣误报 `Overflow` 的问题，新增边界单测。
-- `server/src/integration/mod.rs` 抽出独立测试 schema 的创建和清理逻辑 `with_schema`。`server/src/integration/credits.rs` 增加 S3 真实升级回归、外键拒绝错误引用、撤销管理员权限后新请求和同键重试均拒绝、HTTP 与 OpenAPI 不暴露内部字段等断言。复用 `assert_refund_rejected` 验证数据库约束名。
-- `server/src/integration/repository.rs` 的 `repository_credit_accounts_are_unique_and_ledger_is_scoped` 通过真实管理员调用充值后校验余额，仅在验证唯一约束时直接尝试插入重复流水。
-- `docs/development.md` 补充权限撤销、历史预扣判定和 0003 升级前的只读检查。`HANDOFF.md` 记录复核结果。
+- `server/src/producers/mock.rs` 的 `last_mention`、`preference`、`response` 按用户发言和同一条消息内的出现次序识别主题、曲风、情绪、人声和乐器。后续可改题，简单否定会取消对应偏好，默认编曲也会避开被排除的选项。对话根据已有信息追问，改题时概括故事和选定元素，过长的摘录显示省略号。
+- `server/src/producers.rs` 的 `validate_directions` 对每张卡内的乐器名称去首尾空白后判重，保留 Schema 和原始 JSON 重复键检查。补测改题、同句修正、取消旧偏好、忽略助手建议和空白变体重复乐器。
+- `server/src/integration/producers.rs` 新增 `producer_api_pages_by_last_update_and_keeps_full_sessions_usable`，验证最近更新排序、Unicode 摘要、分页、满 32 轮可生成和第 33 轮拒绝。扩展 `BrokenProvider`，验证结构完整但乐器为空、空白回复、上游超时都不会覆盖已有消息和方案。原并发失效测试保留。
+- `web/src/App.tsx` 的 `Header` 允许导航组整体换行，缩小窄屏间距，防止「半句」拆成两行。375px 下实测该按钮高度从 42px 恢复至 21px。
+- `docs/development.md` 更新第 3、10 节的测试说明、Mock 边界、乐器判重和浏览器复测示例。`HANDOFF.md` 写入本次复核结论。
 
-前一轮 S4 改动已核对并保留。
+已核对并保留的上一轮实现如下。
 
-- `server/migrations/0003_credits.sql` 增加管理员标识、账户总额上限、流水审计字段、原冻结引用、释放金额、操作检查和唯一结算约束。未改写 0001 至 0003。
-- `server/Cargo.toml`、`Cargo.lock` 加入直接依赖 thiserror。`server/src/lib.rs` 导出 credits，`server/src/repository.rs` 在库内共享 Workspace 的数据库池和身份，按登录用户查询余额和流水。`server/src/credits.rs` 的 `admin_top_up`、`freeze`、`settle`、`refund` 通过 `post_credit` 锁定账户，在同一事务校验权限、幂等参数并写入账户与流水。
-- `server/src/domain.rs` 定义公开的账户与流水字段，`server/src/catalog.rs` 注册 `GET /api/credits/balance`、`GET /api/credits/ledger` 和 OpenAPI。`server/src/integration/catalog.rs` 共享请求断言，积分测试在 `server/src/integration/mod.rs` 注册。`README.md`、`docs/development.md` 说明接口、示例和验证步骤。未发现积分路径使用占位逻辑或固定响应。
+- `server/Cargo.toml`、`Cargo.lock` 引入 `jsonschema`。`server/migrations/0007_producer_sessions.sql` 创建用户关联的会话表、消息对及三方案数量约束和最近更新索引。`server/src/lib.rs` 导出模块。
+- `server/src/producers.rs` 的 `Workspace::producer_chat`、`producer_directions`、`producer_session`、`producer_sessions` 读写 PostgreSQL，按用户隔离。调用模型时不占用数据库连接，落库前按消息数检测并发续聊。成功续聊清除旧卡片。
+- `server/src/producers/chat.txt`、`server/src/producers/directions.txt`、`server/src/producers/directions.schema.json` 提供提示词及 Draft 2020-12 契约，方案提示词和校验器共用同一份 Schema。`server/src/providers.rs` 的 `MockProvider::generate_text` 按模板分发到 `server/src/producers/mock.rs`，普通 S6 提示词仍走原逻辑。
+- `server/src/catalog.rs`、`server/src/catalog/producers.rs` 注册两个 POST、列表及详情 GET、鉴权、错误映射和 OpenAPI。`server/src/integration/mod.rs` 注册 `server/src/integration/producers.rs`。
+- `web/src/App.tsx` 接入登录保护和导航。`web/src/WorkspaceApi.tsx`、`web/src/InspirationSpace.tsx`、`web/src/inspirations.css` 复用工作区请求与加载逻辑。`web/src/ProducerSpace.tsx`、`web/src/producers.ts`、`web/src/producers.css`、`web/tests/producers.test.mjs` 覆盖对话、历史、卡片、复制、路由和输入检查。卡片来自 POST 或恢复会话的 GET 响应，示例按钮只填入草稿。`README.md` 指向开发指南。
 
 ## 3. 已运行验证与真实结果
 
-追加复核仅针对冻结余额不足的退款。`server/src/credits.rs` 的 `Posting::apply` 先检查转出余额，修复可用余额已达上限时退款误报溢出。`server/src/integration/credits.rs` 新增 PostgreSQL 用例，确认返回 `InconsistentBalance` 且账户、时间戳及流水不变。追加修改后 `QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked credits` 通过 4 项单测和 8 项专项测试，0 失败，`git diff --check` 通过。以下全量结果为追加修改之前的记录。
+Rust/Cargo 1.101.0、Node.js 22.24.0、npm 10.9.9、PostgreSQL 14.25、Chromium 146。以下为实测输出摘要。所有数据库测试都设置了 `QUYA_RUN_DB_TESTS=1`。构建缓存使用开发指南第 3 节前的项目内目录。
 
-环境为 Rust/Cargo 1.101.0、PostgreSQL 14.25、Node.js 22.24.0、npm 10.9.9。按开发指南使用项目内缓存，数据库明确指向本机 quya_dev，所有 Rust 测试均设置 `QUYA_RUN_DB_TESTS=1` 强制执行数据库用例。以下为本轮实测摘要。
+### 初始失败与定位
 
-1. 原实现 `cargo test --workspace --locked credits` 通过 3 项单测、6 项专项测试。用 psql 事务复现普通历史流水被退款引用，返回 `refund | 10 | -10 | historical_adjustment`，已回滚。加入两个回归用例、修改实现之前，`cargo test --workspace --locked --no-fail-fast credits` 退出 101，失败摘要如下。
+- 初始 `127.0.0.1:5432` 无监听，`psql: command not found`。首次 `QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked producer` 退出 101，库 3 项通过，服务端 1 项通过、3 项失败，报错 `数据库集成测试无法连接数据库`。改用项目内已有的 PostgreSQL 14.25 二进制，在本轮新建的临时数据目录初始化独立实例，监听回环地址端口 55438，库名为 `quya_dev`，显式配置测试连接。原专项随即通过 3 + 4 项。
+- 修复前浏览器从故乡改成「毕业季、爵士、不要女声，换成男声和钢琴」后，三张卡仍为故乡主题且全是女声。`cargo test --workspace --locked --lib producer` 新增回归后退出 101，`2 passed; 2 failed`。两处报错摘要如下。
 
 ```text
-assertion failed: matches!(posting.apply(&account(0, i64::MAX)), Err(InsufficientBalance))
-called `Result::unwrap_err()` on an `Ok` value: PgQueryResult { rows_affected: 1 }
+assertion `left == right` failed
+  left: "回不去的夏天"
+ right: "合照背面"
+assertion failed: validate_directions(&padded.to_string()).is_err()
 ```
 
-2. 修复后 `QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked credits` 退出 0。S3 升级测试先应用 0001 和 0002，写入 3 条旧流水，再执行后续迁移，核对原始记录、错误引用被拒和合法退回。覆盖同键与异参、跨用户、实扣与退款、溢出、写失败回滚、分页、鉴权与 OpenAPI。额外执行 `cargo test --workspace --locked --quiet concurrent_top_ups_freezes_and_finalizations_are_serialized` 5 次，均为 `1 passed; 0 failed`。12 次同键充值入账一次，100 分并发预扣 12 次各 40 分仅两次成功，12 个不同键竞争结算同一冻结仅一次成功。
+### 修复后
+
+以下命令均退出 0。S8 专项和全量命令在最后一次对话摘要调整后重新运行。
+
+| 命令 | 实测结果 |
+| --- | --- |
+| `QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked producer` | 库 5 项、服务端 5 项通过，0 失败、0 忽略。覆盖 Schema、Mock、鉴权与用户隔离、两条 POST、历史恢复、错误返回与并发写入保护 |
+| `make lint` | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings` 和 ESLint 零警告检查均通过 |
+| `cargo build --locked` | `Finished`，得到用于浏览器复测的服务端二进制 |
+| `QUYA_RUN_DB_TESTS=1 make test` | 工作区 check 和 test、前端测试、TypeScript 和 Vite 构建全部通过，输出节选见下方 |
+| `git diff --check` | 无输出。另检查 13 个未跟踪新文件，均有末尾换行、无行尾空白 |
 
 ```text
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 1.70s
-```
-
-3. 本次连接时 public 为空，初查显示 `relation "public._sqlx_migrations" does not exist`。`cargo build --locked` 成功，使用进程内临时配置和 Python 标准库在回环地址启动 `target/debug/quya-server` 两次，SQLx 自动迁移成功。实测注册传入管理员字段仍为普通用户，空账户可查。关停并清理测试用户后，users、credit_accounts、credit_ledger、测试 schema 计数均为 0。另用 `psql -Xw -v ON_ERROR_STOP=1` 在临时 schema 从 0003 已有充值 100、冻结 30、实扣 18 三条记录升级至 0004，返回 `rows=3, available=82, frozen=0, held=30, released=30, fk_valid=t`，事务已回滚。本机 `invalid_freeze_links` 为 0。
-
-```text
-1|users|t
-2|core|t
-3|credits|t
-4|credit freeze target|t
-OpenAPI 3.1.0 9 paths
-register 201 admin=false | GET balance 200 (0,0) ledger 200 [] | anonymous 401 refresh 401 POST 405 | limit=101 400
-restart: same balance, timestamp, ledger and 4 migrations
-```
-
-4. `make lint`、`QUYA_RUN_DB_TESTS=1 make test` 均退出 0，包含锁定依赖的工作区检查和测试、Rust 格式检查、严格 Clippy、ESLint、前端测试、TypeScript 与 Vite 构建。以下为 make test 摘要。
-
-```text
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.08s
-# pass 3
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 53 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 41.24s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+# tests 12
+# pass 12
 # fail 0
 # skipped 0
-✓ 19 modules transformed.
-✓ built in 683ms
+✓ 26 modules transformed.
+✓ built in 790ms
 ```
 
-5. 逐项复跑 `(cd server && cargo check && cargo test)` 通过 4 + 22 项，文档测试 0 项。`cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings` 和 `(cd web && npm run lint && npm test && npm run build)` 均退出 0，前端测试 3 项通过，`✓ built in 598ms`。`git diff --check` 及 4 个未跟踪源文件行尾空白检查通过。
+在最后一次摘要调整前还按开发指南逐项运行了 `(cd server && cargo check && cargo test)`，20 + 53 项通过，文档测试 0 项。`cargo fmt --all --check` 和 `cargo clippy --workspace --all-targets --locked -- -D warnings` 分别通过。`(cd web && npm run lint && npm test && npm run build)` 通过 12 项，`✓ built in 593ms`。
+
+浏览器通过本轮临时 Playwright 脚本驱动 Chromium，连接真实 `target/debug/quya-server`、Vite preview 和独立 PostgreSQL。未拦截 API，只有模型采用 S8 的 Mock。按开发指南第 10 节可手动复验。
+
+- 从未登录的 `/producers` 跳转注册后返回原页。首轮发送、生成、三张卡六字段逐一与响应比对、复制六行文本、重启后端并刷新恢复均通过。320、368、375、390、640、768、850、1366px 的页面横向溢出均为 0。
+- 2001 个字符禁用发送，Ctrl+Enter 续聊后旧卡片清空。修正后返回《合照背面》《最后一班校车》《空了的操场》，三张均含爵士、轻快、钢琴和男声。重新打开历史还原 4 条消息和 3 张卡。新会话与旧记录独立，无意外 HTTP 错误或页面异常。
+- SQL 实查 `migrations_ok=7, latest_version=7, test_schemas=0, ledger_rows=0, jobs=0`。临时实例已停止并清理，未触碰既有开发库。
 
 ## 4. 未完成事项与下一步第一条指令
 
-1. S4 本地验收无未解决的失败。调度方先执行 `git status --short -uall` 核对变更，特别注意未跟踪的 `server/migrations/0003_credits.sql`、`server/migrations/0004_credit_freeze_target.sql`、`server/src/credits.rs`、`server/src/integration/credits.rs` 均需纳入提交。
-2. 由调度方提交、推送并核对远端 CI。本轮未执行 commit、push 或 Docker。后续切片待新指令，生成任务与积分联动属于 S10。
+1. S8 本地验收无未解决的失败。调度方先执行 `git status --short -uall`，按第 2 节核对变更。特别注意 13 个未跟踪文件，需包含 0007 迁移、制作人模块、模板、Schema、前端组件和测试。仅查看 `git diff` 会漏掉这些文件。
+2. 提交、推送与远端 CI 由调度方处理。本轮未 commit、push 或运行 Docker。未在默认 5432 实例上执行迁移，实际部署按正常 SQLx 启动流程应用 0007。
 
 ## 5. 关键约束与已排雷结论
 
-- 仅操作当前项目及指定开发库。未改 Web 源码、LICENSE、NOTICE。凭据只在本机进程内使用，不写入仓库或日志。当前 public 已应用 0004，新环境以实际 SQLx 记录为准，不能重写已应用的迁移。
-- 0003 的操作检查保留 `NOT VALID` 以兼容 S3 历史行，对新写入仍强制执行。0004 的冻结外键已验证。其他已运行 0003 的库若存在指向异常历史行的结算，应先按开发指南第 6 节核对账目，避免升级失败，不自动改写历史。
-- 账户可用加冻结总额上限为 i64 最大值。零实扣等同退回，成功时释放整笔预扣。幂等键按入账账户唯一，重试按操作和参数匹配，失败不占用键。管理员由数据库维护人员授权，HTTP 只查当前用户，写入限内部服务。
+- 仅在项目内操作，未使用真实模型服务，不把凭据、令牌或用户信息写入交接文件。未改历史迁移、LICENSE 或 NOTICE。
+- 本机 5432 不可用时，单独运行未强制数据库模式的 `cargo test` 可能跳过数据库校验。复跑应先准备可用的 PostgreSQL 14，按指南配置连接并启用 `QUYA_RUN_DB_TESTS=1`。本轮实例和浏览器测试数据仅作临时验证。
+- S8 明确使用确定性关键词 Mock。它支持有限主题、词表和简单否定，复杂语义、复合偏好不保证识别。每个会话仅保存当前方案，续聊成功即失效。未接入外部 LLM、音频生成、积分扣费或后续切片。

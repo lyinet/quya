@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
-import { apiError, clearSession, refreshSession } from './auth'
+import { useState } from 'react'
+import type { FormEvent } from 'react'
+import { Load, message, useAction, useWorkspaceApi } from './WorkspaceApi'
+import type { RequestApi } from './WorkspaceApi'
 import type { AuthSession } from './auth'
 import { draft, emptyFilters, kinds, listPath, pageSize, searchFilters } from './inspirations'
 import type { Analysis, Filters, InboxRoute, Inspiration, Kind } from './inspirations'
@@ -11,97 +12,6 @@ interface SpaceProps {
   navigate: (path: InboxRoute, replace?: boolean) => void
   session: AuthSession
   setSession: (session: AuthSession | null) => void
-}
-
-type RequestApi = <T>(url: string, options?: RequestInit) => Promise<T>
-
-function useInboxApi({ session, setSession }: SpaceProps): RequestApi {
-  return useCallback(async <T,>(url: string, options: RequestInit = {}) => {
-    const send = (current: AuthSession) => fetch(url, {
-      ...options,
-      cache: 'no-store',
-      headers: {
-        authorization: `Bearer ${current.accessToken}`,
-        ...(options.body ? { 'content-type': 'application/json' } : {}),
-      },
-    })
-    let response = await send(session)
-    if (response.status === 401) {
-      const next = await refreshSession(session, options.signal)
-      if (next) {
-        setSession(next)
-        response = await send(next)
-      }
-      if (response.status === 401) {
-        clearSession()
-        setSession(null)
-      }
-    }
-    if (!response.ok) throw new Error(await apiError(response))
-    return (response.status === 204 ? undefined : await response.json()) as T
-  }, [session, setSession])
-}
-
-function message(reason: unknown) {
-  return reason instanceof Error && !(reason instanceof TypeError)
-    ? reason.message : '暂时无法连接服务，请稍后重试。'
-}
-
-// Each list query or detail route mounts its own load, so a late result cannot replace a newer one.
-function Load<T>({ api, url, children }: {
-  api: RequestApi
-  url: string
-  children: (value: T, replace: (value: T) => void) => ReactNode
-}) {
-  const [value, setValue] = useState<T>()
-  const [error, setError] = useState('')
-  const [attempt, setAttempt] = useState(0)
-  // Refreshing credentials during a PATCH must not start a GET that can overwrite its result.
-  const load = useEffectEvent((path: string, signal: AbortSignal) => api<T>(path, { signal }))
-  useEffect(() => {
-    const controller = new AbortController()
-    const { signal } = controller
-    load(url, signal).then(result => {
-      if (!signal.aborted) setValue(result)
-    }).catch(reason => {
-      if (!signal.aborted) setError(message(reason))
-    })
-    return () => controller.abort()
-  }, [url, attempt])
-
-  if (error) return (
-    <div className="inbox-state">
-      <p role="alert">{error}</p>
-      <button className="secondary-button" onClick={() => { setError(''); setAttempt(attempt + 1) }}>重试</button>
-    </div>
-  )
-  if (value === undefined) return <p className="inbox-state" role="status">正在读取灵感…</p>
-  return children(value, setValue)
-}
-
-function useAction() {
-  const pending = useRef<AbortController | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  useEffect(() => () => pending.current?.abort(), [])
-
-  async function run<T>(action: (signal: AbortSignal) => Promise<T>, done: (result: T) => void) {
-    if (pending.current) return
-    const controller = new AbortController()
-    pending.current = controller
-    setBusy(true)
-    setError('')
-    try {
-      const result = await action(controller.signal)
-      if (!controller.signal.aborted) done(result)
-    } catch (reason) {
-      if (!controller.signal.aborted) setError(message(reason))
-    } finally {
-      pending.current = null
-      setBusy(false)
-    }
-  }
-  return { run, busy, error }
 }
 
 const icons: Record<Kind, string> = {
@@ -187,7 +97,7 @@ function Inbox({ api, navigate, filters, set }: {
       </div>
       <Search key={`search:${url}`} filters={filters} set={set} />
       {filtered && <button className="text-button" onClick={() => set(emptyFilters)}>清除筛选 ×</button>}
-      <Load<Inspiration[]> key={url} api={api} url={url}>
+      <Load<Inspiration[]> loading="正在读取灵感…" key={url} api={api} url={url}>
         {items => <>
           {items.length === 0 ? (
             <div className="inbox-state">
@@ -331,7 +241,7 @@ function Detail({ api, idea, replace, onDelete, select }: {
 
 export function InspirationSpace(props: SpaceProps) {
   const { route, navigate } = props
-  const api = useInboxApi(props)
+  const api = useWorkspaceApi(props)
   const [filters, setFilters] = useState(emptyFilters)
   const back = () => navigate('/inspirations')
 
@@ -348,7 +258,7 @@ export function InspirationSpace(props: SpaceProps) {
               navigate(`/inspirations/${idea.id}`, true)
             }} />
           ) : (
-            <Load<Inspiration> api={api} url={`/api${route}`} key={route}>
+            <Load<Inspiration> loading="正在读取灵感…" api={api} url={`/api${route}`} key={route}>
               {(idea, replace) => (
                 <Detail key={idea.updated_at} api={api} idea={idea} replace={replace}
                   onDelete={() => {

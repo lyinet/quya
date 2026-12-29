@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["directions"],
+  "properties": {
+    "directions": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "genre", "mood", "instruments", "vocals", "perspective"],
+        "properties": {
+          "title": { "$ref": "#/$defs/text", "maxLength": 60 },
+          "genre": { "$ref": "#/$defs/text" },
+          "mood": { "$ref": "#/$defs/text" },
+          "instruments": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": { "$ref": "#/$defs/text", "maxLength": 40 }
+          },
+          "vocals": { "$ref": "#/$defs/text" },
+          "perspective": { "$ref": "#/$defs/text" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "\\S",
+      "not": { "pattern": "\\u0000" }
+    }
+  }
+}

@@ -99,6 +99,12 @@ fn seed(prompt: &str) -> u32 {
 
 impl LlmProvider for MockProvider {
     async fn generate_text(&self, prompt: &str) -> ProviderResult<String> {
+        if let Some(output) = crate::producers::mock::response(prompt) {
+            return Ok(Generated {
+                output,
+                cost_credits: 1,
+            });
+        }
         let theme: String = prompt
             .trim()
             .chars()

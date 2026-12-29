@@ -92,7 +92,7 @@ QUYA_RUN_DB_TESTS=1 make test
 ```
 
 - `make lint` 依次检查 rustfmt、Clippy（警告视为错误）和 ESLint。
-- `make test` 执行 Cargo 检查、后端单元与集成测试、前端健康响应和灵感箱测试、生产构建。前端测试使用 Node.js 内置测试运行器，构建包含 TypeScript 严格类型检查。
+- `make test` 执行 Cargo 检查、后端单元与集成测试、前端健康响应、灵感箱和半句测试、生产构建。前端测试使用 Node.js 内置测试运行器，构建包含 TypeScript 严格类型检查。
 - GitHub Actions 在 push 和 pull request 时启动临时 PostgreSQL 14，强制运行数据库测试并静态检查 Compose 配置。
 
 仅验证后端可执行 `QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked`。数据库测试从进程变量读取 `QUYA_TEST_DATABASE_URL`，其次为 `QUYA_DATABASE_URL` 和本地默认地址，测试不会加载根目录配置文件。每个测试创建独立的临时 schema，执行全部迁移，结束时删除该 schema。测试角色需有数据库的 CREATE 权限。若未设置 `QUYA_RUN_DB_TESTS` 和 `QUYA_TEST_DATABASE_URL`，连接失败时会跳过数据库用例，普通测试结果不代表数据库已验证。
@@ -313,3 +313,51 @@ QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked inspiration
 ```
 
 浏览器复核可从未登录状态打开新建页，登录或注册后保存上述示例。刷新详情，查看模拟分析，修改类型和正文，再点击标签回到列表，组合关键词和类型筛选。删除后重新加载列表，确认记录已消失。
+
+## 10. S8 半句 AI 音乐制作人
+
+登录后从顶部「半句」或「我的」进入 `/producers`。选择「故乡」示例或直接输入故事，发送后进入 `/producers/{id}`。可补充情绪、人声和乐器要求，也可直接点击「生成三个方向」。每张卡片支持复制。重新打开详情页会恢复聊天记录和当前方案，首页下方可翻阅历史对话。
+
+所有接口使用登录用户的访问令牌，服务端从令牌确定所有者。未登录或传刷新令牌返回 401，不存在和无权访问的会话均返回 404。以下请求成功均返回 200。
+
+| 请求 | 用途 |
+| --- | --- |
+| `POST /api/producers/chat` | 首次只传 `message`，续聊再传 `session_id`。每次写入一对用户消息和半句回复，成功后清空旧方案 |
+| `POST /api/producers/{id}/directions` | 路径使用会话 UUID，无需请求体。基于完整历史生成并保存三套方案，重复请求替换当前方案 |
+| `GET /api/producers/{id}` | 返回会话详情，与两个 POST 返回相同结构 |
+| `GET /api/producers` | 返回按最近更新时间倒序的摘要数组，每项含 `session_id` 与首条消息前 40 个字符 `topic`。支持 `limit`（1–100，默认 50）与 `offset`（默认 0） |
+
+第一次发送的请求体示例
+
+```json
+{"message":"想写一首回到故乡的歌"}
+```
+
+会话详情示例
+
+```json
+{
+  "session_id": "d74fb758-73a4-496c-92eb-ec921dbefc22",
+  "messages": [
+    {"role":"user","content":"想写一首回到故乡的歌"},
+    {"role":"assistant","content":"我想把「想写一首回到故乡的歌」留作这首歌的核心。你想让听众听完觉得温暖，还是有一点遗憾？"}
+  ],
+  "directions": null
+}
+```
+
+续聊时使用实际返回的会话 ID，例如 `{"session_id":"d74fb758-73a4-496c-92eb-ec921dbefc22","message":"想要女声和钢琴，轻快一点"}`。生成成功后，`directions` 变为恰好三项的数组，每项含 `title`、`genre`、`mood`、`instruments`、`vocals`、`perspective`。乐器为 1–8 个不重复的字符串，其他字段为非空字符串。
+
+- `0007_producer_sessions.sql` 保存每个用户的会话。单条消息去首尾空白后限 1–2000 个 Unicode 字符，禁止空字符。为限制完整历史的大小，每个会话最多 32 轮，满后仍可生成方案。无效输入返回 400。
+- [对话模板](../server/src/producers/chat.txt) 和 [方案模板](../server/src/producers/directions.txt) 后附 JSON 序列化的对话，方案提示词内嵌与校验器相同的 [JSON Schema](../server/src/producers/directions.schema.json)。模型输出先按 Draft 2020-12 校验，再检查重复键、去除首尾空白后的重复标题和单张卡内的重复乐器。上游不可用或输出无效时返回 502，不写入失败结果。生成过程中其他请求已续聊时返回 409，刷新后再试。
+- 本地 `MockProvider` 通过 `LlmProvider::generate_text` 模拟回复，只从用户发言中匹配主题、曲风、情绪、乐器和演唱关键词。每类以最近一次明确选择为准，可识别「不要女声，换成男声」等简单修正。支持的词表见 [mock.rs](../server/src/producers/mock.rs)，复杂语义和未收录的词可能无法识别。同一段对话产生相同方向，不调用外部服务、不扣积分、不创建音频任务。
+
+浏览器复核时先用「故乡」生成方案，再发送「改写毕业季的合照，想要爵士，不要女声，换成男声和钢琴，轻快一点」。确认原卡片清空，再次生成后应看到毕业主题，三张卡均包含爵士、男声、钢琴和轻快。刷新或通过「新对话与历史」重新打开，核对四条消息与三张卡片，并试用复制按钮。
+
+按第 1 节配置本机数据库后，在仓库根目录运行以下验证。
+
+```bash
+QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked producer
+make lint
+QUYA_RUN_DB_TESTS=1 make test
+```

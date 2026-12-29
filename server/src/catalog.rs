@@ -1,5 +1,6 @@
 //! Authenticated routes for the user's workspace.
 mod inspirations;
+mod producers;
 
 use std::time::Duration;
 
@@ -34,6 +35,7 @@ use crate::{ApiError, AppState, ErrorResponse, authenticated_user};
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .merge(inspirations::routes())
+        .merge(producers::routes())
         .route("/projects", get(projects).post(create_project))
         .route("/projects/{project_id}", get(project))
         .route("/projects/{project_id}/songs", get(songs).post(create_song))
@@ -312,7 +314,8 @@ impl Modify for BearerAuth {
 #[openapi(
     paths(projects, create_project, project, songs, create_song, song, versions, create_version, version,
         credit_balance, credit_ledger, job_events, inspirations::list, inspirations::create,
-        inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze),
+        inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze,
+        producers::list, producers::detail, producers::chat, producers::directions),
     components(schemas(CreateProject, CreateSong, NewVersion, Project, Song, SongVersion,
         CreditAccount, CreditLedgerEntry, JobEvent, JobStatus)),
     modifiers(&BearerAuth, &InspirationPatchSchema)

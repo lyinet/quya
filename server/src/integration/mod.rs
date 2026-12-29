@@ -12,6 +12,7 @@ mod channels;
 mod credits;
 mod inspirations;
 mod jobs;
+mod producers;
 mod repository;
 
 pub(super) async fn with_database<F, Fut>(test: F)

@@ -15,7 +15,7 @@
 .inbox button:disabled { opacity: .55; cursor: default; }
 .inbox .primary-button { background: #c84017; box-shadow: none; }
 .inbox .form-error { color: var(--focus-ink); }
-.inbox-state {
+.inbox-state, .inbox .workspace-state {
   display: grid;
   justify-items: center;
   gap: .85rem;

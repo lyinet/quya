@@ -1,19 +1,26 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { ServiceStatus } from './ServiceStatus'
+import { ProducerSpace } from './ProducerSpace'
+import { isProducerRoute } from './producers'
+import type { ProducerRoute } from './producers'
 import { InspirationSpace } from './InspirationSpace'
 import { isInboxRoute } from './inspirations'
 import type { InboxRoute } from './inspirations'
 import { apiError, clearSession, isUser, readSession, refreshSession, saveSession } from './auth'
 import type { AuthSession, User } from './auth'
 
-type Route = '/' | '/login' | '/register' | '/me' | InboxRoute
+type Route = '/' | '/login' | '/register' | '/me' | InboxRoute | ProducerRoute
+
+function isWorkspaceRoute(value: unknown): value is InboxRoute | ProducerRoute {
+  return isInboxRoute(value) || isProducerRoute(value)
+}
 
 type Navigate = (path: Route, replace?: boolean) => void
 
 function currentRoute(): Route {
   const path = window.location.pathname
-  return path === '/login' || path === '/register' || path === '/me' || isInboxRoute(path) ? path : '/'
+  return path === '/login' || path === '/register' || path === '/me' || isWorkspaceRoute(path) ? path : '/'
 }
 
 function Album() {
@@ -74,13 +81,14 @@ function Header({ dark, setDark, session, navigate }: {
   navigate: Navigate
 }) {
   return (
-    <header className="flex items-center justify-between gap-2 py-6 sm:py-8">
+    <header className="flex flex-wrap items-center justify-between gap-2 py-6 sm:py-8">
       <button className="brand-mark" onClick={() => navigate('/')} aria-label="回到曲芽音乐首页">
         <img className="w-8 sm:w-10" src="/quya.svg" alt="" />
         曲芽音乐 · Quya
       </button>
-      <div className="flex items-center gap-3 sm:gap-6">
+      <div className="flex items-center gap-2 whitespace-nowrap sm:gap-6">
         <div className={session ? 'hidden sm:block' : undefined}><ServiceStatus /></div>
+        {session && <button className="account-link" onClick={() => navigate('/producers')}>半句</button>}
         {session && <button className="account-link" onClick={() => navigate('/inspirations')}>灵感箱</button>}
         {session ? (
           <button className="account-link" onClick={() => navigate('/me')}>我的</button>
@@ -164,7 +172,7 @@ function AuthForm({ mode, navigate, onAuthenticated }: {
       saveSession(session)
       onAuthenticated(session)
       const from = window.history.state?.from
-      navigate(isInboxRoute(from) ? from : '/me', true)
+      navigate(isWorkspaceRoute(from) ? from : '/me', true)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '网络连接失败，请稍后重试')
     } finally {
@@ -255,6 +263,11 @@ function MyPage({ session, setSession, navigate }: {
         <h1>{loading ? '正在打开…' : `你好，${user?.display_name ?? '创作者'}`}</h1>
         {user && <p className="account-email">{user.email}</p>}
         <div className="placeholder-panel">
+          <strong>半句 · AI 音乐制作人</strong>
+          <p>聊聊你的故事，试试三种不同的曲风和视角。</p>
+          <button className="primary-button mt-4" onClick={() => navigate('/producers')}>和半句聊聊</button>
+        </div>
+        <div className="placeholder-panel">
           <strong>灵感收集箱</strong>
           <p>记下半句歌词、一个故事，或刚刚听见的声音。</p>
           <button className="primary-button mt-4" onClick={() => navigate('/inspirations')}>打开灵感箱</button>
@@ -273,7 +286,7 @@ export function App() {
   const [dark, setDark] = useState(false)
   const [path, setRoute] = useState<Route>(currentRoute)
   const [session, setSession] = useState<AuthSession | null>(() => readSession())
-  const route = !session && isInboxRoute(path) ? '/login' : path
+  const route = !session && isWorkspaceRoute(path) ? '/login' : path
 
   useEffect(() => {
     const onPopState = () => setRoute(currentRoute())
@@ -283,7 +296,7 @@ export function App() {
 
   const navigate = useCallback((path: Route, replace = false) => {
     const from = window.history.state?.from
-    const state = (path === '/login' || path === '/register') && isInboxRoute(from) ? { from } : {}
+    const state = (path === '/login' || path === '/register') && isWorkspaceRoute(from) ? { from } : {}
     if (replace) window.history.replaceState(state, '', path)
     else if (window.location.pathname !== path) window.history.pushState(state, '', path)
     setRoute(path)
@@ -291,7 +304,7 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    if (route === '/login' && isInboxRoute(path)) {
+    if (route === '/login' && isWorkspaceRoute(path)) {
       window.history.replaceState({ from: path }, '', route)
     }
   }, [route, path])
@@ -301,6 +314,8 @@ export function App() {
     content = <AuthForm mode={route.slice(1) as 'login' | 'register'} navigate={navigate} onAuthenticated={setSession} />
   } else if (route === '/me') {
     content = <MyPage session={session} setSession={setSession} navigate={navigate} />
+  } else if (isProducerRoute(route)) {
+    content = session && <ProducerSpace key={session.user.id} route={route} navigate={navigate} session={session} setSession={setSession} />
   } else if (isInboxRoute(route)) {
     content = session && <InspirationSpace key={session.user.id} route={route} navigate={navigate} session={session} setSession={setSession} />
   } else {
