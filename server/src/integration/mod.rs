@@ -10,6 +10,7 @@ use uuid::Uuid;
 mod catalog;
 mod channels;
 mod credits;
+mod inspirations;
 mod jobs;
 mod repository;
 

@@ -1,0 +1,121 @@
+.inbox {
+  --highlight: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  --focus-ink: color-mix(in srgb, var(--accent) 68%, var(--ink));
+  padding-block: clamp(2rem, 6vw, 4rem) 5rem;
+}
+.inbox-heading, .idea-meta, .idea-actions, .idea-pager, .idea-editor label > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem;
+}
+.inbox h1:not(.sr-only) { font-size: clamp(1.7rem, 4vw, 2.7rem); margin: 0; letter-spacing: -.04em; }
+.inbox h2 { font-size: 1.1rem; font-weight: 700; }
+.inbox button:disabled { opacity: .55; cursor: default; }
+.inbox .primary-button { background: #c84017; box-shadow: none; }
+.inbox .form-error { color: var(--focus-ink); }
+.inbox-state {
+  display: grid;
+  justify-items: center;
+  gap: .85rem;
+  text-align: center;
+  color: var(--muted);
+  margin-top: 1.5rem;
+  padding: clamp(3rem, 10vw, 7rem) 1rem;
+  border: 1px dashed var(--line);
+  border-radius: 22px;
+}
+.inbox-state h2 { color: var(--ink); font-size: 1.4rem; }
+.inbox-state p { max-width: 22em; line-height: 1.9; }
+.idea-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 9rem 11rem auto;
+  gap: .65rem;
+  margin-top: 1.75rem;
+}
+.inbox input, .inbox select, .inbox textarea {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  font-weight: 400;
+  font-size: 1rem;
+  padding: .75rem 1rem;
+}
+.inbox input::placeholder, .inbox textarea::placeholder { color: var(--muted); }
+.idea-query { position: relative; }
+.idea-query svg { position: absolute; top: 50%; left: 1rem; transform: translateY(-50%); color: var(--muted); }
+.idea-query input { padding-left: 2.9rem; height: 100%; }
+.idea-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
+  gap: 1rem;
+  margin-top: 1.5rem;
+}
+.idea-card, .idea-sheet { background: var(--surface); border: 1px solid var(--line); border-radius: 22px; }
+.idea-card { display: flex; flex-direction: column; min-height: 13.5rem; transition: border-color .15s; }
+.idea-card:hover { border-color: color-mix(in srgb, var(--accent) 65%, var(--line)); }
+.idea-open { flex: 1; display: flex; flex-direction: column; text-align: left; padding: 1.35rem; border-radius: inherit; }
+.idea-meta { width: 100%; color: var(--muted); font-size: .8rem; }
+.idea-kind {
+  display: inline-flex;
+  gap: .45rem;
+  align-items: center;
+  font-size: .9rem;
+  font-weight: 700;
+  color: var(--focus-ink);
+}
+.idea-kind:is([data-kind="voice"], [data-kind="ambient"], [data-kind="humming"]) { color: color-mix(in srgb, #258d65 66%, var(--ink)); }
+.idea-kind:is([data-kind="photo"], [data-kind="video"], [data-kind="dream"]) { color: color-mix(in srgb, #8468d8 70%, var(--ink)); }
+.idea-excerpt, .idea-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.85;
+}
+.idea-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  font-size: 1.07rem;
+  margin-top: 1rem;
+}
+.idea-tags, .idea-options { display: flex; flex-wrap: wrap; gap: .5rem; }
+.idea-card .idea-tags { padding: 0 1.35rem 1.35rem; }
+.idea-tags button {
+  padding: .33rem .75rem;
+  font-size: .84rem;
+  color: var(--muted);
+  background: var(--bg);
+  border-radius: 1rem;
+  overflow-wrap: anywhere;
+}
+.idea-tags button:hover { background: var(--highlight); color: var(--focus-ink); }
+.idea-pager { justify-content: center; margin-top: 2rem; color: var(--muted); font-size: .88rem; gap: 1rem; }
+.idea-page { max-width: 48rem; margin-inline: auto; }
+.idea-sheet { padding: clamp(1.25rem, 4vw, 2.5rem); margin-top: .5rem; }
+.idea-sheet > * + * { margin-top: 1.5rem; }
+.idea-body { font-size: 1.15rem; }
+.idea-edited, .idea-analysis p, .idea-editor small { font-weight: 400; font-size: .85rem; color: var(--muted); line-height: 1.7; }
+.idea-analysis { padding: 1.25rem; background: var(--bg); border-radius: 16px; }
+.idea-analysis p { margin-top: .35rem; }
+.idea-analysis button { margin-top: .9rem; }
+.idea-editor fieldset { display: grid; gap: 1.5rem; min-width: 0; }
+.idea-editor label, .idea-editor legend { font-weight: 700; font-size: .95rem; }
+.idea-editor label { display: grid; gap: .6rem; }
+.idea-editor legend { margin-bottom: .65rem; }
+.idea-editor textarea, .idea-editor input { background: var(--bg); }
+.idea-editor textarea { resize: vertical; min-height: 9rem; line-height: 1.8; }
+.idea-options button { display: flex; padding: .65rem .85rem; border: 1px solid var(--line); border-radius: 14px; }
+.idea-options .idea-kind { color: var(--muted); font-weight: 500; }
+.idea-options button:hover, .idea-options button[aria-pressed="true"] { background: var(--highlight); border-color: var(--accent); }
+.idea-options button[aria-pressed="true"] .idea-kind { color: var(--focus-ink); font-weight: 700; }
+@media (max-width: 47.99rem) {
+  .idea-search { grid-template-columns: 7rem minmax(0, 1fr) auto; gap: .5rem; }
+  .idea-query { grid-column: 1 / -1; }
+  .idea-search :is(select, input:not([type="search"]), button) { padding-inline: .6rem; }
+  .idea-options button { padding-inline: .6rem; }
+  .inbox-heading .primary-button { padding-inline: 1rem; }
+}

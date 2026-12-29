@@ -92,7 +92,7 @@ QUYA_RUN_DB_TESTS=1 make test
 ```
 
 - `make lint` 依次检查 rustfmt、Clippy（警告视为错误）和 ESLint。
-- `make test` 执行 Cargo 检查、后端单元测试、前端健康响应测试和生产构建。前端测试使用 Node.js 内置测试运行器，构建包含 TypeScript 严格类型检查。
+- `make test` 执行 Cargo 检查、后端单元与集成测试、前端健康响应和灵感箱测试、生产构建。前端测试使用 Node.js 内置测试运行器，构建包含 TypeScript 严格类型检查。
 - GitHub Actions 在 push 和 pull request 时启动临时 PostgreSQL 14，强制运行数据库测试并静态检查 Compose 配置。
 
 仅验证后端可执行 `QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked`。数据库测试从进程变量读取 `QUYA_TEST_DATABASE_URL`，其次为 `QUYA_DATABASE_URL` 和本地默认地址，测试不会加载根目录配置文件。每个测试创建独立的临时 schema，执行全部迁移，结束时删除该 schema。测试角色需有数据库的 CREATE 权限。若未设置 `QUYA_RUN_DB_TESTS` 和 `QUYA_TEST_DATABASE_URL`，连接失败时会跳过数据库用例，普通测试结果不代表数据库已验证。
@@ -283,3 +283,33 @@ data: {"job_id":"00000000-0000-4000-8000-000000000001","sequence":2,"status":"ru
 ```
 
 客户端保存最后处理完成的序号，断线时通过请求头 `Last-Event-ID` 续读其后的事件。已读到终态时返回 204，负数、非整数或超出当前序号返回 400。进度流不包含提示词、产物、用户信息或上游原始错误。失败和重试时的 `error_code` 为固定代码，下一次认领时清空。
+
+## 9. S7 灵感收集箱
+
+登录后从顶部「灵感箱」或「我的」进入 `/inspirations`。新建页为 `/inspirations/new`，详情页为 `/inspirations/{id}`。使用 S3 的 `inspirations` 表，服务端从访问令牌获取所有者。未登录或使用刷新令牌返回 401，访问其他用户或不存在的记录均返回 404，参数无效返回 400。
+
+| 请求 | 行为 |
+| --- | --- |
+| `POST /api/inspirations` | 按下方示例创建，返回 201 和完整记录 |
+| `GET /api/inspirations` | 返回当前用户的记录数组，按创建时间、ID 降序排列 |
+| `GET /api/inspirations/{id}` | 返回单条记录，含创建和修改时间 |
+| `PATCH /api/inspirations/{id}` | 至少提交一个字段，未提供的字段保持不变。拒绝显式 null，`{"tags":[]}` 清空标签 |
+| `DELETE /api/inspirations/{id}` | 删除成功返回 204，响应体为空 |
+| `POST /api/inspirations/{id}/analyze` | 无需请求体。按类型、正文与标签模拟分类和情绪识别，不修改原记录、不扣积分 |
+
+```json
+{"kind":"story","content":"失眠的夜，听着雨","tags":["雨","夏夜"]}
+```
+
+- `kind` 为 `text`、`voice`、`photo`、`story`、`humming`、`ambient`、`video`、`dream` 或 `diary`。媒体类记录保存描述、转写文本或链接。当前无文件上传、自动转写或外部模型调用。示例记录的分析结果为 `{"category":"叙事片段","emotion":"忧伤","mock":true}`。
+- `content` 去除首尾空白后为 1 到 10000 个 Unicode 字符。可省略 `tags`，传入时最多 12 项，每项去除首尾空白后为 1 到 32 个字符，不能含中英文逗号或控制字符。服务端按首次出现顺序去重。网页可用中英文逗号分隔标签。
+- 列表的 `q` 最多 200 个字符，在正文和各个标签内分别进行不区分大小写的字面匹配，`%` 与 `_` 没有通配符含义。`kind` 筛选类型，`tag` 完整匹配单个标签并区分大小写。条件可组合。分页参数 `limit` 为 1 到 100，默认 50，`offset` 默认 0。网页每页展示 12 条，多取 1 条判断是否还有下一页。
+
+按第 1 节配置数据库后，在根目录验证。
+
+```bash
+QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked inspiration
+(cd web && npm test && npm run build)
+```
+
+浏览器复核可从未登录状态打开新建页，登录或注册后保存上述示例。刷新详情，查看模拟分析，修改类型和正文，再点击标签回到列表，组合关键词和类型筛选。删除后重新加载列表，确认记录已消失。

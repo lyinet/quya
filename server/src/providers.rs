@@ -1,6 +1,11 @@
 //! Asynchronous generation contracts. Providers return bytes, not storage URLs.
 use std::future::Future;
 
+use serde::Serialize;
+use utoipa::ToSchema;
+
+use crate::domain::Inspiration;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Generated<T> {
     pub output: T,
@@ -37,6 +42,53 @@ pub trait ImageProvider: Sync {
 
 #[derive(Clone, Copy, Default)]
 pub struct MockProvider;
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct InspirationAnalysis {
+    pub category: String,
+    pub emotion: String,
+    pub mock: bool,
+}
+
+pub trait InspirationAnalyzer: Sync {
+    fn analyze(
+        &self,
+        idea: &Inspiration,
+    ) -> impl Future<Output = Result<InspirationAnalysis, ProviderError>> + Send;
+}
+
+impl InspirationAnalyzer for MockProvider {
+    async fn analyze(&self, idea: &Inspiration) -> Result<InspirationAnalysis, ProviderError> {
+        let mentions = |words: &[&str]| {
+            words.iter().any(|word| {
+                idea.content.contains(word) || idea.tags.iter().any(|tag| tag.contains(word))
+            })
+        };
+        let category = match idea.kind.as_str() {
+            "voice" | "humming" | "ambient" => "声音素材",
+            "photo" | "video" => "画面意象",
+            "story" | "diary" | "dream" => "叙事片段",
+            _ if mentions(&["旋律", "和弦", "节奏"]) => "旋律构思",
+            _ => "歌词片段",
+        };
+        let emotion = if mentions(&["失眠", "孤独", "难过", "悲伤", "离别"]) {
+            "忧伤"
+        } else if mentions(&["开心", "快乐", "欢快", "雀跃"]) {
+            "喜悦"
+        } else if mentions(&["想念", "思念", "想家", "故乡"]) {
+            "思念"
+        } else if mentions(&["温暖", "拥抱", "阳光"]) {
+            "温暖"
+        } else {
+            "平静"
+        };
+        Ok(InspirationAnalysis {
+            category: category.into(),
+            emotion: emotion.into(),
+            mock: true,
+        })
+    }
+}
 
 // Keep the fixture stable across Rust versions and machines.
 fn seed(prompt: &str) -> u32 {

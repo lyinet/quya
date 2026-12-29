@@ -20,20 +20,35 @@ pub(super) async fn request(
     payload: Option<Value>,
     status: StatusCode,
 ) -> Value {
-    let mut req = Request::builder().uri(path);
+    let method = if payload.is_some() { "POST" } else { "GET" };
+    request_with_method(app, token, method, path, payload, status).await
+}
+
+pub(super) async fn request_with_method(
+    app: &Router,
+    token: &str,
+    method: &str,
+    path: &str,
+    payload: Option<Value>,
+    status: StatusCode,
+) -> Value {
+    let mut req = Request::builder().uri(path).method(method);
     if !token.is_empty() {
         req = req.header(AUTHORIZATION, format!("Bearer {token}"));
     }
     let request = match payload {
         Some(data) => req
-            .method("POST")
             .header(CONTENT_TYPE, "application/json")
             .body(Body::from(data.to_string())),
         None => req.body(Body::empty()),
     }
     .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
-    assert_eq!(response.status(), status, "{path}");
+    assert_eq!(response.status(), status, "{method} {path}");
+    if status == StatusCode::NO_CONTENT {
+        assert!(to_bytes(response.into_body(), 1).await.unwrap().is_empty());
+        return Value::Null;
+    }
     assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
     let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
     let value: Value = serde_json::from_slice(&body).unwrap();
@@ -59,6 +74,7 @@ fn openapi_declares_catalog_security_and_payloads() {
         "bearer"
     );
     for (collection, item, model) in [
+        ("/api/inspirations", "/api/inspirations/{id}", "Inspiration"),
         ("/api/projects", "/api/projects/{project_id}", "Project"),
         (
             "/api/projects/{project_id}/songs",

@@ -63,20 +63,26 @@ export async function apiError(response: Response): Promise<string> {
   return `请求失败（${response.status}）`
 }
 
-export async function refreshSession(session: AuthSession): Promise<AuthSession | null> {
+export async function refreshSession(session: AuthSession, signal?: AbortSignal | null): Promise<AuthSession | null> {
   const response = await fetch('/api/auth/refresh', {
+    signal,
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ refresh_token: session.refreshToken }),
   })
-  if (!response.ok) return null
+  // A temporary outage should let the user retry without losing an open editor.
+  if (response.status === 401) return null
+  if (!response.ok) throw new Error(await apiError(response))
   const data = await response.json() as {
     access_token?: unknown
     refresh_token?: unknown
     user?: unknown
   }
-  if (!isNonEmptyString(data.access_token) || !isNonEmptyString(data.refresh_token) || !isUser(data.user)) return null
+  if (!isNonEmptyString(data.access_token) || !isNonEmptyString(data.refresh_token) || !isUser(data.user)) {
+    throw new Error('服务器返回的登录信息无效，请重试。')
+  }
   const next = { accessToken: data.access_token, refreshToken: data.refresh_token, user: data.user }
+  signal?.throwIfAborted()
   saveSession(next)
   return next
 }

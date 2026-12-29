@@ -92,14 +92,16 @@ pub struct MusicGene {
     pub updated_at: OffsetDateTime,
 }
 
-#[derive(Debug, FromRow)]
+#[derive(Debug, FromRow, Serialize, ToSchema)]
 pub struct Inspiration {
     pub id: Uuid,
     pub user_id: Uuid,
     pub kind: String,
     pub content: String,
     pub tags: Vec<String>,
+    #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
 }
 

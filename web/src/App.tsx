@@ -1,12 +1,20 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { ServiceStatus } from './ServiceStatus'
+import { InspirationSpace } from './InspirationSpace'
+import { isInboxRoute } from './inspirations'
+import type { InboxRoute } from './inspirations'
 import { apiError, clearSession, isUser, readSession, refreshSession, saveSession } from './auth'
 import type { AuthSession, User } from './auth'
 
-type Route = '/' | '/login' | '/register' | '/me'
+type Route = '/' | '/login' | '/register' | '/me' | InboxRoute
 
-type Navigate = (path: Route) => void
+type Navigate = (path: Route, replace?: boolean) => void
+
+function currentRoute(): Route {
+  const path = window.location.pathname
+  return path === '/login' || path === '/register' || path === '/me' || isInboxRoute(path) ? path : '/'
+}
 
 function Album() {
   return (
@@ -72,7 +80,8 @@ function Header({ dark, setDark, session, navigate }: {
         曲芽音乐 · Quya
       </button>
       <div className="flex items-center gap-3 sm:gap-6">
-        <ServiceStatus />
+        <div className={session ? 'hidden sm:block' : undefined}><ServiceStatus /></div>
+        {session && <button className="account-link" onClick={() => navigate('/inspirations')}>灵感箱</button>}
         {session ? (
           <button className="account-link" onClick={() => navigate('/me')}>我的</button>
         ) : (
@@ -154,7 +163,8 @@ function AuthForm({ mode, navigate, onAuthenticated }: {
       const session = { accessToken: data.access_token, refreshToken: data.refresh_token, user: data.user }
       saveSession(session)
       onAuthenticated(session)
-      navigate('/me')
+      const from = window.history.state?.from
+      navigate(isInboxRoute(from) ? from : '/me', true)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '网络连接失败，请稍后重试')
     } finally {
@@ -245,8 +255,9 @@ function MyPage({ session, setSession, navigate }: {
         <h1>{loading ? '正在打开…' : `你好，${user?.display_name ?? '创作者'}`}</h1>
         {user && <p className="account-email">{user.email}</p>}
         <div className="placeholder-panel">
-          <strong>你的音乐，会在这里生长</strong>
-          <p>项目、灵感和作品空间正在准备中。先把一个念头种下来，曲芽会陪你继续完成它。</p>
+          <strong>灵感收集箱</strong>
+          <p>记下半句歌词、一个故事，或刚刚听见的声音。</p>
+          <button className="primary-button mt-4" onClick={() => navigate('/inspirations')}>打开灵感箱</button>
         </div>
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="account-actions">
@@ -260,31 +271,38 @@ function MyPage({ session, setSession, navigate }: {
 
 export function App() {
   const [dark, setDark] = useState(false)
-  const [route, setRoute] = useState<Route>(() => {
-    const path = window.location.pathname
-    return path === '/login' || path === '/register' || path === '/me' ? path : '/'
-  })
+  const [path, setRoute] = useState<Route>(currentRoute)
   const [session, setSession] = useState<AuthSession | null>(() => readSession())
+  const route = !session && isInboxRoute(path) ? '/login' : path
 
   useEffect(() => {
-    const onPopState = () => {
-      const path = window.location.pathname
-      setRoute(path === '/login' || path === '/register' || path === '/me' ? path : '/')
-    }
+    const onPopState = () => setRoute(currentRoute())
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
   }, [])
 
-  function navigate(path: Route) {
-    if (window.location.pathname !== path) window.history.pushState({}, '', path)
+  const navigate = useCallback((path: Route, replace = false) => {
+    const from = window.history.state?.from
+    const state = (path === '/login' || path === '/register') && isInboxRoute(from) ? { from } : {}
+    if (replace) window.history.replaceState(state, '', path)
+    else if (window.location.pathname !== path) window.history.pushState(state, '', path)
     setRoute(path)
-  }
+    window.scrollTo(0, 0)
+  }, [])
+
+  useEffect(() => {
+    if (route === '/login' && isInboxRoute(path)) {
+      window.history.replaceState({ from: path }, '', route)
+    }
+  }, [route, path])
 
   let content
   if (route === '/login' || route === '/register') {
     content = <AuthForm mode={route.slice(1) as 'login' | 'register'} navigate={navigate} onAuthenticated={setSession} />
   } else if (route === '/me') {
     content = <MyPage session={session} setSession={setSession} navigate={navigate} />
+  } else if (isInboxRoute(route)) {
+    content = session && <InspirationSpace key={session.user.id} route={route} navigate={navigate} session={session} setSession={setSession} />
   } else {
     content = <Home navigate={navigate} session={session} />
   }

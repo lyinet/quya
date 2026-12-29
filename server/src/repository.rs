@@ -240,6 +240,67 @@ impl Workspace {
             .await
     }
 
+    pub async fn inspirations(
+        &self,
+        kind: Option<&str>,
+        tag: Option<&str>,
+        query: Option<&str>,
+        page: Page,
+    ) -> Result<Vec<Inspiration>> {
+        // Search each tag separately. Punctuation such as % and _ is literal.
+        sqlx::query_as(
+            "SELECT * FROM inspirations
+             WHERE user_id = $1
+               AND ($2::text IS NULL OR kind = $2)
+               AND ($3::text IS NULL OR $3 = ANY(tags))
+               AND ($4::text IS NULL OR strpos(lower(content), lower($4)) > 0
+                   OR EXISTS (SELECT FROM unnest(tags) AS t(tag)
+                              WHERE strpos(lower(tag), lower($4)) > 0))
+             ORDER BY created_at DESC, id DESC LIMIT $5 OFFSET $6",
+        )
+        .bind(self.user_id)
+        .bind(kind)
+        .bind(tag)
+        .bind(query)
+        .bind(page.limit)
+        .bind(page.offset)
+        .fetch_all(&self.db)
+        .await
+    }
+
+    pub async fn update_inspiration(
+        &self,
+        id: Uuid,
+        kind: Option<&str>,
+        content: Option<&str>,
+        tags: Option<&[String]>,
+    ) -> Result<Inspiration> {
+        sqlx::query_as(
+            "UPDATE inspirations
+             SET kind = COALESCE($3, kind), content = COALESCE($4, content),
+                 tags = COALESCE($5, tags), updated_at = clock_timestamp()
+             WHERE user_id = $1 AND id = $2 RETURNING *",
+        )
+        .bind(self.user_id)
+        .bind(id)
+        .bind(kind)
+        .bind(content)
+        .bind(tags)
+        .fetch_one(&self.db)
+        .await
+    }
+
+    pub async fn delete_inspiration(&self, id: Uuid) -> Result<()> {
+        sqlx::query_scalar::<_, Uuid>(
+            "DELETE FROM inspirations WHERE user_id = $1 AND id = $2 RETURNING id",
+        )
+        .bind(self.user_id)
+        .bind(id)
+        .fetch_one(&self.db)
+        .await?;
+        Ok(())
+    }
+
     pub async fn credit_account(&self) -> Result<CreditAccount> {
         sqlx::query("INSERT INTO credit_accounts (user_id) VALUES ($1) ON CONFLICT DO NOTHING")
             .bind(self.user_id)

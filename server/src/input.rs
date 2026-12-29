@@ -44,7 +44,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for JsonObject<T> {
 }
 
 pub(super) type Payload<T> = Result<Json<JsonObject<T>>, JsonRejection>;
-pub(super) type ListQuery = Result<Query<Pagination>, QueryRejection>;
+pub(super) type ListQuery<T = Pagination> = Result<Query<T>, QueryRejection>;
 
 pub(super) fn id<T>(path: Id<T>) -> Result<T, ApiError> {
     path.map(|Path(value)| value)
@@ -69,6 +69,10 @@ pub(super) struct Pagination {
 
 pub(super) fn page(query: ListQuery) -> Result<Page, ApiError> {
     let Query(options) = query.map_err(|_| ApiError::bad_request("分页参数无效"))?;
-    Page::new(options.limit.unwrap_or(50), options.offset.unwrap_or(0))
+    pagination(options.limit, options.offset)
+}
+
+pub(super) fn pagination(limit: Option<u32>, offset: Option<u32>) -> Result<Page, ApiError> {
+    Page::new(limit.unwrap_or(50), offset.unwrap_or(0))
         .ok_or_else(|| ApiError::bad_request("limit 应为 1 到 100"))
 }

@@ -1,4 +1,6 @@
-//! Authenticated project, song, version, credit and job routes.
+//! Authenticated routes for the user's workspace.
+mod inspirations;
+
 use std::time::Duration;
 
 use axum::{
@@ -25,11 +27,13 @@ use utoipa::{
     openapi::security::{Http, HttpAuthScheme, SecurityScheme},
 };
 
+use self::inspirations::PatchSchema as InspirationPatchSchema;
 use crate::input::{Id, ListQuery, Pagination, Payload, body, id, page};
 use crate::{ApiError, AppState, ErrorResponse, authenticated_user};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(inspirations::routes())
         .route("/projects", get(projects).post(create_project))
         .route("/projects/{project_id}", get(project))
         .route("/projects/{project_id}/songs", get(songs).post(create_song))
@@ -307,9 +311,10 @@ impl Modify for BearerAuth {
 #[derive(OpenApi)]
 #[openapi(
     paths(projects, create_project, project, songs, create_song, song, versions, create_version, version,
-        credit_balance, credit_ledger, job_events),
+        credit_balance, credit_ledger, job_events, inspirations::list, inspirations::create,
+        inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze),
     components(schemas(CreateProject, CreateSong, NewVersion, Project, Song, SongVersion,
         CreditAccount, CreditLedgerEntry, JobEvent, JobStatus)),
-    modifiers(&BearerAuth)
+    modifiers(&BearerAuth, &InspirationPatchSchema)
 )]
 pub(super) struct CatalogDoc;
