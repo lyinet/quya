@@ -131,6 +131,22 @@ pub struct CreditLedgerEntry {
     pub created_at: OffsetDateTime,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+#[serde(rename_all = "lowercase")]
+pub enum JobStatus {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+}
+
+impl JobStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Succeeded | Self::Failed)
+    }
+}
+
 #[derive(Debug, FromRow)]
 pub struct GenerationJob {
     pub id: Uuid,
@@ -138,12 +154,26 @@ pub struct GenerationJob {
     pub song_id: Option<Uuid>,
     pub channel_id: Option<Uuid>,
     pub kind: String,
-    pub status: String,
+    pub status: JobStatus,
     pub params: Value,
     pub result: Option<Value>,
+    pub error_code: Option<String>,
     pub attempts: i32,
     pub cost_credits: i64,
     pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+}
+
+/// Progress only. Never stream job inputs, provider response bodies or media.
+#[derive(Debug, FromRow, Serialize, ToSchema)]
+pub struct JobEvent {
+    pub job_id: Uuid,
+    pub sequence: i64,
+    pub status: JobStatus,
+    pub attempts: i32,
+    pub cost_credits: i64,
+    pub error_code: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
 }
 

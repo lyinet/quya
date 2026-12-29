@@ -1,4 +1,6 @@
 pub mod channels;
 pub mod credits;
 pub mod domain;
+pub mod jobs;
+pub mod providers;
 pub mod repository;

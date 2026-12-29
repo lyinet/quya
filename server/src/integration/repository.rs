@@ -1,5 +1,5 @@
 use quya_server::{
-    domain::NewVersion,
+    domain::{JobStatus, NewVersion},
     repository::{Channels, Page, Workspace},
 };
 use serde_json::json;
@@ -168,7 +168,7 @@ async fn repository_round_trips_lyrics_genes_inspirations_jobs_and_channels() {
             .create_job(Some(song.id), "music", &v.params)
             .await
             .unwrap();
-        assert_eq!(job.status, "queued");
+        assert_eq!(job.status, JobStatus::Queued);
         assert_eq!(repo.job(job.id).await.unwrap().params, v.params);
         assert!(matches!(other.job(job.id).await, Err(Error::RowNotFound)));
         assert!(matches!(

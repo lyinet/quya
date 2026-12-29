@@ -230,3 +230,56 @@ UPDATE users SET is_admin = true WHERE id = :'admin_id'::uuid;
 - `0005_channels.sql` 按旧渠道和模型名回填模型，保留已有能力及参数。旧地址不符合新规则时接口返回空地址并排除其路由，通过 PATCH 更正。旧模型缺少服务类型时也不参与路由，补齐能力后恢复。若旧地址曾含凭据，请在上游轮换并通过只写字段重新配置。
 
 在第 1 节的数据库环境中运行 `QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked channels`。测试使用独立的 PostgreSQL schema 和本机临时 HTTP 服务，无需真实供应商凭据。
+
+## 8. S6 模拟供应商与异步任务队列
+
+### 本地验收
+
+使用第 1 节的数据库连接，在仓库根目录运行以下命令。第二条命令强制使用 PostgreSQL，每个测试独立建表并清理，覆盖升级、并发认领、重试、过期回收和 SSE 冒烟。无需外部供应商或额外 worker 进程。
+
+```bash
+cargo test --workspace --locked --lib providers
+QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked jobs
+```
+
+### 入队和结果
+
+服务执行迁移并绑定端口后，启动一个 Tokio worker。S6 只使用本地 `MockProvider`。服务内部通过已认证身份构造的 `Workspace` 入队和读取结果，例如以下片段中的 `repo`。
+
+```rust
+let params = serde_json::json!({"prompt": "清晨的小路"});
+let job = repo.create_job(None, "lyrics", &params).await?;
+// 保存 job.id，订阅进度。收到 succeeded 后从同一用户的仓储读取结果。
+let completed = repo.job(job.id).await?;
+```
+
+可用第一个参数关联当前用户的歌曲。参数必须为 JSON 对象，可省略 `prompt`，提供时须为字符串。worker 只读取 `prompt`，显式传入 `null` 或其他非字符串值会以 `invalid_input` 失败。历史任务的其他字段即使含有超出 Rust JSON 解析范围的数值，也不会阻塞后续任务。相同输入的 Mock 结果可重复。模拟成本由供应商返回，仅成功时累加到任务的 `cost_credits`。S10 将接入公开的生成提交、渠道选择、产物存储、歌曲版本和积分预扣结算。
+
+| kind | trait | 成功时的 result 字段 | 模拟成本 |
+| --- | --- | --- | ---: |
+| lyrics | LlmProvider | `lyrics`，含主歌和副歌 | 1 |
+| text、llm | LlmProvider | `text`，当前同样给出示例歌词 | 1 |
+| music | MusicProvider | `content_type` 为 `audio/wav`，`data_base64` 为 1 秒 8 kHz 单声道 16 位 PCM WAV 测试音 | 5 |
+| image | ImageProvider | `content_type` 为 `image/svg+xml`，`data_base64` 为 SVG | 2 |
+
+### 状态、重试和进程中断
+
+- 空闲时每 250 毫秒检查一次。按 `available_at`、创建时间和 ID 认领到期任务。短事务用 `FOR UPDATE SKIP LOCKED` 跳过其他 worker 锁定的任务。`queued → running` 时增加一次 `attempts`，提交事务后才调用供应商。
+- 单次调用限时 30 秒。成功进入 `succeeded`，无效参数或未知类型直接进入 `failed`。暂时不可用、超时或租约过期会回到 `queued`，依次等待 1 秒、2 秒，最多尝试 3 次，耗尽后进入 `failed`。两种终态都停止调度。
+- `available_at` 在排队时表示下次可运行时间，在运行时表示 60 秒租约的截止时间。写回时先按状态和尝试次数锁定任务，再用数据库时钟校验租约。即使在等待行锁期间过期，也会丢弃结果且不计费。进程意外中断后其他 worker 可回收过期任务。未来接入有外部副作用的供应商时，仍需以任务 ID 实现上游幂等。
+- 迁移 `0006_job_queue.sql` 为已有任务各保留一条当前快照。历史排队任务可立即认领，历史运行中任务按过期处理。旧数据中已达到尝试上限的排队任务直接标记失败。迁移后的每次状态变化都在同一事务中追加进度记录，删除任务会级联清理事件。
+
+### GET /api/jobs/{id}/events
+
+使用与项目接口相同的 Bearer 访问令牌。浏览器可用支持自定义请求头的 `fetch` 读取响应流。不要将令牌放入 URL。未登录或使用刷新令牌返回 401，其他用户的任务和不存在的任务均返回 404，无效 UUID 返回 400。
+
+成功返回 `200 text/event-stream`。首次连接从本任务的第 1 条事件开始，随后按序推送变化，终态后关闭。每帧的 `event` 为 `job`，`id` 是任务内递增的序号。示例为首次认领时的进度。
+
+```text
+event: job
+id: 2
+data: {"job_id":"00000000-0000-4000-8000-000000000001","sequence":2,"status":"running","attempts":1,"cost_credits":0,"error_code":null,"updated_at":"2026-12-28T12:00:00Z"}
+
+```
+
+客户端保存最后处理完成的序号，断线时通过请求头 `Last-Event-ID` 续读其后的事件。已读到终态时返回 204，负数、非整数或超出当前序号返回 400。进度流不包含提示词、产物、用户信息或上游原始错误。失败和重试时的 `error_code` 为固定代码，下一次认领时清空。

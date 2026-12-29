@@ -9,7 +9,9 @@ description = "曲芽音乐 · Quya HTTP API"
 [dependencies]
 argon2 = "0.5"
 axum = "0.8"
+base64 = "0.22"
 dotenvy = "0.15"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hex = "0.4"
 jsonwebtoken = "9"
 rand = "0.8"

@@ -24,6 +24,7 @@ use axum::{
     routing::{get, post},
 };
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
+use quya_server::{jobs::Worker, providers::MockProvider};
 use serde::{Deserialize, Serialize};
 use sqlx::{
     PgPool, Row,
@@ -498,18 +499,21 @@ async fn run(
         .await
         .map_err(|_| io::Error::other("数据库迁移失败"))?;
     let listener = TcpListener::bind(bind_addr).await?;
+    let worker = Worker::new(pool.clone(), MockProvider);
     tracing::info!(address = %listener.local_addr()?, "曲芽音乐 API 已启动");
     let state = AppState {
         channels,
         ..AppState::new(pool, jwt_secret)
     };
-    axum::serve(listener, app_with_state(state))
-        .with_graceful_shutdown(async {
-            if let Err(error) = tokio::signal::ctrl_c().await {
-                tracing::error!(%error, "无法监听退出信号");
-            }
-        })
-        .await
+    let server = axum::serve(listener, app_with_state(state)).with_graceful_shutdown(async {
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            tracing::error!(%error, "无法监听退出信号");
+        }
+    });
+    tokio::select! {
+        result = server => result,
+        _ = worker.run() => Err(io::Error::other("任务队列意外停止")),
+    }
 }
 
 #[cfg(test)]

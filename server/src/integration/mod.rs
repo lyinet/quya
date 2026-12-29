@@ -10,6 +10,7 @@ use uuid::Uuid;
 mod catalog;
 mod channels;
 mod credits;
+mod jobs;
 mod repository;
 
 pub(super) async fn with_database<F, Fut>(test: F)

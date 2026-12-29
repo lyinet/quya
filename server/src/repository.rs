@@ -4,8 +4,8 @@ use sqlx::{PgPool, Result};
 use uuid::Uuid;
 
 use crate::domain::{
-    ChannelCapability, CreditAccount, CreditLedgerEntry, GenerationJob, Inspiration, Lyrics,
-    MusicGene, NewVersion, Project, Song, SongVersion,
+    ChannelCapability, CreditAccount, CreditLedgerEntry, GenerationJob, Inspiration, JobEvent,
+    Lyrics, MusicGene, NewVersion, Project, Song, SongVersion,
 };
 
 #[derive(Clone, Copy)]
@@ -290,6 +290,21 @@ impl Workspace {
             .bind(id)
             .fetch_one(&self.db)
             .await
+    }
+
+    /// Include the cursor row so readers can distinguish no change from deletion.
+    pub async fn job_events(&self, id: Uuid, from: i64) -> Result<Vec<JobEvent>> {
+        sqlx::query_as(
+            "SELECT e.* FROM generation_job_events e
+             JOIN generation_jobs j ON j.id = e.job_id
+             WHERE j.user_id = $1 AND j.id = $2 AND e.sequence >= $3
+             ORDER BY e.sequence",
+        )
+        .bind(self.user_id)
+        .bind(id)
+        .bind(from)
+        .fetch_all(&self.db)
+        .await
     }
 }
 

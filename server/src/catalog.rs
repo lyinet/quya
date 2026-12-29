@@ -1,12 +1,22 @@
-//! Authenticated project, song, version and credit routes.
+//! Authenticated project, song, version, credit and job routes.
+use std::time::Duration;
+
 use axum::{
     Json, Router,
     extract::FromRequestParts,
-    http::{StatusCode, request::Parts},
+    http::{HeaderMap, StatusCode, request::Parts},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
     routing::get,
 };
+use futures_util::stream;
 use quya_server::{
-    domain::{CreditAccount, CreditLedgerEntry, NewVersion, Project, Song, SongVersion},
+    domain::{
+        CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, NewVersion, Project, Song,
+        SongVersion,
+    },
     repository::Workspace,
 };
 use serde::Deserialize;
@@ -31,6 +41,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/versions/{version_id}", get(version))
         .route("/credits/balance", get(credit_balance))
         .route("/credits/ledger", get(credit_ledger))
+        .route("/jobs/{id}/events", get(job_events))
 }
 
 struct Session(Workspace);
@@ -211,6 +222,75 @@ async fn credit_ledger(
     Ok(Json(repo.credit_ledger(page(query)?).await?))
 }
 
+/// Owned job progress, in sequence order. Each SSE "job" event carries a JobEvent.
+#[utoipa::path(get, path = "/jobs/{id}/events",
+    params(("id" = Uuid, Path), ("Last-Event-ID" = Option<i64>, Header, description = "上次收到的事件序号")),
+    responses(
+        (status = 200, description = "任务状态流，终态后关闭", body = JobEvent, content_type = "text/event-stream"),
+        (status = 204, description = "终态事件已送达"),
+        (status = 400, body = ErrorResponse), (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn job_events(
+    Session(repo): Session,
+    path: Id,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let job_id = id(path)?;
+    let cursor = match headers.get("last-event-id") {
+        None => 0,
+        Some(value) => value
+            .to_str()
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|&n| n >= 0)
+            .ok_or_else(|| ApiError::bad_request("事件序号无效"))?,
+    };
+    let history = repo.job_events(job_id, 0).await?;
+    let latest = history.last().ok_or_else(ApiError::not_found)?;
+    if cursor > latest.sequence {
+        return Err(ApiError::bad_request("事件序号超出范围"));
+    }
+    if cursor == latest.sequence && latest.status.is_terminal() {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+
+    // Pull on demand. A disconnected or slow reader never pins a DB connection
+    // or leaves a polling task behind.
+    let initial = (repo, history.into_iter(), cursor, false);
+    let events = stream::unfold(
+        initial,
+        move |(repo, mut pending, cursor, done)| async move {
+            if done {
+                return None;
+            }
+            loop {
+                if let Some(update) = pending.find(|event| event.sequence > cursor) {
+                    let next = (repo, pending, update.sequence, update.status.is_terminal());
+                    let event = Event::default()
+                        .event("job")
+                        .id(update.sequence.to_string())
+                        .json_data(update);
+                    return Some((event, next));
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                match repo.job_events(job_id, cursor).await {
+                    Ok(updates) if updates.is_empty() => return None,
+                    Ok(updates) => pending = updates.into_iter(),
+                    Err(_) => {
+                        tracing::warn!(%job_id, "读取任务进度失败，关闭事件流");
+                        return None;
+                    }
+                }
+            }
+        },
+    );
+    Ok((
+        [("x-accel-buffering", "no")],
+        Sse::new(events).keep_alive(KeepAlive::default()),
+    )
+        .into_response())
+}
+
 struct BearerAuth;
 
 impl Modify for BearerAuth {
@@ -227,9 +307,9 @@ impl Modify for BearerAuth {
 #[derive(OpenApi)]
 #[openapi(
     paths(projects, create_project, project, songs, create_song, song, versions, create_version, version,
-        credit_balance, credit_ledger),
+        credit_balance, credit_ledger, job_events),
     components(schemas(CreateProject, CreateSong, NewVersion, Project, Song, SongVersion,
-        CreditAccount, CreditLedgerEntry)),
+        CreditAccount, CreditLedgerEntry, JobEvent, JobStatus)),
     modifiers(&BearerAuth)
 )]
 pub(super) struct CatalogDoc;
