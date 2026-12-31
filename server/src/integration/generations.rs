@@ -87,6 +87,35 @@ async fn keyless_channel(db: &PgPool) -> Uuid {
     channel
 }
 
+async fn fusion_draft_fixture(app: &Router, auth: &str) -> (Value, Value, Value) {
+    let base_path = format!("/api/drafts/{}", Uuid::new_v4());
+    let base = save(app, auth, &base_path, &start(app, auth).await, S::OK).await;
+    let versions = format!("/api/songs/{}/versions", base["song_id"].as_str().unwrap());
+    let manual = request(
+        app,
+        auth,
+        &versions,
+        Some(json!({"genes":{"mood":"calm"}})),
+        S::CREATED,
+    )
+    .await;
+    let mut direction = base["direction"].clone();
+    direction["mood"] = json!("calm");
+    let input = json!({
+        "revision":0, "sections":[{"kind":"verse","text":"Fusion fixture"}],
+        "start":{
+            "project_id":base["project_id"],"song_id":base["song_id"],"session_id":base["session_id"],
+            "direction":direction,
+            "reuse":{"base_draft_id":base["id"],"genes":{"version_id":base["version_id"],"version_number":1},
+                "chorus":null,"fusion":{"source":{"version_id":manual["id"],"version_number":2},
+                    "fields":{"genre":"first","mood":"second","instruments":"first","vocals":"first","perspective":"first"}}}
+        }
+    });
+    let path = format!("/api/drafts/{}", Uuid::new_v4());
+    let fused = save(app, auth, &path, &input, S::OK).await;
+    (base, manual, fused)
+}
+
 async fn ledger(db: &PgPool, owner: Uuid) -> (i64, i64, i64, i64, i64) {
     sqlx::query_as(
         "SELECT balance, frozen, count(*) FILTER (WHERE kind='freeze'),
@@ -302,26 +331,11 @@ async fn fused_draft_previews_without_a_key() {
         state.artifacts = store.clone();
         let auth = issue_token(&state, owner, "access", 60).unwrap();
         let app = app_with_state(state);
-        let path = format!("/api/drafts/{}", Uuid::new_v4());
-        let base = save(&app, &auth, &path, &start(&app, &auth).await, S::OK).await;
-        let versions = format!("/api/songs/{}/versions", base["song_id"].as_str().unwrap());
-        let manual = request(&app, &auth, &versions, Some(json!({"genes":{"mood":"calm"}})), S::CREATED).await;
-        let mut direction = base["direction"].clone();
-        direction["mood"] = json!("calm");
-        let input = json!({
-            "revision":0, "sections":[{"kind":"verse","text":"Fusion fixture"}],
-            "start":{
-                "project_id":base["project_id"],"song_id":base["song_id"],"session_id":base["session_id"],
-                "direction":direction,
-                "reuse":{"base_draft_id":base["id"],"genes":{"version_id":base["version_id"],"version_number":1},
-                    "chorus":null,"fusion":{"source":{"version_id":manual["id"],"version_number":2},
-                        "fields":{"genre":"first","mood":"second","instruments":"first","vocals":"first","perspective":"first"}}}
-            }
-        });
-        let dest = format!("/api/drafts/{}", Uuid::new_v4());
-        let fused = save(&app, &auth, &dest, &input, S::OK).await;
-        assert_eq!(ledger(&db, owner).await, (10,0,0,0,0));
-        let queued = submit(&app, &auth, &json!({"draft_id":fused["id"],"revision":1})).await;
+        let (base, manual, fused) = fusion_draft_fixture(&app, &auth).await;
+        assert_eq!(ledger(&db, owner).await, (10, 0, 0, 0, 0));
+        let body = json!({"draft_id":fused["id"],"revision":1});
+        let queued = submit(&app, &auth, &body).await;
+        assert_eq!(submit(&app, &auth, &body).await, queued);
         assert_eq!(queued["mock_reason"], "missing_key");
         let job: Uuid = serde_json::from_value(queued["id"].clone()).unwrap();
         let worker = Worker::with_store(db.clone(), MockProvider, store.clone());
@@ -333,12 +347,140 @@ async fn fused_draft_previews_without_a_key() {
         let child = request(&app, &auth, &preview, None, S::OK).await;
         assert_eq!(child["parent_version_id"], fused["version_id"]);
         assert_eq!(child["params"]["reuse"], fused["reuse"]);
-        assert_eq!(child["params"]["direction"], direction);
+        assert_eq!(child["params"]["direction"], fused["direction"]);
         assert_eq!(child["genes"]["mood"], "calm");
-        assert_eq!(ledger(&db, owner).await, (5,0,1,1,0));
-        let bytes = read(&app, &auth, done["audio_url"].as_str().unwrap(), "audio/wav").await;
+        assert_eq!(ledger(&db, owner).await, (5, 0, 1, 1, 0));
+        assert_eq!(
+            child["params"]["reuse"]["genes"]["version_id"],
+            base["version_id"]
+        );
+        assert_eq!(
+            child["params"]["reuse"]["fusion"]["source"]["version_id"],
+            manual["id"]
+        );
+        let tree = request(
+            &app,
+            &auth,
+            &format!(
+                "/api/songs/{}/version-tree",
+                fused["song_id"].as_str().unwrap()
+            ),
+            None,
+            S::OK,
+        )
+        .await;
+        let child_node = tree
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == child["id"])
+            .unwrap();
+        assert_eq!(child_node["parent_version_id"], fused["version_id"]);
+        assert_eq!(
+            tree.as_array()
+                .unwrap()
+                .iter()
+                .filter(|node| node["id"] == child["id"])
+                .count(),
+            1
+        );
+        let bytes = read(
+            &app,
+            &auth,
+            done["audio_url"].as_str().unwrap(),
+            "audio/wav",
+        )
+        .await;
         assert_eq!(&bytes[..4], b"RIFF");
         store.discard(job, 1).await.unwrap();
         std::fs::remove_dir(root).unwrap();
-    }).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fused_draft_no_route_failure_refunds_and_retries_without_a_child() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        fund(&db, owner).await;
+        let root = std::env::temp_dir().join(format!("quya-fusion-retry-{}", Uuid::new_v4()));
+        let mut state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        state.artifacts = LocalArtifacts::new(&root);
+        let worker = Worker::with_store(db.clone(), MockProvider, state.artifacts.clone());
+        let auth = issue_token(&state, owner, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let (_, _, fused) = fusion_draft_fixture(&app, &auth).await;
+        let body = json!({"draft_id":fused["id"],"revision":1});
+        let queued = submit(&app, &auth, &body).await;
+        let id: Uuid = serde_json::from_value(queued["id"].clone()).unwrap();
+        assert_eq!(queued["mock_reason"], "no_route");
+        assert_eq!(ledger(&db, owner).await, (5, 5, 1, 0, 0));
+        std::fs::File::create_new(&root).unwrap();
+        for _ in 0..3 {
+            expire(&db, id).await;
+            assert!(worker.run_once().await.unwrap());
+        }
+        let failed = submit(&app, &auth, &body).await;
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(failed["error_code"], "artifact_unavailable");
+        assert!(failed["version_id"].is_null());
+        assert_eq!(ledger(&db, owner).await, (10, 0, 1, 0, 1));
+        let tree = request(
+            &app,
+            &auth,
+            &format!(
+                "/api/songs/{}/version-tree",
+                fused["song_id"].as_str().unwrap()
+            ),
+            None,
+            S::OK,
+        )
+        .await;
+        assert_eq!(
+            tree.as_array()
+                .unwrap()
+                .iter()
+                .filter(|node| node["is_draft"] == true)
+                .count(),
+            2
+        );
+        std::fs::remove_file(&root).unwrap();
+        let retry = submit(
+            &app,
+            &auth,
+            &json!({"draft_id":fused["id"],"revision":1,"retry_of":id}),
+        )
+        .await;
+        assert_ne!(retry["id"], failed["id"]);
+        assert_eq!(
+            submit(
+                &app,
+                &auth,
+                &json!({"draft_id":fused["id"],"revision":1,"retry_of":id})
+            )
+            .await,
+            retry
+        );
+        assert!(worker.run_once().await.unwrap());
+        let done = submit(&app, &auth, &body).await;
+        assert_eq!(done["status"], "succeeded");
+        assert_eq!(done["version_number"], 4);
+        assert_eq!(ledger(&db, owner).await, (5, 0, 2, 1, 1));
+        let child = request(
+            &app,
+            &auth,
+            &format!("/api/versions/{}", done["version_id"].as_str().unwrap()),
+            None,
+            S::OK,
+        )
+        .await;
+        assert_eq!(child["parent_version_id"], fused["version_id"]);
+        assert_eq!(child["params"]["reuse"], fused["reuse"]);
+        LocalArtifacts::new(&root)
+            .discard(serde_json::from_value(done["id"].clone()).unwrap(), 1)
+            .await
+            .unwrap();
+        std::fs::remove_dir(root).unwrap();
+    })
+    .await;
 }

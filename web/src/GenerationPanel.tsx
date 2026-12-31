@@ -2,7 +2,7 @@ import { useContext, useEffect, useEffectEvent, useState } from 'react'
 import { Load, useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import type { Draft } from './drafts'
-import { followGeneration, generationPayload, previewNotice } from './generations'
+import { followGeneration, fusionGenerationLabel, generationPayload, previewNotice } from './generations'
 import type { Generation } from './generations'
 import { Locale, useText } from './locale'
 
@@ -21,8 +21,10 @@ export function GenerationPanel(props: Props) {
 
 function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: Generation }) {
   const t = useText()
+  const lang = useContext(Locale)
+  const fusionLabel = fusionGenerationLabel(draft.reuse, lang)
   const [job, setJob] = useState(initial)
-  const notice = previewNotice(job, useContext(Locale))
+  const notice = previewNotice(job, lang)
   const [disconnected, setDisconnected] = useState(false)
   const [connection, setConnection] = useState(0)
   const { busy, error, run } = useAction()
@@ -57,6 +59,7 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
   return (
     <section className="draft-target generation">
       <h2>{t('Music preview', '音乐试听')}</h2>
+      {fusionLabel && <p className="generation-fusion" aria-label={fusionLabel}>{fusionLabel}</p>}
       {notice.mode && (
         <div>
           <strong className="generation-mode">{notice.mode}</strong>

@@ -1,6 +1,7 @@
 import type { RequestApi } from './WorkspaceApi'
 import type { Draft } from './drafts'
 import type { Language } from './language'
+import type { DraftReuse } from './reuse'
 
 type Progress = {
   status: 'queued' | 'running' | 'succeeded' | 'failed'
@@ -59,6 +60,23 @@ export const providerCopy = {
     invalid_output: '供应商返回的试听结果无效。',
   },
 } as const
+
+export const generationCopy = {
+  en: {
+    fusion: 'Fusion draft',
+    sources: 'Sources',
+  },
+  zh: {
+    fusion: '融合草稿',
+    sources: '来源',
+  },
+} as const
+
+export function fusionGenerationLabel(reuse: DraftReuse | null | undefined, lang: Language = 'en') {
+  if (!reuse?.genes || !reuse.fusion) return ''
+  const copy = generationCopy[lang]
+  return `${copy.fusion} · ${copy.sources} V${reuse.genes.version_number} + V${reuse.fusion.source.version_number}`
+}
 
 const fallbackReasons = ['no_route', 'missing_key', 'invalid_config', 'offline'] as const
 type FallbackReason = typeof fallbackReasons[number]

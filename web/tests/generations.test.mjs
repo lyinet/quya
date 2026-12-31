@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { URL } from 'node:url'
-import { followGeneration, generationPayload, previewNotice, providerCopy } from '../src/generations.ts'
+import { followGeneration, fusionGenerationLabel, generationPayload, previewNotice, providerCopy } from '../src/generations.ts'
 
 const { AbortController, ReadableStream, TextEncoder } = globalThis
 
@@ -16,6 +16,19 @@ test('generation targets only the saved revision, with explicit retries for fail
     assert.deepEqual(generationPayload(draft, { id, status }), body)
   }
   assert.deepEqual(generationPayload(draft, { id, status: 'failed' }), { ...body, retry_of: id })
+})
+
+test('a saved fusion draft labels its preview with both immutable source versions', () => {
+  const reuse = {
+    base_draft_id: 'base', genes: { version_id: 'v3', version_number: 3 }, chorus: null,
+    fusion: { source: { version_id: 'v2', version_number: 2 }, fields: {
+      genre: 'first', mood: 'second', instruments: 'merge', vocals: 'first', perspective: 'second',
+    } },
+  }
+  assert.equal(fusionGenerationLabel(reuse), 'Fusion draft · Sources V3 + V2')
+  assert.equal(fusionGenerationLabel(reuse, 'zh'), '融合草稿 · 来源 V3 + V2')
+  assert.equal(fusionGenerationLabel({ ...reuse, fusion: undefined }), '')
+  assert.equal(fusionGenerationLabel({ ...reuse, genes: null }), '')
 })
 
 function frame(status, attempts, job = id, errorCode = null) {

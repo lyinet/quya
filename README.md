@@ -83,6 +83,8 @@ With V1 open, select V3 then V2. **Start fused draft** opens a new direction wit
 
 在 V1 中先选 V3，再选 V2，点击「用融合方向新建草稿」会打开歌词为空的新草稿。写入歌词并保存到同曲后，V3 为父节点，V2 为第二来源。保存前的「返回基础草稿」和保存后的「打开基础草稿」都回到 V1。重开后可在「草稿来源」查看两个版本及「各字段来源」。未配置供应商密钥时仍可用模拟模式生成试听。
 
+**S14 · [Fusion draft preview loop / 融合草稿生成试听闭环](docs/development.md#s14)** — A saved fusion draft shows both immutable source versions beside **Music preview**. Generate it through the existing provider adapter. A missing key or route stays in local simulation with a bilingual reason. Success charges 5 credits once and adds one child below the fusion draft while keeping `reuse.genes`, `reuse.fusion.source` and all five choices. A final failure refunds the hold, creates no child and enables **Retry generation**. / 保存后的融合草稿会在「音乐试听」旁显示两个不可变来源版本。生成沿用现有供应商适配层。无 key 或无渠道时继续使用本地模拟并显示双语回退原因。成功只结算 5 积分，在融合草稿下新增一个子版本，并保留 `reuse.genes`、`reuse.fusion.source` 和五项选择。最终失败会退回预扣积分，不创建子版本，并可点击「重新生成」。
+
 管理员可通过 [S5 渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理) 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。
 
 后端还提供账户认证、项目与歌曲版本管理、[积分余额和流水查询](docs/development.md#6-s4-积分系统)。管理员充值、冻结、结算和退回通过内部服务调用。后续创作界面与生成链路见 [V1 路线图](docs/roadmap-v1.md)。

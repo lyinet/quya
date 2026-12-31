@@ -553,3 +553,25 @@ cargo test --offline --locked -j 1 --lib drafts::reuse::fusion::tests -- --test-
 QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::drafts::reuse::fusion_validates_two_owned_versions_and_preserves_the_exact_choices -- --test-threads=1
 QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::generations::fused_draft_previews_without_a_key -- --test-threads=1
 ```
+
+<a id="s14"></a>
+
+### S14 · Fusion draft preview loop / 融合草稿生成试听闭环
+
+S14 closes the path from a saved S13 fusion draft to a playable preview. Open the saved fusion draft and use **Music preview**. The panel identifies the draft as a fusion and shows the first source from `reuse.genes` together with the second source from `reuse.fusion.source`. English remains the default, and switching to Simplified Chinese updates this label and the existing provider messages. / S14 打通保存后的 S13 融合草稿到可播放试听的路径。打开已保存的融合草稿，在「音乐试听」中发起生成。面板会标明融合草稿，并显示 `reuse.genes` 的第一来源和 `reuse.fusion.source` 的第二来源。默认英文，切换简体中文后该标签和已有供应商提示同步更新。
+
+The request uses the saved draft ID and revision. The existing adapter checks only whether a route and key are present. A route without a key records `missing_key`, while no eligible route records `no_route`. Both cases use the local mock and keep the same one-second WAV behavior. The reason is stored on the job and is translated by the web panel in both languages. / 请求使用已保存的草稿 ID 和修订号。现有适配层只检查渠道和 key 是否存在。渠道无 key 时记录 `missing_key`，没有可用渠道时记录 `no_route`。两种情况都使用本地模拟，并保持一秒 WAV 行为。回退原因写入任务，由 Web 面板提供英简双语文案。
+
+On success the existing 5-credit hold settles once. The worker creates one child version with the fusion draft version as `parent_version_id`, copies the ordered lyric snapshot, and preserves the complete `reuse` object in the child `params`. This keeps `genes.version_id`, `fusion.source.version_id`, both version numbers and all five field choices traceable from the generated version. The version tree therefore shows the generated preview directly below the fusion draft. / 成功时沿用现有 5 积分预扣并只结算一次。worker 创建一个子版本，把融合草稿版本写入 `parent_version_id`，复制有序歌词快照，并在子版本 `params` 中保留完整 `reuse` 对象。这样可从生成版本追溯 `genes.version_id`、`fusion.source.version_id`、两个版本号和五项字段选择。版本树会把生成试听直接显示在融合草稿下方。
+
+If all attempts fail, the hold is refunded and no version is inserted. The failed job remains available for an explicit request with `retry_of`. A retry creates a new hold and can create one child only after its own successful completion. Duplicate submissions for the same revision or retry ID remain idempotent. / 如果所有尝试都失败，预扣积分会退回，不会插入版本。失败任务可通过带 `retry_of` 的显式请求重试。重试会创建新的预扣，只有本次成功完成后才会创建一个子版本。同一修订或同一重试 ID 的重复请求仍保持幂等。
+
+#### S14 offline regression / S14 离线回归
+
+The synthetic integration cases cover a keyless route, no route, the simulation reason, one successful settlement, final refund, explicit retry, the parent edge, one version-tree child and both stored source references. The web case covers the default English fusion label, the Chinese label and the normal generation payload. No provider key value is read and no network request is made. / 合成数据集成用例覆盖无 key 渠道、无渠道、模拟原因、一次成功结算、最终退款、显式重试、父节点边、唯一版本树子节点及两份来源引用。Web 用例覆盖默认英文融合标签、中文标签和普通生成请求体。不读取供应商 key 值，也不发起网络请求。
+
+```sh
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/generations.test.mjs web/tests/fusion.test.mjs
+QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::generations::fused_draft_previews_without_a_key -- --test-threads=1
+QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::generations::fused_draft_no_route_failure_refunds_and_retries_without_a_child -- --test-threads=1
+```
