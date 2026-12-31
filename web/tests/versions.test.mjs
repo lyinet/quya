@@ -2,13 +2,14 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { language } from '../src/language.ts'
 import {
-  comparisonReducer, emptyComparison, loadVersions, needsVersionRead, saveFavorite, versionCopy, versionMetadata, versionRows,
+  comparisonReducer, emptyComparison, loadVersions, needsVersionRead, saveFavorite, saveRating,
+  versionCopy, versionMetadata, versionRows, visibleVersionRows,
 } from '../src/versions.ts'
 
 function version(number, parent = null) {
   return {
     id: 'id-' + number, version_number: number, parent_version_id: parent && 'id-' + parent,
-    created_at: '2026-02-03T04:05:06Z', favorite: false,
+    created_at: '2026-02-03T04:05:06Z', favorite: false, rating: null,
     status: parent ? 'succeeded' : null, mock: parent ? true : null, is_draft: !parent,
   }
 }
@@ -38,6 +39,7 @@ test('version labels align and comparison covers local creation time, every stat
   const child = version(2, 1)
   assert.deepEqual(versionMetadata(child), {
     created: new Date(child.created_at).toLocaleString('en-US'), status: 'Succeeded', mode: 'Simulation',
+    rating: 'Unrated', favoriteStatus: 'No',
   })
   for (const [lang, copy] of Object.entries(versionCopy)) {
     assert.equal(versionMetadata(root, lang).status, copy.draft)
@@ -80,11 +82,13 @@ test('read every metadata page in sequence before linking a late child to an ear
   const nodes = await loadVersions(async (url, options) => {
     assert.equal(options.signal, signal)
     calls.push(url)
-    return calls.length === 1 ? Array.from({ length: 100 }, (_, i) => version(i + 1)) : [version(101, 1)]
+    return calls.length === 1 ? Array.from({ length: 100 }, (_, i) => version(i + 1))
+      : [{ ...version(101, 1), rating: 5 }]
   }, 'song', signal)
   assert.deepEqual(calls, [0, 100].map(n => '/api/songs/song/version-tree?limit=100&offset=' + n))
   assert.equal(versionRows(nodes)[1].node.version_number, 101)
   assert.equal(versionRows(nodes)[1].parent, 1)
+  assert.equal(visibleVersionRows(versionRows(nodes), 'all', 'highest')[0].node.version_number, 101)
 })
 
 test('an aborted or failed tree read never returns a partial list', async () => {
@@ -114,4 +118,95 @@ test('favorite writes send only the requested boolean and failures propagate for
   await saveFavorite(api, 'id-2', true, signal)
   await saveFavorite(api, 'id-2', false, signal)
   assert.deepEqual(writes, [{ favorite: true }, { favorite: true }, { favorite: false }])
+})
+
+test('rating writes set all five stars, retry a failed save and clear with an explicit null', async () => {
+  const signal = new globalThis.AbortController().signal
+  const writes = []
+  const api = async (url, options) => {
+    assert.equal(url, '/api/versions/id-3/rating')
+    assert.equal(options.method, 'PUT')
+    assert.equal(options.signal, signal)
+    writes.push(JSON.parse(options.body))
+    if (writes.length === 1) throw new TypeError('offline')
+  }
+  await assert.rejects(saveRating(api, 'id-3', 1, signal), TypeError)
+  for (const value of [1, 2, 3, 4, 5, 5, null, null]) await saveRating(api, 'id-3', value, signal)
+  assert.deepEqual(writes, [1, 1, 2, 3, 4, 5, 5, null, null].map(rating => ({ rating })))
+})
+
+test('only integer scores from one through five or null can reach the rating API', async () => {
+  const signal = new globalThis.AbortController().signal
+  for (const value of [undefined, 0, -1, 6, 2.5, NaN, '4', false]) {
+    await assert.rejects(saveRating(assert.fail, 'id-3', value, signal), RangeError)
+  }
+})
+
+function ratedTree() {
+  return versionRows([
+    version(1), { ...version(2), rating: 4 }, { ...version(3, 1), favorite: true, rating: 4 },
+    { ...version(4, 3), rating: 5 }, { ...version(5, 1), favorite: true, rating: 3 },
+    { ...version(6, 2), favorite: true },
+  ])
+}
+
+const numbers = rows => rows.map(({ node }) => node.version_number)
+
+test('all, favorites and rating ≥ 4 filter independently and retain hidden parent labels', () => {
+  const rows = ratedTree()
+  assert.deepEqual(numbers(visibleVersionRows(rows, 'all', 'tree')), [1, 3, 4, 5, 2, 6])
+  assert.deepEqual(numbers(visibleVersionRows(rows, 'favorites', 'tree')), [3, 5, 6])
+  const high = visibleVersionRows(rows, 'highRated', 'tree')
+  assert.deepEqual(numbers(high), [3, 4, 2])
+  assert.equal(high[0].parent, 1)
+  assert.deepEqual(visibleVersionRows(versionRows([version(1)]), 'highRated', 'highest'), [])
+})
+
+test('rating sort spans branches, breaks ties by version number and keeps unrated versions last both ways', () => {
+  const rows = ratedTree()
+  assert.deepEqual(numbers(visibleVersionRows(rows, 'all', 'highest')), [4, 2, 3, 5, 1, 6])
+  assert.deepEqual(numbers(visibleVersionRows(rows, 'all', 'lowest')), [5, 2, 3, 4, 1, 6])
+  assert.deepEqual(numbers(visibleVersionRows(rows, 'favorites', 'lowest')), [5, 3, 6])
+  assert.deepEqual(numbers(visibleVersionRows(rows, 'highRated', 'highest')), [4, 2, 3])
+  assert.deepEqual(numbers(rows), [1, 3, 4, 5, 2, 6])
+})
+
+test('a tree response without ratings keeps existing favorites and treats missing scores as unrated', () => {
+  const older = { ...version(1), favorite: true }
+  delete older.rating
+  const rows = versionRows([older, { ...version(2), rating: 2 }])
+  assert.equal(versionMetadata(older).rating, 'Unrated')
+  assert.equal(versionMetadata(older, 'zh').rating, '未评分')
+  assert.deepEqual(numbers(visibleVersionRows(rows, 'favorites', 'tree')), [1])
+  assert.deepEqual(numbers(visibleVersionRows(rows, 'all', 'lowest')), [2, 1])
+  assert.deepEqual(visibleVersionRows(rows, 'highRated', 'highest'), [])
+})
+
+test('reloaded ratings and favorites stay independent in both A/B columns even when a filter hides them', async () => {
+  const signal = new globalThis.AbortController().signal
+  const stored = [version(1), version(2, 1)]
+  const api = async (url, options) => {
+    if (url.startsWith('/api/songs/')) return globalThis.structuredClone(stored)
+    const [, , , id, field] = url.split('/')
+    stored.find(node => node.id === id)[field] = JSON.parse(options.body)[field]
+  }
+  const pair = comparisonReducer(comparisonReducer(emptyComparison, { side: 'B', id: 'id-1' }),
+    { side: 'A', id: 'id-2' })
+  const read = async () => versionRows(await loadVersions(api, 'song', signal))
+  const compare = (rows, lang) => [pair.A, pair.B].map(id => {
+    const { rating, favoriteStatus } = versionMetadata(rows.find(row => row.node.id === id).node, lang)
+    return [rating, favoriteStatus]
+  })
+  await saveRating(api, pair.A, 4, signal)
+  await saveFavorite(api, pair.A, true, signal)
+  await saveRating(api, pair.B, 1, signal)
+  const first = await read()
+  assert.deepEqual(numbers(visibleVersionRows(first, 'favorites', 'highest')), [2])
+  assert.deepEqual(compare(first), [['4 / 5', 'Yes'], ['1 / 5', 'No']])
+  await saveRating(api, pair.A, null, signal)
+  const cleared = await read()
+  assert.deepEqual(visibleVersionRows(cleared, 'highRated', 'highest'), [])
+  assert.deepEqual(compare(cleared, 'zh'), [['未评分', '已收藏'], ['1 / 5', '未收藏']])
+  await saveFavorite(api, pair.A, false, signal)
+  assert.deepEqual(compare(await read()), [['Unrated', 'No'], ['1 / 5', 'No']])
 })

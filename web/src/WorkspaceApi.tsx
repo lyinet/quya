@@ -111,6 +111,7 @@ export function useAction() {
   const pending = useRef<AbortController | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<[string, string] | null>(null)
+  const clearError = useCallback(() => setError(null), [])
   useEffect(() => () => pending.current?.abort(), [])
 
   async function run<T>(action: (signal: AbortSignal) => Promise<T>, done: (result: T) => void) {
@@ -118,7 +119,7 @@ export function useAction() {
     const controller = new AbortController()
     pending.current = controller
     setBusy(true)
-    setError(null)
+    clearError()
     try {
       const result = await action(controller.signal)
       if (!controller.signal.aborted) done(result)
@@ -129,5 +130,5 @@ export function useAction() {
       setBusy(false)
     }
   }
-  return { run, busy, error: error ? t(...error) : '' }
+  return { run, busy, clearError, error: error ? t(...error) : '' }
 }

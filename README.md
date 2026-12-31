@@ -69,7 +69,7 @@
 
 **S10b · [Music provider adapter / 音乐供应商适配层](docs/development.md#s10b)** — The preview panel shows **Simulation mode**. A missing provider key selects the local mock and the job records the reason. Even configured channels run locally in this slice. Retries check the previous attempt by job ID before submitting again. / 试听面板标明「模拟模式」。未配置供应商密钥时回退到本地模拟并记录原因。本阶段已配置的渠道也只在本地运行。自动重试先按任务 ID 查询上次结果，再决定是否重新提交。
 
-**S11a · [Version tree and favorites / 版本树与收藏](docs/development.md#s11a)** — Open a saved draft and scroll to **Version tree**. Follow each branch, star versions, filter by **Favorites only** or set two versions as **A** and **B** to see creation time, status and simulation or live mode. Favorites stay with your account. / 打开已保存的草稿，在下方「版本树」查看父子分支，点击星标收藏或取消收藏，用「只看收藏」筛选。将两个不同版本分别设为 A、B，查看创建时间、状态和模拟或真实模式。收藏随账号保存。
+**S11a · [Version tree and favorites / 版本树与收藏](docs/development.md#s11a)** — Open a saved draft and scroll to **Version tree**. Follow each branch, use the heart to save versions, filter by **Favorites** or set two versions as **A** and **B** to see creation time, status and simulation or live mode. Favorites stay with your account. / 打开已保存的草稿，在下方「版本树」查看父子分支，点击爱心收藏或取消收藏，用「已收藏」筛选。将两个不同版本分别设为 A、B，查看创建时间、状态和模拟或真实模式。收藏随账号保存。
 
 **S12 · [Gene inheritance and chorus reuse / 基因继承与副歌复用](docs/development.md#s12)** — Choose **Reuse** in a saved draft’s **Version tree**. Inherit genre, mood, instruments, vocals and perspective, copy one exact chorus from any version of the same song, or do both. Select **Start new draft** and save to the same song or a new one. You can rewrite the chorus after the first save. The original stays unchanged. Reopen the draft to see both versions and the original section and revision under **Draft sources**.
 
@@ -88,6 +88,14 @@ With V1 open, set V3 as A and V2 as B. **Start fused draft** opens a new directi
 **S15 · [A/B version comparison / 版本 A/B 对比试听](docs/development.md#s15)** — In **Version tree**, choose **Set as A** and **Set as B** on two different versions in either order. Compare version numbers, sources and parents. Genre, mood, instruments, vocals and perspective each show **Same** or **Different**. **Play A** and **Play B** switch between saved previews at no extra cost. Versions without audio still show their fields. **Clear comparison** stops playback and returns to the tree. English is the default.
 
 在「版本树」把两个不同版本分别「设为 A」「设为 B」，可先选任一侧。并排查看版本号、来源和父节点，曲风、情绪、乐器、演唱、视角逐项标明「相同」或「不同」。点击「试听 A」或「试听 B」切换已保存的音频，不额外扣积分。没有音频的版本也能对比字段。「清除对比」会停止播放并恢复普通版本树。默认英文，可切换简体中文。
+
+**S16 · [Version ratings and favorites / 版本评分与收藏](docs/development.md#s16)** — In a saved draft’s **Version tree**, choose 1–5 stars or **Clear rating**. Use the heart to add or remove a favorite independently. Both choices are saved to your account. Filter by **All**, **Favorites** or **Rating ≥ 4** and sort by highest or lowest rating. A/B shows both ratings and favorite states even when a filter hides a version. English is the default.
+
+打开已保存草稿的「版本树」，点击 1–5 星评分或「清除评分」，用爱心单独收藏或取消收藏。两项设置均随账号保存。可筛选「全部」「已收藏」「评分 ≥ 4」，并按评分从高到低或从低到高排序。即使筛选隐藏了某个版本，A/B 仍同步显示双方的评分和收藏状态。默认英文，可切换简体中文。
+
+**S17 · [A/B blind listening / A/B 盲听选优](docs/development.md#s17)** — Set two versions with saved previews as A and B, then open **Blind listening**. Each round shuffles the clips and hides the version numbers, ratings, favorites and sources. Play both at no extra cost, then choose **I prefer this one** to reveal both versions. Choosing alone saves nothing. Use **Add to favorites** or **Give 5 stars** to save your preference for the winner. **Exit blind listening** or **Esc** stops playback and restores the same pair, filter and sort order. English is the default.
+
+选择两个已保存试听音频的版本，分别设为 A 和 B，点击「盲听选优」。每轮随机排列两个片段，隐藏版本号、评分、收藏和来源。试听不另扣积分。两段都试听过后，点击「更喜欢这个」揭晓双方身份。选择本身不会保存，只有点击「收藏」或「给 5 星」才会为胜者保存对应设置。点击「退出盲听」或按 **Esc** 停止播放，恢复原有的 A/B 选择、筛选和排序。默认英文，可切换简体中文。
 
 管理员可通过 [S5 渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理) 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。
 

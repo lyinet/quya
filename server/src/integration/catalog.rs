@@ -109,13 +109,21 @@ fn openapi_declares_catalog_security_and_payloads() {
     for (path, method, status) in [
         ("/api/songs/{song_id}/version-tree", "get", "200"),
         ("/api/versions/{version_id}/favorite", "put", "204"),
+        ("/api/versions/{version_id}/rating", "put", "204"),
     ] {
         let operation = &doc["paths"][path][method];
         assert_eq!(operation["security"], json!([{"bearerAuth": []}]));
         assert!(operation["responses"][status].is_object());
     }
+    let schemas = &doc["components"]["schemas"];
+    assert_eq!(schemas["SetRating"]["required"], json!(["rating"]));
+    for schema in ["SetRating", "VersionNode"] {
+        let rating = &schemas[schema]["properties"]["rating"];
+        assert_eq!(rating["minimum"].as_f64(), Some(1.0));
+        assert_eq!(rating["maximum"].as_f64(), Some(5.0));
+    }
     assert_eq!(
-        doc["components"]["schemas"]["NewVersion"]["properties"]["genes"]["type"],
+        schemas["NewVersion"]["properties"]["genes"]["type"],
         "object"
     );
 }
@@ -209,6 +217,8 @@ async fn catalog_create_read_list_validate_and_isolate_users() {
             json!({"genes":null}),
             json!({"cost_credits":3}),
             json!({"favorite":true}),
+            json!({"rating":5}),
+            json!({"satisfaction":5}),
             json!({"params":{"nested":"\u{0000}"}}),
         ] {
             request(&app, &access, &versions, Some(payload), S::BAD_REQUEST).await;
@@ -243,6 +253,7 @@ async fn catalog_create_read_list_validate_and_isolate_users() {
 
         let tree = format!("{song}/version-tree");
         let favorite = format!("{version}/favorite");
+        let rating = format!("{version}/rating");
         request(&app, "", &tree, None, S::UNAUTHORIZED).await;
         let nodes = request(&app, &access, &tree, None, S::OK).await;
         assert_eq!(nodes[0]["id"], root["id"]);
@@ -250,6 +261,7 @@ async fn catalog_create_read_list_validate_and_isolate_users() {
         assert_eq!(nodes[1]["created_at"], v["created_at"]);
         assert_eq!(nodes[1]["is_draft"], false);
         assert_eq!(nodes[1]["favorite"], false);
+        assert_eq!(nodes[1].get("rating"), Some(&Value::Null));
         assert!(nodes[1]["status"].is_null() && nodes[1]["mock"].is_null());
         assert!(nodes[1].get("params").is_none() && nodes[1].get("genes").is_none());
         let page = format!("{tree}?limit=1&offset=1");
@@ -271,12 +283,43 @@ async fn catalog_create_read_list_validate_and_isolate_users() {
             request_with_method(&app, auth, "PUT", &favorite, Some(body), status).await;
         }
         assert_eq!(request(&app, &access, &version, None, S::OK).await, v);
-        for state in [true, true, false] {
-            let body = json!({"favorite": state});
-            request_with_method(&app, &access, "PUT", &favorite, Some(body), S::NO_CONTENT).await;
+        for (auth, body, status) in [
+            ("", json!({"rating":5}), S::UNAUTHORIZED),
+            (second.as_str(), json!({"rating":5}), S::NOT_FOUND),
+            (access.as_str(), json!({"rating":0}), S::BAD_REQUEST),
+            (access.as_str(), json!({"rating":6}), S::BAD_REQUEST),
+            (access.as_str(), json!({"rating":2.5}), S::BAD_REQUEST),
+            (access.as_str(), json!({"rating":"4"}), S::BAD_REQUEST),
+            (
+                access.as_str(),
+                json!({"rating":4,"favorite":true}),
+                S::BAD_REQUEST,
+            ),
+            (access.as_str(), json!([5]), S::BAD_REQUEST),
+            (access.as_str(), json!({}), S::BAD_REQUEST),
+        ] {
+            request_with_method(&app, auth, "PUT", &rating, Some(body), status).await;
+        }
+        assert_eq!(request(&app, &access, &version, None, S::OK).await, v);
+        // Interleave writes and retries. Each endpoint changes only its own field.
+        for (path, body, score, starred) in [
+            (&favorite, json!({"favorite":true}), None, true),
+            (&favorite, json!({"favorite":true}), None, true),
+            (&rating, json!({"rating":1}), Some(1), true),
+            (&rating, json!({"rating":5}), Some(5), true),
+            (&rating, json!({"rating":5}), Some(5), true),
+            (&favorite, json!({"favorite":false}), Some(5), false),
+            (&rating, json!({"rating":null}), None, false),
+            (&rating, json!({"rating":null}), None, false),
+        ] {
+            request_with_method(&app, &access, "PUT", path, Some(body), S::NO_CONTENT).await;
             let list = request(&app, &access, &tree, None, S::OK).await;
-            assert_eq!(list[0]["favorite"], false);
-            assert_eq!(list[1]["favorite"], state);
+            assert_eq!(list[0], nodes[0]);
+            assert_eq!(list[1]["favorite"], starred);
+            assert_eq!(list[1]["rating"], json!(score));
+            let detail = request(&app, &access, &version, None, S::OK).await;
+            assert_eq!(detail["satisfaction"], json!(score));
+            assert_eq!(detail["favorite"], starred);
         }
         assert_eq!(request(&app, &access, &version, None, S::OK).await, v);
         for path in [&project, &songs, &song, &versions, &version, &tree] {

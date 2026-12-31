@@ -433,9 +433,9 @@ target/provider-contract --test-threads=1
 
 ### S11a · Version tree and favorites / 版本树与收藏
 
-Open a saved draft. **Version tree** shows all roots of that song, with child branches in version order. The current draft is marked. A successful preview adds a child automatically. A failed attempt creates no version. Select the star to add or remove a favorite, then try **Favorites only**. Set two versions as **A** and **B** to see local creation time, status and mode side by side. Differing values are shaded. Select a version again to deselect it or clear both. Filtering preserves the selection. English is the default. Switching to Simplified Chinese keeps the comparison and any unsaved lyrics.
+Open a saved draft. **Version tree** shows all roots of that song, with child branches in version order. The current draft is marked. A successful preview adds a child automatically. A failed attempt creates no version. Use the heart to add or remove a favorite, then try **Favorites**. The stars set a [rating](#s16). Set two versions as **A** and **B** to see local creation time, status and mode side by side. Differing values are shaded. Select a version again to deselect it or clear both. Filtering preserves the selection. English is the default. Switching to Simplified Chinese keeps the comparison and any unsaved lyrics.
 
-打开已保存的草稿。「版本树」按版本号展示同一歌曲的多个根及各自的子分支，并标明当前草稿。成功试听会自动加入子版本，失败不产生版本。点击星标收藏或取消收藏，可用「只看收藏」筛选。将两个不同版本分别设为 A、B，并排查看本地创建时间、状态和模式，差异行有底色。再次点击已选版本取消选择，也可清空两个选择。筛选会保留对比项。默认英文，切换简体中文保留对比和未保存的歌词。
+打开已保存的草稿。「版本树」按版本号展示同一歌曲的多个根及各自的子分支，并标明当前草稿。成功试听会自动加入子版本，失败不产生版本。点击爱心收藏或取消收藏，可用「已收藏」筛选。星标用于[评分](#s16)。将两个不同版本分别设为 A、B，并排查看本地创建时间、状态和模式，差异行有底色。再次点击已选版本取消选择，也可清空两个选择。筛选会保留对比项。默认英文，切换简体中文保留对比和未保存的歌词。
 
 - Apply migration `0010_version_favorites.sql` with the existing SQLx migrations. Each song has one owner. Existing and new versions start with `favorite=false`. / 随现有 SQLx 迁移应用 `0010_version_favorites.sql`。每首歌只有一个所有者，新旧版本默认均未收藏。
 - `GET /api/songs/{song_id}/version-tree?limit=100&offset=0` returns metadata only, ordered by `version_number`. The client reads consecutive pages before grouping by `parent_version_id`. Selecting both sides starts the separate [S15](#s15) reads. / 鉴权后按版本号升序返回元数据。前端顺序读完分页后按父版本 ID 分组。选齐两侧后另行发起 [S15](#s15) 读取。
@@ -580,11 +580,11 @@ QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integra
 
 ### S15 · A/B version comparison / 版本 A/B 对比试听
 
-1. Open a saved draft. In **Version tree**, use **Set as A** and **Set as B** on any two different versions of the song. Either side can be first. Select the same side again to unset it or use that side on a third version to replace it. A version cannot occupy both sides. English is the default. Changing language or filtering favorites preserves the pair. / 打开已保存的草稿，在「版本树」把同曲的两个不同版本分别「设为 A」「设为 B」。可先选任一侧，再点已选按钮取消该侧，也可在第三个版本上直接替换一侧。同一版本不能自比。默认英文，切换简体中文或只看收藏都会保留选择。
+1. Open a saved draft. In **Version tree**, use **Set as A** and **Set as B** on any two different versions of the song. Either side can be first. Select the same side again to unset it or use that side on a third version to replace it. A version cannot occupy both sides. English is the default. Changing language or filtering favorites preserves the pair. / 打开已保存的草稿，在「版本树」把同曲的两个不同版本分别「设为 A」「设为 B」。可先选任一侧，再点已选按钮取消该侧，也可在第三个版本上直接替换一侧。同一版本不能自比。默认英文，切换简体中文或筛选「已收藏」都会保留选择。
 2. Compare the version numbers, source types, parent numbers or roots, creation times, statuses and modes. Each of the five fields shows **Same** or **Different**. Text is compared exactly. Instruments must match in order and value. Two missing values are the same. One missing value differs from a present value. Missing fields show **Not set** and never borrow from the open draft. / 并排查看版本号、来源类型、父版本号或根版本、创建时间、状态和模式。曲风、情绪、乐器、演唱、视角逐项标注「相同」或「不同」。文本精确匹配，乐器按顺序逐项比较。两侧都缺失算相同，只有一侧缺失算不同。缺失项显示「未设置」，不借用当前草稿的值。
 3. Click **Play A** or **Play B** to start that preview from the beginning. A side without audio shows **No preview**. If loading fails, retry that side. **Clear comparison** stops playback and restores the ordinary tree without changing the draft or favorites. / 点击「试听 A」或「试听 B」从头播放对应版本。没有音频的一侧显示「暂无试听音频」，加载失败可单独重试。「清除对比」停止播放并恢复普通版本树，草稿和收藏保持原状。
 
-The tree still loads metadata only. Once both sides are selected, the client reads the two authenticated `GET /api/versions/{version_id}/reuse` snapshots in A/B order. The table and fusion editor share them. A maps to `genes`, B to `fusion.source`. The server derives the optional `audio_url` from the linked generation job when the version has saved audio. Manual parameters cannot supply it. / 版本树仍只读取元数据。两侧选齐后按 A、B 顺序鉴权读取两份版本复用快照，对比表和融合编辑器共用。A 对应 `genes`，B 对应 `fusion.source`。版本有已保存音频时，服务端从关联生成任务构造可选的 `audio_url`，手动参数不能提供此地址。
+The tree still loads metadata only. Once both sides are selected, the client reads the two authenticated `GET /api/versions/{version_id}/reuse` snapshots in A/B order. The musical gene table and fusion editor share them. Version metadata stays visible while either snapshot loads or needs a retry. A maps to `genes`, B to `fusion.source`. The server derives the optional `audio_url` from the linked generation job when the version has saved audio. Manual parameters cannot supply it. / 版本树仍只读取元数据。两侧选齐后按 A、B 顺序鉴权读取两份版本复用快照，音乐基因表和融合编辑器共用。任一侧加载中或需要重试时，版本元数据仍可查看。A 对应 `genes`，B 对应 `fusion.source`。版本有已保存音频时，服务端从关联生成任务构造可选的 `audio_url`，手动参数不能提供此地址。
 
 The comparison uses the same authenticated `GET /api/generations/{id}/audio` as **Music preview**. It loads each available clip once for the pair and switches one player between local blob URLs. Replacing or clearing the pair aborts pending reads and releases the URLs. Playback creates no job, version, credit hold or charge. / 对比和「音乐试听」使用同一鉴权音频接口。选齐后为各有音频的版本读取一次音频，以同一播放器切换本地 Blob 地址。替换或清除选择会取消未完成的读取并释放地址。回放不建任务或版本，不预扣或结算积分。
 
@@ -602,3 +602,55 @@ With cached Cargo dependencies and an isolated disposable PostgreSQL database, t
 ```sh
 QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::generations::submit_route_recover_snapshot_settle_replay_and_listen_once -- --test-threads=1
 ```
+
+<a id="s16"></a>
+
+### S16 · Version ratings and favorites / 版本评分与收藏
+
+1. Open **Version tree** in a saved draft. Choose a star from 1 to 5, choose another to change the score, or select **Clear rating** to return to **Unrated**. Use the heart to add or remove a favorite independently. Reopen the draft to check both values. / 打开已保存草稿的「版本树」。点第 1–5 颗星设置评分，点另一颗星改分，点「清除评分」恢复「未评分」。用爱心单独收藏或取消收藏，重新打开草稿可核对两项设置。
+2. Choose **All**, **Favorites** or **Rating ≥ 4**. **Sort by** defaults to **Tree order**. **Highest rating** and **Lowest rating** rank the whole filtered list across branches. Ties use ascending version numbers. Unrated versions appear last in both directions. Return to **All** and **Tree order** to see branch lines. / 选择「全部」「已收藏」或「评分 ≥ 4」。「排序」默认为「版本树顺序」。按「评分从高到低」或「评分从低到高」对筛选结果跨分支排序，同分按版本号升序，未评分始终排在最后。选回「全部」和「版本树顺序」可恢复分支连线。
+3. Select two versions for [A/B comparison](#s15). **Rating** and **Favorite** reflect saved changes on either side, even if a version leaves the filtered list. Parent labels and both selections come from the full tree. English is the default. Switching to Simplified Chinese preserves the filter, order and selection. / 选择两个版本进行 [A/B 对比](#s15)。「评分」与「收藏状态」随双方保存结果同步更新，即使某一侧退出筛选列表也仍然可见。父版本和双方选择均从完整版本树解析。默认英文，切换简体中文保留筛选、排序与选择。
+
+#### Storage and API / 存储与接口
+
+- The existing `0002_core.sql` column `song_versions.satisfaction` holds a nullable 1–5 integer. `0010_version_favorites.sql` provides `favorite`, initially false. No additional migration is needed. Full version responses keep the name `satisfaction`. The paginated [version tree](#s11a) returns it as `rating` alongside `favorite`. The client filters and sorts after loading all pages. / 复用已有迁移中的 `satisfaction`（1–5 整数，可为空）和 `favorite`（默认未收藏），无需新迁移。完整版本接口仍返回 `satisfaction`，[版本树](#s11a)分页接口将其命名为 `rating`，同时返回 `favorite`。客户端读完所有页后筛选和排序。
+- `PUT /api/versions/{version_id}/rating` accepts only the required field `rating`. Send `{"rating":4}` to set four stars or `{"rating":null}` to clear. `PUT /api/versions/{version_id}/favorite` takes `{"favorite":true}` or `{"favorite":false}`. Each write updates only its own field and returns 204 even on retry. / 评分请求必须且只能带 `rating` 字段，传整数设置星数，传显式 `null` 清除。收藏接口只接受布尔值。两者独立写入，成功及重复写入均返回 204。
+- Both routes require authentication. Invalid bodies return 400, missing authentication returns 401, and missing or inaccessible versions return 404. Neither operation edits lyrics, increments the draft revision, starts jobs or charges credits. If the first read fails, choose **Reload versions**. A failed refresh keeps the last confirmed list for that song and account, including ratings and favorites. Retry a failed write or reload the tree successfully to clear its error. / 两个接口均需鉴权。无效请求体返回 400，未登录返回 401，版本不存在或无权访问均返回 404。评分与收藏不修改歌词或草稿修订号，不创建任务或扣积分。首次读取失败可点击「重新加载版本」。刷新失败时保留当前账号、当前歌曲上次确认的完整列表及评分和收藏。写入失败可重试，成功重载版本树也会清除过期的写入错误。
+
+#### S16 offline regression / S16 离线回归
+
+From the repository root, use synthetic data to check setting, changing and clearing scores, favorite toggles, request failures, paging, filters, ordering and bilingual A/B metadata. / 在仓库根目录串行运行合成数据回归，验证设分、改分、清除、收藏切换、请求失败、分页、筛选、排序与双语对比信息。
+
+```sh
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/versions.test.mjs web/tests/comparison.test.mjs
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/*.test.mjs
+```
+
+With cached Rust dependencies, check the OpenAPI contract. Run the second command only with a disposable PostgreSQL database to check validation, account isolation and independent writes. / 本地 Rust 依赖齐备后可检查 OpenAPI 契约。第二条命令仅在独立临时 PostgreSQL 库中执行，用于检查参数校验、账号隔离和两项独立写入。
+
+```sh
+cargo test --offline --locked -j 1 --bin quya-server integration::catalog::openapi_declares_catalog_security_and_payloads -- --test-threads=1
+QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::catalog::catalog_create_read_list_validate_and_isolate_users -- --test-threads=1
+```
+
+<a id="s17"></a>
+
+### S17 · A/B blind listening / A/B 盲听选优
+
+1. In [A/B comparison](#s15), select two versions with saved audio. **Blind listening** becomes available when both clips have loaded. Use **Reload audio** for a failed download or **Retry** for a failed snapshot. / 在 [A/B 对比](#s15)中选择两个已保存试听音频的版本。两段音频加载成功即可进入「盲听选优」。音频下载失败可「重新加载音频」，快照读取失败可「重试」。
+2. Each entry randomly assigns the previews to **Clip 1** and **Clip 2**. The modal hides the draft and the tree, including version labels, scores, favorites, source details and musical genes. **I prefer this one** unlocks once both clips have started playing in either order. A blocked play request does not count. If decoding fails, **Reload audio** retries just that clip and keeps the same order. / 每次进入时随机分配「片段 1」和「片段 2」。弹窗遮住草稿和版本树，隐藏版本标识、评分、收藏、来源与音乐基因。可按任意顺序试听，两段都实际开始播放后才能点「更喜欢这个」。被浏览器拦截的播放请求不计入试听。解码失败时可「重新加载音频」，只重试该片段，保持本轮顺序。
+3. Choosing a clip reveals both mappings and marks **Your pick**. This choice alone saves nothing. **Add to favorites** and **Give 5 stars** use the existing [S16 endpoints](#s16) for the winner only. Already saved actions are disabled. Failed writes can be retried. / 选中片段后揭晓双方对应的 A/B 身份和版本号，并标注「你的选择」。揭晓本身不写入。可使用「收藏」和「给 5 星」，只对胜者调用已有的 [S16 接口](#s16)。已收藏或已评五星的操作会禁用，写入失败可重试。
+4. Choose **Exit blind listening** or press **Esc** at any time to stop playback and restore the same pair, filter and sort order. If you exit while saving, the tree and A/B table update when the server confirms the change. Switching songs or accounts ends the round and cancels pending requests for the previous tree. / 随时点击「退出盲听」或按 **Esc** 停止播放，恢复原有的 A/B 选择、筛选和排序。保存中退出，版本树和对比表会在服务端确认后同步更新。切歌或切换账号会结束本轮，并取消原版本树中尚未完成的请求。
+
+The mapping lives in the dialog for one round. A background refresh keeps it stable as long as both versions remain available. The two modes share the same authenticated audio blobs and use one comparison player at a time. Listening creates no jobs or charges. English is the default. / 随机顺序仅在本轮弹窗中有效。只要两个版本仍在，后台刷新就会保留本轮顺序。两种模式共用鉴权读取的音频，同一时间只使用一个对比播放器。试听不创建任务或扣积分。默认英文，可切换简体中文。
+
+#### S17 offline regression / S17 离线回归
+
+With Web dependencies available locally, run the full suite or just the React interaction tests from the repository root. Both commands run serially. The interaction tests use an in-memory document, simulated media events and synthetic API responses. They exercise both permutations, anonymous labels, playback failures, reveal, winner-only writes, refresh recovery, exit and account changes. / 本地已有 Web 依赖时，在仓库根目录串行运行全套测试或单独运行 React 交互测试。交互测试使用内存 DOM、模拟媒体事件和合成接口响应，覆盖两种排列、匿名标签、播放失败、揭晓、仅写入胜者、刷新恢复、退出和切换账号。
+
+```sh
+npm --prefix web test
+node --test --test-concurrency=1 --test-isolation=none web/tests/ui/*.test.mjs
+```
+
+For a browser check, use two synthetic previews. Confirm the backdrop hides the draft, keyboard focus stays inside the dialog, the two clips never overlap, and exiting stops playback. Verify the revealed winner against the original A/B table in both languages. / 浏览器验收时使用两段合成试听，检查背景遮住草稿、键盘焦点留在弹窗内、切换片段不叠播、退出时停止播放。在两种语言下核对揭晓的胜者与原 A/B 表格。

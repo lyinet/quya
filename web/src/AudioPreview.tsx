@@ -1,4 +1,4 @@
-import { useContext, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { loadAudio, playSide, stopAudio } from './audio'
 import { Locale, useText } from './locale'
 import { sides, versionCopy } from './versions'
@@ -6,7 +6,7 @@ import type { Side } from './versions'
 import type { RequestApi } from './WorkspaceApi'
 
 // Callers key the preview by version so old URLs never follow a new selection.
-function useAudio(api: RequestApi, path?: string) {
+export function useAudio(api: RequestApi, path?: string) {
   const [src, setSrc] = useState('')
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -33,14 +33,18 @@ function useAudio(api: RequestApi, path?: string) {
     setSrc('')
     setAttempt(n => n + 1)
   }
-  return { src, failed, retry }
+  function mediaFailed() {
+    setSrc('')
+    setFailed(true)
+  }
+  return { available: !!path, src, failed, retry, mediaFailed }
 }
 
 // A native play action in the draft preview must also silence the comparison.
-function pauseOthers(player: HTMLAudioElement) {
-  if (player.paused) return
-  player.closest('form')?.querySelectorAll('audio').forEach(other => {
-    if (other !== player && !other.paused) other.pause()
+export function pauseOthers(origin: HTMLAudioElement | HTMLDialogElement) {
+  if ('paused' in origin && origin.paused) return
+  origin.closest('form')?.querySelectorAll('audio').forEach(other => {
+    if (other !== origin && !other.paused) other.pause()
   })
 }
 
@@ -55,19 +59,29 @@ export function AudioPreview({ api, path }: { api: RequestApi, path: string }) {
     : <p>{t('Loading audio…', '正在加载音频…')}</p>
 }
 
-export function ComparisonAudio({ api, paths, names }: {
-  api: RequestApi, paths: Record<Side, string | undefined>, names: Record<Side, string>
+export type Tracks = Record<Side, ReturnType<typeof useAudio>>
+
+export function ComparisonPlayer({ tracks, names, onHeard }: {
+  tracks: Tracks, names: Record<Side, string>, onHeard?: (side: Side) => void
 }) {
   const t = useText()
   const copy = versionCopy[useContext(Locale)]
-  const tracks = { A: useAudio(api, paths.A), B: useAudio(api, paths.B) }
   const ref = useRef<HTMLAudioElement>(null)
   const [target, setTarget] = useState<Side | null>(null)
   const [blocked, setBlocked] = useState(false)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const player = ref.current
     return () => { if (player?.src) stopAudio(player) }
   }, [])
+
+  // A successful download can still fail to decode. Retry just that clip, in its original slot.
+  function mediaFailed(player: HTMLAudioElement, side: Side) {
+    if (!tracks[side].src || player.src !== tracks[side].src) return
+    stopAudio(player)
+    setTarget(null)
+    setBlocked(false)
+    tracks[side].mediaFailed()
+  }
 
   function play(side: Side) {
     const player = ref.current
@@ -76,22 +90,32 @@ export function ComparisonAudio({ api, paths, names }: {
     setBlocked(false)
     const sources = { A: tracks.A.src, B: tracks.B.src }
     playSide(player, sources, side)?.catch(error => {
-      if (player.src === sources[side] && error.name !== 'AbortError') setBlocked(true)
+      if (player.src !== sources[side] || error.name === 'AbortError') return
+      if (error.name === 'NotSupportedError') mediaFailed(player, side)
+      else setBlocked(true)
     })
   }
 
   return <div className="comparison-audio">
     {sides.map(side => {
       const { failed, retry, src } = tracks[side]
-      if (!paths[side]) return <span key={side}>{names[side]} · {copy.noAudio}</span>
+      if (!tracks[side].available) return <span key={side}>{names[side]} · {copy.noAudio}</span>
       return <button type="button" key={side} disabled={!failed && !src} aria-pressed={target === side}
         onClick={() => failed ? retry() : play(side)}>
         {failed ? t('Reload audio', '重新加载音频') : src ? copy.play : t('Loading audio…', '正在加载音频…')} {names[side]}
       </button>
     })}
-    {(paths.A || paths.B) && <>
-      <audio ref={ref} controls hidden={!target} aria-label={target ? `${copy.play} ${names[target]}` : copy.comparison}
-        onPlay={event => { setBlocked(false); pauseOthers(event.currentTarget) }} />
+    {(tracks.A.available || tracks.B.available) && <>
+      <audio ref={ref} controls hidden={!target}
+        aria-label={target ? `${copy.play} ${names[target]}` : onHeard ? copy.blind : copy.comparison}
+        onPlay={event => { setBlocked(false); pauseOthers(event.currentTarget) }}
+        onError={event => {
+          if (target && event.currentTarget.error) mediaFailed(event.currentTarget, target)
+        }}
+        onPlaying={event => {
+          const player = event.currentTarget
+          if (target && !player.paused && !player.error && player.currentSrc === tracks[target].src) onHeard?.(target)
+        }} />
       {blocked && <p role="alert">{copy.blocked}</p>}
       <p>{copy.free}</p>
     </>}

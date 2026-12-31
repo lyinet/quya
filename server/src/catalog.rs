@@ -51,6 +51,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/songs/{song_id}/version-tree", get(version_tree))
         .route("/versions/{version_id}", get(version))
         .route("/versions/{version_id}/favorite", put(set_favorite))
+        .route("/versions/{version_id}/rating", put(set_rating))
         .route("/credits/balance", get(credit_balance))
         .route("/credits/ledger", get(credit_ledger))
         .route("/jobs/{id}/events", get(job_events))
@@ -251,6 +252,34 @@ async fn set_favorite(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct SetRating {
+    // An explicit null clears the rating. A missing field must fail.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(required = true, minimum = 1, maximum = 5)]
+    rating: Option<i16>,
+}
+
+/// Set 1–5 stars or clear with null. 设置 1–5 星评分，传 null 清除。
+#[utoipa::path(put, path = "/versions/{version_id}/rating",
+    params(("version_id" = Uuid, Path)), request_body = SetRating,
+    responses((status = 204, description = "Saved / 已保存"), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn set_rating(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<SetRating>,
+) -> Result<StatusCode, ApiError> {
+    let rating = body(payload)?.rating;
+    if rating.is_some_and(|value| !(1..=5).contains(&value)) {
+        return Err(ApiError::bad_request("评分应为 1 到 5 的整数或 null"));
+    }
+    repo.set_version_rating(id(path)?, rating).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Available and frozen credits for the signed-in user.
 #[utoipa::path(get, path = "/credits/balance",
     responses((status = 200, body = CreditAccount), (status = 401, body = ErrorResponse)),
@@ -355,13 +384,13 @@ impl Modify for BearerAuth {
 #[derive(OpenApi)]
 #[openapi(
     paths(projects, create_project, project, songs, create_song, song, versions, create_version, version,
-        version_tree, set_favorite, drafts::list, drafts::detail, drafts::save, drafts::reuse,
+        version_tree, set_favorite, set_rating, drafts::list, drafts::detail, drafts::save, drafts::reuse,
         generations::submit, generations::detail, generations::audio,
         credit_balance, credit_ledger, job_events, inspirations::list, inspirations::create,
         inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze,
         producers::list, producers::detail, producers::chat, producers::directions),
     components(schemas(CreateProject, CreateSong, NewVersion, Project, Song, SongVersion,
-        VersionNode, SetFavorite, CreditAccount, CreditLedgerEntry, JobEvent, JobStatus)),
+        VersionNode, SetFavorite, SetRating, CreditAccount, CreditLedgerEntry, JobEvent, JobStatus)),
     modifiers(&BearerAuth, &InspirationPatchSchema)
 )]
 pub(super) struct CatalogDoc;

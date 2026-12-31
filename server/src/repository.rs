@@ -170,6 +170,7 @@ impl Workspace {
         // Only a linked job can establish generation mode. Manual params are user input.
         sqlx::query_as(
             "SELECT v.id, v.version_number, v.parent_version_id, v.created_at, v.favorite,
+                    v.satisfaction AS rating,
                     EXISTS (SELECT 1 FROM lyrics l WHERE l.version_id = v.id
                             AND l.draft_id IS NOT NULL) AS is_draft,
                     j.status,
@@ -197,6 +198,19 @@ impl Workspace {
         .bind(self.user_id)
         .bind(id)
         .bind(favorite)
+        .fetch_one(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn set_version_rating(&self, id: Uuid, rating: Option<i16>) -> Result<()> {
+        sqlx::query_scalar::<_, Uuid>(
+            "UPDATE song_versions AS v SET satisfaction = $3 FROM songs s
+             WHERE s.id = v.song_id AND s.user_id = $1 AND v.id = $2 RETURNING v.id",
+        )
+        .bind(self.user_id)
+        .bind(id)
+        .bind(rating)
         .fetch_one(&self.db)
         .await?;
         Ok(())

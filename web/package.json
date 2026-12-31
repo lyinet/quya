@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "test": "node --experimental-strip-types --test --test-concurrency=1 tests/*.test.mjs tests/ui/*.test.mjs",
     "build": "tsc --noEmit && vite build",
     "lint": "eslint . --max-warnings 0",
     "preview": "vite preview"

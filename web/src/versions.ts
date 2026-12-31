@@ -2,6 +2,13 @@ import type { RequestApi } from './WorkspaceApi'
 import type { Generation } from './generations'
 import type { Language } from './language'
 
+export const stars = [1, 2, 3, 4, 5] as const
+export type Rating = typeof stars[number]
+export const versionFilters = ['all', 'favorites', 'highRated'] as const
+export const versionOrders = ['tree', 'highest', 'lowest'] as const
+export type VersionFilter = typeof versionFilters[number]
+export type VersionOrder = typeof versionOrders[number]
+
 export interface VersionNode {
   id: string
   version_number: number
@@ -11,13 +18,32 @@ export interface VersionNode {
   status: Generation['status'] | null
   mock: boolean | null
   favorite: boolean
+  rating: Rating | null
+}
+
+export type VersionChange = { rating: Rating | null } | { favorite: boolean }
+export interface VersionFeedback {
+  pending: 'loading' | 'saving' | null
+  error: string
+  update: (id: string, change: VersionChange) => void
 }
 
 export const versionCopy = {
   en: {
     title: 'Version tree', current: 'Current draft', root: 'Root', parent: 'Parent',
     loading: 'Loading versions…', loadFailed: 'Could not load versions.', refresh: 'Reload versions',
-    empty: 'No versions yet.', favorites: 'Favorites only', none: 'No favorites yet.',
+    refreshFailed: 'Could not refresh versions. Showing the last saved list. Reload versions to retry.',
+    genes: 'Musical genes',
+    blind: 'Blind listening', exitBlind: 'Exit blind listening', clip: 'Clip',
+    needAudio: 'Blind listening needs two saved previews.',
+    listenBoth: 'The clips are shuffled. Listen to both, then choose the one you prefer.',
+    heard: 'Heard', prefer: 'I prefer this one', winner: 'Your pick',
+    saving: 'Saving…', savedFavorite: 'In favorites', fiveStars: 'Give 5 stars', savedStars: 'Rated 5 stars',
+    empty: 'No versions yet.', none: 'No favorites yet.', noHighRated: 'No versions rated 4 stars or higher.',
+    filter: 'Filter versions', all: 'All', favorites: 'Favorites', highRated: 'Rating ≥ 4',
+    sort: 'Sort by', tree: 'Tree order', highest: 'Highest rating', lowest: 'Lowest rating',
+    rating: 'Rating', unrated: 'Unrated', clearRating: 'Clear rating',
+    favoriteStatus: 'Favorite', yes: 'Yes', no: 'No',
     favorite: 'Add to favorites', remove: 'Remove from favorites', assign: 'Set as',
     clear: 'Clear comparison', hint: 'Set two different versions as A and B to compare or fuse them.',
     comparison: 'A/B comparison', created: 'Created', status: 'Status', mode: 'Mode',
@@ -30,7 +56,18 @@ export const versionCopy = {
   zh: {
     title: '版本树', current: '当前草稿', root: '根版本', parent: '父版本',
     loading: '正在读取版本…', loadFailed: '无法读取版本。', refresh: '重新加载版本',
-    empty: '暂无版本。', favorites: '只看收藏', none: '还没有收藏的版本。',
+    refreshFailed: '刷新失败，仍显示上次确认的版本。请点击「重新加载版本」重试。',
+    genes: '音乐基因',
+    blind: '盲听选优', exitBlind: '退出盲听', clip: '片段',
+    needAudio: '盲听需要两个版本都有已保存的试听音频。',
+    listenBoth: '顺序已随机打乱。试听两个片段后，选出你更喜欢的一个。',
+    heard: '已试听', prefer: '更喜欢这个', winner: '你的选择',
+    saving: '正在保存…', savedFavorite: '已收藏', fiveStars: '给 5 星', savedStars: '已评 5 星',
+    empty: '暂无版本。', none: '还没有收藏的版本。', noHighRated: '还没有评分达到 4 星的版本。',
+    filter: '筛选版本', all: '全部', favorites: '已收藏', highRated: '评分 ≥ 4',
+    sort: '排序', tree: '版本树顺序', highest: '评分从高到低', lowest: '评分从低到高',
+    rating: '评分', unrated: '未评分', clearRating: '清除评分',
+    favoriteStatus: '收藏状态', yes: '已收藏', no: '未收藏',
     favorite: '收藏', remove: '取消收藏', assign: '设为',
     clear: '清除对比', hint: '将两个不同版本分别设为 A 和 B，即可对比或融合基因。',
     comparison: 'A/B 版本对比', created: '创建时间', status: '状态', mode: '模式',
@@ -49,6 +86,8 @@ export function versionMetadata(node: VersionNode, lang: Language = 'en') {
     created: new Date(node.created_at).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US'),
     status,
     mode: node.mock === null ? copy.noMode : node.mock ? copy.mock : copy.live,
+    rating: node.rating == null ? copy.unrated : `${node.rating} / 5`,
+    favoriteStatus: node.favorite ? copy.yes : copy.no,
   }
 }
 
@@ -76,6 +115,24 @@ export function versionRows(nodes: VersionNode[]) {
   return rows
 }
 
+// Resolve parents and the A/B pair from the full tree before narrowing the list.
+export function visibleVersionRows(rows: ReturnType<typeof versionRows>, filter: VersionFilter, order: VersionOrder) {
+  const visible = rows.filter(({ node }) => {
+    if (filter === 'favorites') return node.favorite
+    if (filter === 'highRated') return (node.rating ?? 0) >= 4
+    return true
+  })
+  if (order === 'tree') return visible
+  return visible.sort(({ node: a }, { node: b }) => {
+    const left = a.rating ?? null
+    const right = b.rating ?? null
+    if (left === right) return a.version_number - b.version_number
+    if (left === null) return 1
+    if (right === null) return -1
+    return order === 'highest' ? right - left : left - right
+  })
+}
+
 export const sides = ['A', 'B'] as const
 export type Side = typeof sides[number]
 type Selection = Record<Side, string | null>
@@ -99,6 +156,9 @@ export interface VersionRead {
   key: string
   latest: number | null
   nodes: VersionNode[] | null
+  // Only a successful explicit reload should replace an unchanged pair's player.
+  snapshotKey: string
+  refreshFailed?: boolean
 }
 
 export function needsVersionRead(result: VersionRead | undefined, key: string, latest: number | null) {
@@ -124,5 +184,12 @@ export async function loadVersions(api: RequestApi, songId: string, signal: Abor
 export function saveFavorite(api: RequestApi, id: string, favorite: boolean, signal: AbortSignal) {
   return api<void>(`/api/versions/${id}/favorite`, {
     method: 'PUT', signal, body: JSON.stringify({ favorite }),
+  })
+}
+
+export async function saveRating(api: RequestApi, id: string, rating: Rating | null, signal: AbortSignal) {
+  if (rating !== null && !stars.includes(rating)) throw new RangeError('Invalid version rating')
+  await api<void>(`/api/versions/${id}/rating`, {
+    method: 'PUT', signal, body: JSON.stringify({ rating }),
   })
 }

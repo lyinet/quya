@@ -46,6 +46,7 @@ pub struct SongVersion {
     pub model: Option<String>,
     pub audio_url: Option<String>,
     pub cost_credits: i64,
+    #[schema(minimum = 1, maximum = 5)]
     pub satisfaction: Option<i16>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -60,6 +61,8 @@ pub struct VersionNode {
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     pub favorite: bool,
+    #[schema(required = true, minimum = 1, maximum = 5)]
+    pub rating: Option<i16>,
     pub is_draft: bool,
     pub status: Option<JobStatus>,
     pub mock: Option<bool>,
