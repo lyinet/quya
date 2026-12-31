@@ -32,7 +32,15 @@ export function chatPayload(text: string, sessionId?: string) {
   return sessionId ? { session_id: sessionId, message } : { message }
 }
 
-export function directionText(direction: Direction) {
+export function directionText(direction: Direction, locale: 'en' | 'zh' = 'en') {
+  if (locale === 'en') return [
+    direction.title,
+    `Genre · ${direction.genre}`,
+    `Mood · ${direction.mood}`,
+    `Instruments · ${direction.instruments.join(', ')}`,
+    `Vocals · ${direction.vocals}`,
+    `Perspective · ${direction.perspective}`,
+  ].join('\n')
   return [
     `《${direction.title}》`,
     `曲风 ${direction.genre}`,

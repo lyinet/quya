@@ -103,14 +103,25 @@ impl Workspace {
 
     pub async fn create_version(&self, song_id: Uuid, input: &NewVersion) -> Result<SongVersion> {
         let mut tx = self.db.begin().await?;
+        let version = self.insert_version(&mut tx, song_id, input).await?;
+        tx.commit().await?;
+        Ok(version)
+    }
+
+    pub(crate) async fn insert_version(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        song_id: Uuid,
+        input: &NewVersion,
+    ) -> Result<SongVersion> {
         // Lock the song before reading MAX in a separate statement. Under READ COMMITTED
         // a waiting writer will then see the previous writer's committed version number.
         sqlx::query("UPDATE songs SET updated_at = clock_timestamp() WHERE user_id = $1 AND id = $2 RETURNING id")
             .bind(self.user_id)
             .bind(song_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut *conn)
             .await?;
-        let version = sqlx::query_as(
+        sqlx::query_as(
             "INSERT INTO song_versions
                 (song_id, version_number, parent_version_id, change_summary, params, genes, created_at)
              SELECT $1, (SELECT COALESCE(MAX(version_number), 0) + 1 FROM song_versions WHERE song_id = $1),
@@ -124,10 +135,8 @@ impl Workspace {
         .bind(&input.change_summary)
         .bind(&input.params)
         .bind(&input.genes)
-        .fetch_one(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(version)
+        .fetch_one(&mut *conn)
+        .await
     }
 
     pub async fn version(&self, id: Uuid) -> Result<SongVersion> {

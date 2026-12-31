@@ -1,0 +1,286 @@
+//! A stable draft ID names one editable lyric version across request retries.
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sqlx::{FromRow, PgConnection, types::Json};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::{
+    domain::NewVersion,
+    producers::Direction,
+    repository::{Page, Workspace},
+};
+
+#[derive(Deserialize, Serialize, ToSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum SectionKind {
+    Intro,
+    Verse,
+    PreChorus,
+    Chorus,
+    Bridge,
+    Outro,
+}
+
+#[derive(Deserialize, Serialize, ToSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LyricSection {
+    pub kind: SectionKind,
+    #[schema(min_length = 1, max_length = 4000)]
+    pub text: String,
+}
+
+/// Choose a project by ID or give a new name. Choose a song inside it or supply a new title.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DraftStart {
+    session_id: Uuid,
+    direction: Direction,
+    project_id: Option<Uuid>,
+    #[schema(min_length = 1, max_length = 120)]
+    project_name: Option<String>,
+    song_id: Option<Uuid>,
+    #[schema(min_length = 1, max_length = 120)]
+    song_title: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SaveDraft {
+    /// Use zero with start for creation. On edit send the last returned revision and omit start.
+    #[schema(minimum = 0)]
+    revision: i32,
+    start: Option<DraftStart>,
+    #[schema(min_items = 1, max_items = 32)]
+    sections: Vec<LyricSection>,
+}
+
+#[derive(FromRow, Serialize, ToSchema)]
+pub struct Draft {
+    id: Uuid,
+    revision: i32,
+    project_id: Uuid,
+    project_name: String,
+    song_id: Uuid,
+    song_title: String,
+    version_id: Uuid,
+    version_number: i32,
+    session_id: Uuid,
+    #[sqlx(json)]
+    direction: Direction,
+    #[sqlx(json)]
+    sections: Vec<LyricSection>,
+}
+
+#[derive(FromRow, Serialize, ToSchema)]
+pub struct DraftSummary {
+    id: Uuid,
+    project_name: String,
+    song_title: String,
+    version_number: i32,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DraftError {
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+    #[error("Invalid draft")]
+    Invalid,
+    #[error("The draft or direction has changed")]
+    Changed,
+}
+
+fn valid_text(text: &str, max: usize) -> bool {
+    !text.trim().is_empty() && !text.contains('\0') && text.chars().count() <= max
+}
+
+impl DraftStart {
+    fn valid(&self) -> bool {
+        let valid_target = |id: Option<Uuid>, name: Option<&str>| match (id, name) {
+            (Some(_), None) => true,
+            (None, Some(name)) => valid_text(name.trim(), 120),
+            _ => false,
+        };
+        valid_target(self.project_id, self.project_name.as_deref())
+            && valid_target(self.song_id, self.song_title.as_deref())
+            && (self.song_id.is_none() || self.project_id.is_some())
+    }
+
+    fn matches(&self, draft: &Draft) -> bool {
+        self.session_id == draft.session_id
+            && self.direction == draft.direction
+            && (self.project_id == Some(draft.project_id)
+                || self.project_name.as_deref().map(str::trim) == Some(draft.project_name.as_str()))
+            && (self.song_id == Some(draft.song_id)
+                || self.song_title.as_deref().map(str::trim) == Some(draft.song_title.as_str()))
+    }
+}
+
+impl SaveDraft {
+    fn valid(&self) -> bool {
+        self.revision >= 0
+            && (self.revision == 0) == self.start.is_some()
+            && self.start.as_ref().is_none_or(DraftStart::valid)
+            && (1..=32).contains(&self.sections.len())
+            && self.sections.iter().all(|s| valid_text(&s.text, 4000))
+    }
+}
+
+const DETAIL: &str =
+    "SELECT l.draft_id AS id, l.revision, p.id AS project_id, p.name AS project_name,
+            s.id AS song_id, s.title AS song_title, v.id AS version_id, v.version_number,
+            (v.params->>'session_id')::uuid AS session_id, v.params->'direction' AS direction, l.sections
+     FROM lyrics l JOIN song_versions v ON v.id = l.version_id
+     JOIN songs s ON s.id = v.song_id JOIN projects p ON p.id = s.project_id
+     WHERE s.user_id = $1 AND l.draft_id = $2";
+
+impl Workspace {
+    pub async fn drafts(&self, page: Page) -> sqlx::Result<Vec<DraftSummary>> {
+        sqlx::query_as(
+            "SELECT l.draft_id AS id, p.name AS project_name, s.title AS song_title, v.version_number
+             FROM songs s JOIN projects p ON p.id = s.project_id
+             JOIN song_versions v ON v.song_id = s.id JOIN lyrics l ON l.version_id = v.id
+             WHERE s.user_id = $1 AND l.draft_id IS NOT NULL
+             ORDER BY l.updated_at DESC, l.draft_id DESC LIMIT $2 OFFSET $3",
+        )
+        .bind(self.user_id).bind(page.limit).bind(page.offset)
+        .fetch_all(&self.db).await
+    }
+
+    pub async fn draft(&self, id: Uuid) -> sqlx::Result<Draft> {
+        sqlx::query_as(DETAIL)
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_one(&self.db)
+            .await
+    }
+
+    pub async fn save_draft(&self, id: Uuid, input: SaveDraft) -> Result<Draft, DraftError> {
+        if !input.valid() {
+            return Err(DraftError::Invalid);
+        }
+        let mut tx = self.db.begin().await?;
+        // A first PUT has no lyric row to lock yet. Serialize by draft ID before
+        // checking for a retry, including when the project and song are both new.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        let current = sqlx::query_as::<_, Draft>(DETAIL)
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if let Some(draft) = current {
+            let same_start = input.start.as_ref().is_none_or(|s| s.matches(&draft));
+            if !same_start || input.revision > draft.revision {
+                return Err(DraftError::Changed);
+            }
+            if draft.sections == input.sections {
+                tx.commit().await?;
+                return Ok(draft);
+            }
+            if input.revision != draft.revision {
+                return Err(DraftError::Changed);
+            }
+            sqlx::query(
+                "UPDATE lyrics SET sections = $2, revision = revision + 1,
+                         updated_at = clock_timestamp() WHERE version_id = $1",
+            )
+            .bind(draft.version_id)
+            .bind(Json(&input.sections))
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            let start = input.start.as_ref().ok_or(sqlx::Error::RowNotFound)?;
+            let version = self.start_draft(&mut tx, start).await?;
+            // A UUID already used by another owner behaves like an inaccessible
+            // resource. The transaction also rolls back any new project and song.
+            sqlx::query(
+                "INSERT INTO lyrics (version_id, draft_id, sections, updated_at)
+                         VALUES ($1,$2,$3,clock_timestamp())
+                         ON CONFLICT (draft_id) DO NOTHING RETURNING id",
+            )
+            .bind(version)
+            .bind(id)
+            .bind(Json(&input.sections))
+            .fetch_one(&mut *tx)
+            .await?;
+        }
+        let result = sqlx::query_as(DETAIL)
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    async fn start_draft(
+        &self,
+        conn: &mut PgConnection,
+        start: &DraftStart,
+    ) -> Result<Uuid, DraftError> {
+        // Hold the session until the immutable six-field snapshot is attached.
+        let cards = sqlx::query_scalar::<_, Option<Json<Vec<Direction>>>>(
+            "SELECT directions FROM producer_sessions WHERE user_id = $1 AND id = $2 FOR SHARE",
+        )
+        .bind(self.user_id)
+        .bind(start.session_id)
+        .fetch_one(&mut *conn)
+        .await?;
+        let direction = cards
+            .into_iter()
+            .flat_map(|cards| cards.0)
+            .find(|card| *card == start.direction)
+            .ok_or(DraftError::Changed)?;
+        let project = match start.project_id {
+            Some(id) => id,
+            None => {
+                sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO projects (user_id, name) VALUES ($1, $2) RETURNING id",
+                )
+                .bind(self.user_id)
+                .bind(start.project_name.as_deref().map(str::trim))
+                .fetch_one(&mut *conn)
+                .await?
+            }
+        };
+        let song = match start.song_id {
+            Some(id) => {
+                sqlx::query_scalar::<_, Uuid>(
+                    "SELECT id FROM songs WHERE user_id = $1 AND project_id = $2 AND id = $3",
+                )
+                .bind(self.user_id)
+                .bind(project)
+                .bind(id)
+                .fetch_one(&mut *conn)
+                .await?
+            }
+            None => {
+                sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO songs (user_id, project_id, title)
+                 SELECT user_id, id, $3 FROM projects WHERE user_id = $1 AND id = $2 RETURNING id",
+                )
+                .bind(self.user_id)
+                .bind(project)
+                .bind(start.song_title.as_deref().map(str::trim))
+                .fetch_one(&mut *conn)
+                .await?
+            }
+        };
+        let version = self
+            .insert_version(
+                conn,
+                song,
+                &NewVersion {
+                    parent_version_id: None,
+                    change_summary: direction.title.clone(),
+                    params: json!({"session_id":start.session_id,"direction":direction}),
+                    genes: json!({}),
+                },
+            )
+            .await?;
+        Ok(version.id)
+    }
+}

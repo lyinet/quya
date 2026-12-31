@@ -1,6 +1,8 @@
+import { useText } from './locale'
 import { useEffect, useState } from 'react'
 import { isQuyaHealthy } from './health'
 
+const english = { checking: 'Connecting', online: 'Online', offline: 'Offline' }
 const labels = {
   checking: '连接中',
   online: '服务在线',
@@ -8,6 +10,7 @@ const labels = {
 }
 
 export function ServiceStatus() {
+  const t = useText()
   const [status, setStatus] = useState<keyof typeof labels>('checking')
 
   useEffect(() => {
@@ -46,9 +49,9 @@ export function ServiceStatus() {
   return (
     <div className="flex items-center gap-2.5 text-sm" role="status">
       <span className={`indicator ${status}`} aria-hidden="true" />
-      {labels[status]}
+      {t(english[status], labels[status])}
       {status === 'offline' && (
-        <button className="underline underline-offset-4" onClick={() => setStatus('checking')}>重试</button>
+        <button className="underline underline-offset-4" onClick={() => setStatus('checking')}>{t('Retry', '重试')}</button>
       )}
     </div>
   )

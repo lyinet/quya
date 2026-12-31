@@ -1,0 +1,69 @@
+import type { Direction } from './producers'
+
+export type DraftRoute = '/drafts' | `/drafts/${string}`
+
+export function isDraftRoute(path: unknown): path is DraftRoute {
+  return typeof path === 'string' && /^\/drafts(?:\/[\da-fA-F]{8}-(?:[\da-fA-F]{4}-){3}[\da-fA-F]{12})?$/.test(path)
+}
+
+// A cancelled popstate needs a relative history.go() back to the editor.
+// The return trip lands on the same position and must not prompt again.
+export function draftHistoryCorrection(current: number, next: number, mayLeave: (() => boolean) | null) {
+  if (current === next || !mayLeave || mayLeave()) return 0
+  return current - next
+}
+
+export const kinds = {
+  intro: ['Intro', '前奏'],
+  verse: ['Verse', '主歌'],
+  pre_chorus: ['Pre-chorus', '预副歌'],
+  chorus: ['Chorus', '副歌'],
+  bridge: ['Bridge', '桥段'],
+  outro: ['Outro', '尾声'],
+} as const
+
+export interface Section {
+  kind: keyof typeof kinds
+  text: string
+}
+
+export interface Source {
+  session_id: string
+  direction: Direction
+}
+
+export interface DraftSummary {
+  id: string
+  project_name: string
+  song_title: string
+  version_number: number
+}
+
+export interface Draft extends DraftSummary, Source {
+  revision: number
+  project_id: string
+  song_id: string
+  version_id: string
+  sections: Section[]
+}
+
+export function validSections(sections: Section[]) {
+  return sections.length > 0 && sections.length <= 32 && sections.every(({ kind, text }) =>
+    Object.hasOwn(kinds, kind) && !!text.trim() && !text.includes('\0') && [...text].length <= 4000)
+}
+
+export function moveSection<T>(items: T[], index: number, step: -1 | 1): T[] {
+  const result = items.slice()
+  const [moving] = result.splice(index, 1)
+  result.splice(index + step, 0, moving)
+  return result
+}
+
+export function destination(project: string, name: string, song: string, title: string) {
+  if (!project) return { project_name: name.trim(), song_title: title.trim() }
+  return song ? { project_id: project, song_id: song } : { project_id: project, song_title: title.trim() }
+}
+
+export function draftPayload(sections: Section[], revision: number, start?: Source & ReturnType<typeof destination>) {
+  return start ? { revision, sections, start } : { revision, sections }
+}

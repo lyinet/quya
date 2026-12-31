@@ -20,9 +20,10 @@ test('首次发送省略会话 ID，续聊保留换行，按 Unicode 字符计�
 })
 
 test('复制的创作方向保留六个字段和乐器顺序', () => {
-  const text = directionText({
+  const card = {
     title: '夏天', genre: '民谣', mood: '怀旧', instruments: ['钢琴', '口琴'],
     vocals: '男声', perspective: '回望童年',
-  })
-  assert.equal(text, '《夏天》\n曲风 民谣\n情绪 怀旧\n乐器 钢琴、口琴\n演唱 男声\n视角 回望童年')
+  }
+  assert.equal(directionText(card), '夏天\nGenre · 民谣\nMood · 怀旧\nInstruments · 钢琴, 口琴\nVocals · 男声\nPerspective · 回望童年')
+  assert.equal(directionText(card, 'zh'), '《夏天》\n曲风 民谣\n情绪 怀旧\n乐器 钢琴、口琴\n演唱 男声\n视角 回望童年')
 })

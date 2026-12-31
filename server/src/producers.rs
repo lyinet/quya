@@ -39,7 +39,7 @@ pub struct ProducerMessage {
     pub content: String,
 }
 
-#[derive(Serialize, Deserialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Direction {
     #[schema(min_length = 1, max_length = 60)]

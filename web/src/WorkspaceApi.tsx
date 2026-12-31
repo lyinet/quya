@@ -1,9 +1,25 @@
+import { useText } from './locale'
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { apiError, clearSession, refreshSession } from './auth'
 import type { AuthSession } from './auth'
 
 export type RequestApi = <T>(url: string, options?: RequestInit) => Promise<T>
+
+// A draft may still be open when the user switches languages after a failed save.
+class RequestError extends Error {
+  readonly chinese: string
+
+  constructor(english: string, chinese: string) {
+    super(english)
+    this.chinese = chinese
+  }
+}
+
+function requestMessages(reason: unknown): [string, string] {
+  if (reason instanceof RequestError) return [reason.message, reason.chinese]
+  return [message(reason, 'Unable to connect. Please retry.'), message(reason)]
+}
 
 export function useWorkspaceApi({ session, setSession }: {
   session: AuthSession
@@ -30,14 +46,21 @@ export function useWorkspaceApi({ session, setSession }: {
         setSession(null)
       }
     }
-    if (!response.ok) throw new Error(await apiError(response))
+    if (!response.ok) {
+      if (response.status === 409 && url.startsWith('/api/drafts/')) {
+        throw new RequestError('The draft or direction has changed. Copy your edits before reopening it.',
+          '草稿或方向已更新。请先复制修改内容，再重新打开。')
+      }
+      if (response.status === 404) throw new RequestError('This item is unavailable.', '该内容不存在或无法访问。')
+      throw new RequestError('Request failed. Check your input and try again.', await apiError(response))
+    }
     return (response.status === 204 ? undefined : await response.json()) as T
   }, [session, setSession])
 }
 
-export function message(reason: unknown) {
+export function message(reason: unknown, fallback = '暂时无法连接服务，请稍后重试。') {
   return reason instanceof Error && !(reason instanceof TypeError)
-    ? reason.message : '暂时无法连接服务，请稍后重试。'
+    ? reason.message : fallback
 }
 
 // Each list query or detail route mounts its own load, so a late result cannot replace a newer one.
@@ -47,8 +70,9 @@ export function Load<T>({ api, url, loading, children }: {
   url: string
   children: (value: T, replace: (value: T) => void) => ReactNode
 }) {
+  const t = useText()
   const [value, setValue] = useState<T>()
-  const [error, setError] = useState('')
+  const [error, setError] = useState<[string, string] | null>(null)
   const [attempt, setAttempt] = useState(0)
   // Refreshing credentials during a PATCH must not start a GET that can overwrite its result.
   const load = useEffectEvent((path: string, signal: AbortSignal) => api<T>(path, { signal }))
@@ -58,15 +82,15 @@ export function Load<T>({ api, url, loading, children }: {
     load(url, signal).then(result => {
       if (!signal.aborted) setValue(result)
     }).catch(reason => {
-      if (!signal.aborted) setError(message(reason))
+      if (!signal.aborted) setError(requestMessages(reason))
     })
     return () => controller.abort()
   }, [url, attempt])
 
   if (error) return (
     <div className="workspace-state">
-      <p role="alert">{error}</p>
-      <button className="secondary-button" onClick={() => { setError(''); setAttempt(attempt + 1) }}>重试</button>
+      <p role="alert">{t(...error)}</p>
+      <button type="button" className="secondary-button" onClick={() => { setError(null); setAttempt(attempt + 1) }}>{t('Retry', '重试')}</button>
     </div>
   )
   if (value === undefined) return <p className="workspace-state" role="status">{loading}</p>
@@ -74,9 +98,10 @@ export function Load<T>({ api, url, loading, children }: {
 }
 
 export function useAction() {
+  const t = useText()
   const pending = useRef<AbortController | null>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<[string, string] | null>(null)
   useEffect(() => () => pending.current?.abort(), [])
 
   async function run<T>(action: (signal: AbortSignal) => Promise<T>, done: (result: T) => void) {
@@ -84,16 +109,16 @@ export function useAction() {
     const controller = new AbortController()
     pending.current = controller
     setBusy(true)
-    setError('')
+    setError(null)
     try {
       const result = await action(controller.signal)
       if (!controller.signal.aborted) done(result)
     } catch (reason) {
-      if (!controller.signal.aborted) setError(message(reason))
+      if (!controller.signal.aborted) setError(requestMessages(reason))
     } finally {
       pending.current = null
       setBusy(false)
     }
   }
-  return { run, busy, error }
+  return { run, busy, error: error ? t(...error) : '' }
 }

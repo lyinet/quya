@@ -1,0 +1,257 @@
+use axum::{Router, http::StatusCode as S};
+use quya_server::repository::Workspace;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{
+    catalog::{request, request_with_method},
+    user, with_database,
+};
+use crate::{ApiDoc, AppState, OpenApi, app_with_state, issue_token};
+
+const LIST: &str = "/api/drafts";
+const CHAT: &str = "/api/producers/chat";
+
+async fn start(app: &Router, auth: &str) -> Value {
+    let chat = request(
+        app,
+        auth,
+        CHAT,
+        Some(json!({"message":"A toy observatory"})),
+        S::OK,
+    )
+    .await;
+    let id = chat["session_id"].as_str().unwrap();
+    let cards = request_with_method(
+        app,
+        auth,
+        "POST",
+        &format!("/api/producers/{id}/directions"),
+        None,
+        S::OK,
+    )
+    .await;
+    json!({
+        "revision":0,
+        "start":{"session_id":id,"direction":cards["directions"][1],
+                 "project_name":"  Orbit  ","song_title":"  Satellites  "},
+        "sections":[{"kind":"verse","text":"Test line 1\n测试行 2"},{"kind":"chorus","text":"🎶"}]
+    })
+}
+
+async fn save(app: &Router, auth: &str, path: &str, body: &Value, status: S) -> Value {
+    request_with_method(app, auth, "PUT", path, Some(body.clone()), status).await
+}
+
+#[tokio::test]
+async fn drafts_isolate_source_destination_reads_and_writes() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let a = issue_token(&state, owner, "access", 60).unwrap();
+        let b = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let body = start(&app, &a).await;
+        let path = format!("{LIST}/{}", Uuid::new_v4());
+        save(&app, "", &path, &body, S::UNAUTHORIZED).await;
+        save(&app, &b, &path, &body, S::NOT_FOUND).await;
+        let saved = save(&app, &a, &path, &body, S::OK).await;
+        request(&app, &b, &path, None, S::NOT_FOUND).await;
+        assert_eq!(request(&app, &b, LIST, None, S::OK).await, json!([]));
+        let edit = json!({"revision":1,"sections":[{"kind":"bridge","text":"Another fixture"}]});
+        save(&app, &b, &path, &edit, S::NOT_FOUND).await;
+        let mut foreign = start(&app, &b).await;
+        save(&app, &b, &path, &foreign, S::NOT_FOUND).await;
+        let repo = Workspace::new(db.clone(), other);
+        let project = repo.create_project("Toy", "").await.unwrap();
+        let song = repo.create_song(project.id, "Moon").await.unwrap();
+        let second = repo.create_project("Lab", "").await.unwrap();
+        let fresh = format!("{LIST}/{}", Uuid::new_v4());
+        let target = foreign["start"].as_object_mut().unwrap();
+        target.remove("project_name");
+        target.insert("project_id".into(), saved["project_id"].clone());
+        save(&app, &b, &fresh, &foreign, S::NOT_FOUND).await;
+        foreign["start"]["project_id"] = json!(second.id);
+        foreign["start"]
+            .as_object_mut()
+            .unwrap()
+            .remove("song_title");
+        for id in [&saved["song_id"], &json!(song.id)] {
+            foreign["start"]["song_id"] = id.clone();
+            save(&app, &b, &fresh, &foreign, S::NOT_FOUND).await;
+        }
+        assert_eq!(request(&app, &a, &path, None, S::OK).await, saved);
+        assert_eq!(
+            request(&app, &b, "/api/projects", None, S::OK)
+                .await
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM song_versions")
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            1
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn save_retry_edit_reopen_after_chat_and_reuse_song() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let auth = issue_token(&state, owner, "access", 60).unwrap();
+        let app = app_with_state(state.clone());
+        let body = start(&app, &auth).await;
+        let id = Uuid::new_v4();
+        let path = format!("{LIST}/{id}");
+        let first = save(&app, &auth, &path, &body, S::OK).await;
+        assert_eq!(first["id"], json!(id));
+        assert_eq!(first["revision"], 1);
+        assert_eq!(first["version_number"], 1);
+        assert_eq!(first["project_name"], "Orbit");
+        assert_eq!(first["song_title"], "Satellites");
+        assert_eq!(first["sections"], body["sections"]);
+        assert_eq!(first["direction"], body["start"]["direction"]);
+        assert_eq!(save(&app, &auth, &path, &body, S::OK).await, first);
+        let continued = request(
+            &app,
+            &auth,
+            CHAT,
+            Some(json!({
+                "session_id":body["start"]["session_id"],"message":"A second toy"
+            })),
+            S::OK,
+        )
+        .await;
+        assert!(continued["directions"].is_null());
+        assert_eq!(save(&app, &auth, &path, &body, S::OK).await, first);
+        save(
+            &app,
+            &auth,
+            &format!("{LIST}/{}", Uuid::new_v4()),
+            &body,
+            S::CONFLICT,
+        )
+        .await;
+        let change =
+            json!({"revision":1,"sections":[{"kind":"bridge","text":"  Fixture\n\n月  "}]});
+        let edited = save(&app, &auth, &path, &change, S::OK).await;
+        assert_eq!(edited["version_id"], first["version_id"]);
+        assert_eq!(edited["revision"], 2);
+        assert_eq!(edited["sections"], change["sections"]);
+        assert_eq!(edited["direction"], first["direction"]);
+        assert_eq!(save(&app, &auth, &path, &change, S::OK).await, edited);
+        save(&app, &auth, &path, &body, S::CONFLICT).await;
+        let stale = json!({"revision":1,"sections":body["sections"]});
+        save(&app, &auth, &path, &stale, S::CONFLICT).await;
+        let reopened = app_with_state(state);
+        assert_eq!(request(&reopened, &auth, &path, None, S::OK).await, edited);
+        let list = request(&reopened, &auth, LIST, None, S::OK).await;
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["id"], json!(id));
+        let version_path = format!("/api/versions/{}", first["version_id"].as_str().unwrap());
+        let version = request(&app, &auth, &version_path, None, S::OK).await;
+        assert_eq!(version["params"]["direction"], first["direction"]);
+        for table in ["projects", "songs", "song_versions", "lyrics"] {
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {table}"))
+                    .fetch_one(&db)
+                    .await
+                    .unwrap(),
+                1
+            );
+        }
+        let mut another = start(&app, &auth).await;
+        let target = another["start"].as_object_mut().unwrap();
+        target.remove("project_name");
+        target.remove("song_title");
+        target.insert("project_id".into(), first["project_id"].clone());
+        target.insert("song_id".into(), first["song_id"].clone());
+        let second = save(
+            &app,
+            &auth,
+            &format!("{LIST}/{}", Uuid::new_v4()),
+            &another,
+            S::OK,
+        )
+        .await;
+        assert_eq!(second["version_number"], 2);
+        assert_ne!(second["version_id"], first["version_id"]);
+        assert_eq!(request(&app, &auth, &path, None, S::OK).await, edited);
+        another["start"].as_object_mut().unwrap().remove("song_id");
+        another["start"]["song_title"] = json!("Planet");
+        let third = save(
+            &app,
+            &auth,
+            &format!("{LIST}/{}", Uuid::new_v4()),
+            &another,
+            S::OK,
+        )
+        .await;
+        assert_eq!(third["project_id"], first["project_id"]);
+        assert_ne!(third["song_id"], first["song_id"]);
+        assert_eq!(third["version_number"], 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn drafts_reject_forged_cards_and_invalid_sections_without_writes() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let state = AppState::new(db, Uuid::new_v4().to_string());
+        let auth = issue_token(&state, owner, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let original = start(&app, &auth).await;
+        let path = format!("{LIST}/{}", Uuid::new_v4());
+        let mut body = original.clone();
+        body["start"]["direction"]["genre"] = json!("forged");
+        save(&app, &auth, &path, &body, S::CONFLICT).await;
+        for invalid in [
+            json!([]),
+            json!([{"kind":"invalid","text":"a"}]),
+            json!([{"kind":"verse","text":" \n　"}]),
+            json!([{"kind":"verse","text":"a\0"}]),
+            json!([{"kind":"verse","text":"a".repeat(4001)}]),
+            json!(vec![json!({"kind":"chorus","text":"x"}); 33]),
+        ] {
+            let mut body = original.clone();
+            body["sections"] = invalid;
+            save(&app, &auth, &path, &body, S::BAD_REQUEST).await;
+        }
+        let mut body = original.clone();
+        body["start"]["project_id"] = json!(Uuid::new_v4());
+        save(&app, &auth, &path, &body, S::BAD_REQUEST).await;
+        assert_eq!(
+            request(&app, &auth, "/api/projects", None, S::OK).await,
+            json!([])
+        );
+    })
+    .await;
+}
+
+#[test]
+fn draft_routes_require_auth_and_expose_structured_sections() {
+    let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
+    for (path, method) in [
+        (LIST, "get"),
+        ("/api/drafts/{id}", "get"),
+        ("/api/drafts/{id}", "put"),
+    ] {
+        assert_eq!(
+            doc["paths"][path][method]["security"],
+            json!([{"bearerAuth":[]}])
+        );
+    }
+    assert_eq!(
+        doc["components"]["schemas"]["SaveDraft"]["properties"]["sections"]["maxItems"],
+        32
+    );
+}

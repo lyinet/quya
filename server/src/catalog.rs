@@ -1,4 +1,5 @@
 //! Authenticated routes for the user's workspace.
+mod drafts;
 mod inspirations;
 mod producers;
 
@@ -34,6 +35,7 @@ use crate::{ApiError, AppState, ErrorResponse, authenticated_user};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(drafts::routes())
         .merge(inspirations::routes())
         .merge(producers::routes())
         .route("/projects", get(projects).post(create_project))
@@ -313,6 +315,7 @@ impl Modify for BearerAuth {
 #[derive(OpenApi)]
 #[openapi(
     paths(projects, create_project, project, songs, create_song, song, versions, create_version, version,
+        drafts::list, drafts::detail, drafts::save,
         credit_balance, credit_ledger, job_events, inspirations::list, inspirations::create,
         inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze,
         producers::list, producers::detail, producers::chat, producers::directions),
