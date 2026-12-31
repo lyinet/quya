@@ -253,7 +253,7 @@ let job = repo.create_job(None, "lyrics", &params).await?;
 let completed = repo.job(job.id).await?;
 ```
 
-可用第一个参数关联当前用户的歌曲。参数必须为 JSON 对象，可省略 `prompt`，提供时须为字符串。worker 只读取 `prompt`，显式传入 `null` 或其他非字符串值会以 `invalid_input` 失败。历史任务的其他字段即使含有超出 Rust JSON 解析范围的数值，也不会阻塞后续任务。相同输入的 Mock 结果可重复。模拟成本由供应商返回，仅成功时累加到任务的 `cost_credits`。S10 将接入公开的生成提交、渠道选择、产物存储、歌曲版本和积分预扣结算。
+可用第一个参数关联当前用户的歌曲。参数必须为 JSON 对象，可省略 `prompt`，提供时须为字符串。worker 只读取 `prompt`，显式传入 `null` 或其他非字符串值会以 `invalid_input` 失败。历史任务的其他字段即使含有超出 Rust JSON 解析范围的数值，也不会阻塞后续任务。相同输入的 Mock 结果可重复。模拟成本由供应商返回，仅成功时累加到任务的 `cost_credits`。公开草稿试听走下文 S10a 的预扣与结算链路。
 
 | kind | trait | 成功时的 result 字段 | 模拟成本 |
 | --- | --- | --- | ---: |
@@ -361,3 +361,17 @@ QUYA_RUN_DB_TESTS=1 cargo test --workspace --locked producer
 make lint
 QUYA_RUN_DB_TESTS=1 make test
 ```
+
+<a id="s10a"></a>
+### S10a · Mock preview / 模拟试听
+
+Open a saved lyric draft with at least 5 available credits and click **Generate preview**. Save any edits first. The worker simulates a music provider locally with a one-second WAV test tone. No provider credentials or network requests are needed. Registration grants no credits. Use the existing administrator top-up service in an isolated development database. The integration tests provision synthetic accounts.
+
+用至少有 5 个可用积分的账号打开歌词草稿，保存修改后点击「生成试听」。后台在本地模拟供应商，产物是一秒 WAV 测试音，无需供应商凭据或外部请求。注册不赠送积分。隔离开发库可用现有管理员充值服务，集成测试自行创建虚拟账号并充值。
+
+1. Authenticated `POST /api/generations` accepts `draft_id` (UUID) and `revision` (positive integer). It returns HTTP 202 with a job ID, or 402 for insufficient credits and 409 for stale revisions. The server selects an eligible music channel for routing metadata or uses the built-in mock when none is available. Both paths run Mock. The server snapshots the direction and lyrics, reserves 5 credits and queues the job in one transaction.
+   登录后提交草稿 ID 和正整数修订号，202 返回任务 ID。余额不足返回 402，修订过期返回 409。按音乐能力选择渠道并记录路由，无可用渠道时使用内置模拟路由。两种情况都调用本地 Mock。保存方向与歌词快照、预扣和入队在同一事务内完成。
+2. Follow `GET /api/jobs/{id}/events` and read `GET /api/generations/{id}` on completion. Reopening a draft returns the current revision’s `generation_id`. Identical submissions return the same job. To retry after a final failure include `retry_of` with that failed job ID. A new saved revision can start a new job.
+   订阅任务进度，终态后查详情。重开草稿可取得当前修订的任务 ID。重复提交返回原任务，最终失败后显式附上该失败任务 ID 才会再次预扣。新修订可发起新任务。
+3. The worker writes each attempt to `data/artifacts` relative to the server working directory. Use persistent shared storage if processes run separately. Only the winning attempt is accessible through authenticated `GET /api/generations/{id}/audio`. The terminal event, child version, lyric snapshot and settlement commit together. Transient errors retry up to three total attempts. Terminal failure releases the hold. Legacy jobs without a hold retain their original JSON results.
+   每次尝试分别写入服务工作目录下的产物目录。多进程部署需共享持久目录。音频接口只向本人开放已成功提交的尝试。终态事件、子版本、歌词快照及结算一同提交。暂时错误最多尝试三次，最终失败全退。无预扣的旧队列保持原 JSON 结果格式。

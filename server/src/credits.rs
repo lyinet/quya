@@ -40,7 +40,7 @@ use CreditError::*;
 type Result<T> = std::result::Result<T, CreditError>;
 
 #[derive(Clone, Copy)]
-enum Operation {
+pub(crate) enum Operation {
     TopUp { admin_id: Uuid, amount: i64 },
     Freeze { amount: i64 },
     Settle { freeze_id: Uuid, cost: i64 },
@@ -210,79 +210,89 @@ impl Workspace {
         op: Operation,
         key: &str,
     ) -> Result<CreditLedgerEntry> {
-        op.validate(key)?;
         let mut tx = self.db.begin().await?;
-        if let Operation::TopUp { admin_id, .. } = op {
-            let admin =
-                sqlx::query_scalar::<_, bool>("SELECT is_admin FROM users WHERE id = $1 FOR SHARE")
-                    .bind(admin_id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            if admin != Some(true) {
-                return Err(NotAdmin);
-            }
-        }
-        sqlx::query(
-            "INSERT INTO credit_accounts (user_id)
-                     SELECT id FROM users WHERE id = $1 ON CONFLICT DO NOTHING",
-        )
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await?;
-        // Serialize all operations for this account before checking for retries.
-        let account = sqlx::query_as::<_, CreditAccount>(
-            "SELECT * FROM credit_accounts WHERE user_id = $1 FOR UPDATE",
-        )
-        .bind(user_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(UserNotFound)?;
-        if let Some(entry) = sqlx::query_as::<_, CreditLedgerEntry>(
-            "SELECT * FROM credit_ledger WHERE user_id = $1 AND idempotency_key = $2",
-        )
-        .bind(user_id)
-        .bind(key)
-        .fetch_optional(&mut *tx)
-        .await?
-        {
-            if !op.matches(&entry) {
-                return Err(IdempotencyConflict);
-            }
-            tx.commit().await?;
-            return Ok(entry);
-        }
-
-        let posting = Posting::prepare(&mut tx, user_id, op).await?;
-        let (balance, frozen) = posting.apply(&account)?;
-        // now() is the transaction start time, possibly before a lock wait.
-        let updated_at: time::OffsetDateTime = sqlx::query_scalar(
-            "UPDATE credit_accounts SET balance = $2, frozen = $3,
-                 updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond')
-             WHERE user_id = $1 RETURNING updated_at",
-        )
-        .bind(user_id)
-        .bind(balance)
-        .bind(frozen)
-        .fetch_one(&mut *tx)
-        .await?;
-        let entry = sqlx::query_as(
-            "INSERT INTO credit_ledger (user_id, kind, balance_delta, frozen_delta,
-                                        admin_id, freeze_id, idempotency_key, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",
-        )
-        .bind(user_id)
-        .bind(posting.kind)
-        .bind(posting.balance_delta)
-        .bind(posting.frozen_delta)
-        .bind(posting.admin_id)
-        .bind(posting.freeze_id)
-        .bind(key)
-        .bind(updated_at)
-        .fetch_one(&mut *tx)
-        .await?;
+        let entry = post_in(&mut tx, user_id, op, key).await?;
         tx.commit().await?;
         Ok(entry)
     }
+}
+
+// Share the caller's transaction with job submission or terminal status.
+pub(crate) async fn post_in(
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    op: Operation,
+    key: &str,
+) -> Result<CreditLedgerEntry> {
+    op.validate(key)?;
+    if let Operation::TopUp { admin_id, .. } = op {
+        let admin =
+            sqlx::query_scalar::<_, bool>("SELECT is_admin FROM users WHERE id = $1 FOR SHARE")
+                .bind(admin_id)
+                .fetch_optional(&mut *conn)
+                .await?;
+        if admin != Some(true) {
+            return Err(NotAdmin);
+        }
+    }
+    sqlx::query(
+        "INSERT INTO credit_accounts (user_id)
+                     SELECT id FROM users WHERE id = $1 ON CONFLICT DO NOTHING",
+    )
+    .bind(user_id)
+    .execute(&mut *conn)
+    .await?;
+    // Serialize all operations for this account before checking for retries.
+    let account = sqlx::query_as::<_, CreditAccount>(
+        "SELECT * FROM credit_accounts WHERE user_id = $1 FOR UPDATE",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(UserNotFound)?;
+    if let Some(entry) = sqlx::query_as::<_, CreditLedgerEntry>(
+        "SELECT * FROM credit_ledger WHERE user_id = $1 AND idempotency_key = $2",
+    )
+    .bind(user_id)
+    .bind(key)
+    .fetch_optional(&mut *conn)
+    .await?
+    {
+        if !op.matches(&entry) {
+            return Err(IdempotencyConflict);
+        }
+        return Ok(entry);
+    }
+
+    let posting = Posting::prepare(conn, user_id, op).await?;
+    let (balance, frozen) = posting.apply(&account)?;
+    // now() is the transaction start time, possibly before a lock wait.
+    let updated_at: time::OffsetDateTime = sqlx::query_scalar(
+        "UPDATE credit_accounts SET balance = $2, frozen = $3,
+                 updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond')
+             WHERE user_id = $1 RETURNING updated_at",
+    )
+    .bind(user_id)
+    .bind(balance)
+    .bind(frozen)
+    .fetch_one(&mut *conn)
+    .await?;
+    let entry = sqlx::query_as(
+        "INSERT INTO credit_ledger (user_id, kind, balance_delta, frozen_delta,
+                                        admin_id, freeze_id, idempotency_key, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",
+    )
+    .bind(user_id)
+    .bind(posting.kind)
+    .bind(posting.balance_delta)
+    .bind(posting.frozen_delta)
+    .bind(posting.admin_id)
+    .bind(posting.freeze_id)
+    .bind(key)
+    .bind(updated_at)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(entry)
 }
 
 #[cfg(test)]

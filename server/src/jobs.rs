@@ -1,4 +1,4 @@
-//! PostgreSQL-backed queue. Only the short claim transaction holds a row lock.
+//! PostgreSQL queue. Provider and artifact I/O run outside the claim and completion locks.
 use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -8,8 +8,12 @@ use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
 use crate::{
+    artifacts::{ArtifactStore, LocalArtifacts},
     domain::JobStatus,
+    generations::audio_url,
+    providers::MOCK_MUSIC_COST,
     providers::{Generated, ImageProvider, LlmProvider, Media, MusicProvider, ProviderError},
+    repository::Workspace,
 };
 
 const MAX_ATTEMPTS: i32 = 3;
@@ -24,6 +28,8 @@ enum Failure {
     LeaseExpired,
     AttemptsExhausted,
     CostOverflow,
+    Storage,
+    InvalidOutput,
 }
 
 impl Failure {
@@ -35,6 +41,8 @@ impl Failure {
             Self::UnsupportedKind => "unsupported_kind",
             Self::LeaseExpired => "lease_expired",
             Self::AttemptsExhausted => "attempts_exhausted",
+            Self::Storage => "artifact_unavailable",
+            Self::InvalidOutput => "invalid_output",
             Self::CostOverflow => "cost_overflow",
         }
     }
@@ -43,6 +51,7 @@ impl Failure {
         matches!(
             self,
             Self::LeaseExpired
+                | Self::Storage
                 | Self::Provider(ProviderError::Unavailable | ProviderError::Timeout)
         )
     }
@@ -59,6 +68,8 @@ enum Action {
 #[derive(FromRow)]
 struct QueueJob {
     id: Uuid,
+    user_id: Uuid,
+    freeze_id: Option<Uuid>,
     kind: String,
     prompt: Option<String>,
     status: JobStatus,
@@ -114,7 +125,7 @@ impl QueueJob {
         }
     }
 
-    async fn persist(&mut self, conn: &mut PgConnection, action: Action) -> sqlx::Result<()> {
+    async fn persist(&mut self, conn: &mut PgConnection, action: Action) -> sqlx::Result<bool> {
         let status = self.status;
         let attempts = self.attempts;
         let completing = !matches!(action, Action::Claim | Action::Fail(Failure::LeaseExpired));
@@ -149,7 +160,7 @@ impl QueueJob {
         if saved.rows_affected() == 0 {
             tracing::debug!(job_id = %self.id, attempts, "任务已删除或租约已失效，丢弃迟到的结果");
         }
-        Ok(())
+        Ok(saved.rows_affected() == 1)
     }
 }
 
@@ -166,6 +177,7 @@ fn media_result(media: Generated<Media>) -> Generated<Value> {
 async fn generate(
     provider: &(impl LlmProvider + MusicProvider + ImageProvider),
     job: &QueueJob,
+    store: &impl ArtifactStore,
 ) -> Result<Generated<Value>, Failure> {
     let prompt = job
         .prompt
@@ -184,6 +196,26 @@ async fn generate(
                 cost_credits: text.cost_credits,
             })
         }
+        "music" if job.freeze_id.is_some() => {
+            let media = provider
+                .generate_music(prompt)
+                .await
+                .map_err(Failure::Provider)?;
+            if !(1..=MOCK_MUSIC_COST).contains(&media.cost_credits)
+                || media.output.content_type != "audio/wav"
+                || media.output.bytes.is_empty()
+            {
+                return Err(Failure::InvalidOutput);
+            }
+            store
+                .put(job.id, job.attempts, &media.output.bytes)
+                .await
+                .map_err(|_| Failure::Storage)?;
+            Ok(Generated {
+                output: json!({"audio_url": audio_url(job.id), "content_type": "audio/wav"}),
+                cost_credits: media.cost_credits,
+            })
+        }
         "music" => provider
             .generate_music(prompt)
             .await
@@ -198,18 +230,61 @@ async fn generate(
     }
 }
 
-pub struct Worker<P> {
+pub struct Worker<P, S = LocalArtifacts> {
     db: PgPool,
     provider: P,
+    store: S,
 }
 
 impl<P: LlmProvider + MusicProvider + ImageProvider> Worker<P> {
     pub fn new(db: PgPool, provider: P) -> Self {
-        Self { db, provider }
+        Self::with_store(db, provider, LocalArtifacts::default())
+    }
+}
+
+impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P, S> {
+    pub fn with_store(db: PgPool, provider: P, store: S) -> Self {
+        Self {
+            db,
+            provider,
+            store,
+        }
+    }
+
+    async fn persist(
+        &self,
+        conn: &mut PgConnection,
+        job: &mut QueueJob,
+        action: Action,
+    ) -> sqlx::Result<bool> {
+        let applied = job.persist(conn, action).await?;
+        if applied
+            && job.status.is_terminal()
+            && let Some(hold) = job.freeze_id
+        {
+            Workspace::new(self.db.clone(), job.user_id)
+                .finish_generation(
+                    conn,
+                    job.id,
+                    hold,
+                    job.cost_credits,
+                    job.status == JobStatus::Succeeded,
+                )
+                .await?;
+        }
+        Ok(applied)
+    }
+
+    // An expired or losing worker can only discard its own attempt. Never
+    // delete on ambiguous commit failure. Lease recovery will check again.
+    async fn discard(&self, job: &QueueJob) {
+        if job.freeze_id.is_some() && self.store.discard(job.id, job.attempts).await.is_err() {
+            tracing::warn!(job_id = %job.id, "Could not remove unused preview");
+        }
     }
 
     async fn execute(&self, job: &QueueJob) -> Action {
-        let call = generate(&self.provider, job);
+        let call = generate(&self.provider, job, &self.store);
         match timeout(PROVIDER_TIMEOUT, call).await {
             Ok(Ok(output)) => Action::Complete(output),
             Ok(Err(reason)) => Action::Fail(reason),
@@ -223,8 +298,9 @@ impl<P: LlmProvider + MusicProvider + ImageProvider> Worker<P> {
         // Decode only the string we use. Legacy JSONB can contain e.g. numeric
         // metadata outside serde_json::Value's range and must not stall polling.
         let job = sqlx::query_as::<_, QueueJob>(
-            "SELECT id, kind, status, attempts, cost_credits,
-                    CASE WHEN NOT params ? 'prompt' THEN ''
+            "SELECT id, user_id, freeze_id, kind, status, attempts, cost_credits,
+                    CASE WHEN freeze_id IS NOT NULL THEN params::text
+                         WHEN NOT params ? 'prompt' THEN ''
                          WHEN jsonb_typeof(params->'prompt') = 'string' THEN params->>'prompt'
                     END AS prompt
              FROM generation_jobs
@@ -241,12 +317,18 @@ impl<P: LlmProvider + MusicProvider + ImageProvider> Worker<P> {
             JobStatus::Running => Action::Fail(Failure::LeaseExpired),
             _ => Action::Claim,
         };
-        job.persist(&mut tx, action).await?;
+        self.persist(&mut tx, &mut job, action).await?;
         tx.commit().await?;
         if job.status == JobStatus::Running {
             let action = self.execute(&job).await;
-            let mut conn = self.db.acquire().await?;
-            job.persist(&mut conn, action).await?;
+            let mut tx = self.db.begin().await?;
+            let applied = self.persist(&mut tx, &mut job, action).await?;
+            tx.commit().await?;
+            if !applied || job.status != JobStatus::Succeeded {
+                self.discard(&job).await;
+            }
+        } else {
+            self.discard(&job).await;
         }
         Ok(true)
     }
@@ -274,6 +356,8 @@ mod tests {
     fn queued(kind: &str) -> QueueJob {
         QueueJob {
             id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            freeze_id: None,
             kind: kind.into(),
             status: Queued,
             prompt: Some("雨巷".into()),
@@ -331,6 +415,22 @@ mod tests {
         assert_eq!(job.advance(complete()), None);
         assert!(job.status.is_terminal());
         assert_eq!(job.error_code.as_deref(), Some("lease_expired"));
+    }
+
+    #[test]
+    fn storage_failure_retries_without_charging_and_invalid_output_stops() {
+        let mut job = queued("music");
+        for delay in [1, 2, 0] {
+            job.advance(Action::Claim);
+            assert_eq!(job.advance(Action::Fail(Failure::Storage)), Some(delay));
+            assert_eq!(job.cost_credits, 0);
+            assert_eq!(job.error_code.as_deref(), Some("artifact_unavailable"));
+        }
+        assert_eq!(job.status, Failed);
+        let mut job = queued("music");
+        job.advance(Action::Claim);
+        assert_eq!(job.advance(Action::Fail(Failure::InvalidOutput)), Some(0));
+        assert_eq!(job.status, Failed);
     }
 
     #[test]

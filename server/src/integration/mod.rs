@@ -11,6 +11,7 @@ mod catalog;
 mod channels;
 mod credits;
 mod drafts;
+mod generations;
 mod inspirations;
 mod jobs;
 mod producers;

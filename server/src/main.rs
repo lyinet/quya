@@ -24,7 +24,7 @@ use axum::{
     routing::{get, post},
 };
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
-use quya_server::{jobs::Worker, providers::MockProvider};
+use quya_server::{artifacts::LocalArtifacts, jobs::Worker, providers::MockProvider};
 use serde::{Deserialize, Serialize};
 use sqlx::{
     PgPool, Row,
@@ -43,6 +43,7 @@ const REFRESH_TOKEN_SECONDS: u64 = 30 * 24 * 60 * 60;
 #[derive(Clone)]
 struct AppState {
     db: PgPool,
+    artifacts: LocalArtifacts,
     channels: ChannelSettings,
     jwt_secret: Arc<[u8]>,
 }
@@ -52,6 +53,7 @@ impl AppState {
         Self {
             db,
             channels: ChannelSettings::default(),
+            artifacts: LocalArtifacts::default(),
             jwt_secret: Arc::from(jwt_secret.into().into_bytes()),
         }
     }
@@ -499,12 +501,12 @@ async fn run(
         .await
         .map_err(|_| io::Error::other("数据库迁移失败"))?;
     let listener = TcpListener::bind(bind_addr).await?;
-    let worker = Worker::new(pool.clone(), MockProvider);
     tracing::info!(address = %listener.local_addr()?, "曲芽音乐 API 已启动");
     let state = AppState {
         channels,
         ..AppState::new(pool, jwt_secret)
     };
+    let worker = Worker::with_store(state.db.clone(), MockProvider, state.artifacts.clone());
     let server = axum::serve(listener, app_with_state(state)).with_graceful_shutdown(async {
         if let Err(error) = tokio::signal::ctrl_c().await {
             tracing::error!(%error, "无法监听退出信号");

@@ -1,0 +1,233 @@
+//! One mock preview per saved revision. Submission and completion each have
+//! one database commit, with the existing leased queue between them.
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{FromRow, PgConnection};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::{
+    channels::ChannelError,
+    credits::{self, CreditError, Operation},
+    domain::{JobStatus, NewVersion},
+    providers::MOCK_MUSIC_COST,
+    repository::{Channels, Workspace},
+};
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubmitGeneration {
+    draft_id: Uuid,
+    #[schema(minimum = 1)]
+    revision: i32,
+    /// Only an explicit retry of the latest failed job may create another hold.
+    retry_of: Option<Uuid>,
+}
+
+#[derive(FromRow, Serialize, ToSchema)]
+pub struct Generation {
+    pub id: Uuid,
+    pub status: JobStatus,
+    pub revision: i32,
+    pub attempts: i32,
+    pub cost_credits: i64,
+    pub error_code: Option<String>,
+    pub version_id: Option<Uuid>,
+    pub version_number: Option<i32>,
+    pub audio_url: Option<String>,
+    pub mock: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum GenerationError {
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+    #[error(transparent)]
+    Route(#[from] ChannelError),
+    #[error(transparent)]
+    Credit(#[from] CreditError),
+    #[error("Invalid revision")]
+    Invalid,
+    #[error("Draft revision or previous job changed")]
+    Changed,
+}
+
+const DETAIL: &str =
+    "SELECT j.id, j.status, j.source_revision AS revision, j.attempts, j.cost_credits,
+            j.error_code, v.id AS version_id, v.version_number, v.audio_url, true AS mock
+     FROM generation_jobs j LEFT JOIN song_versions v ON v.generation_job_id = j.id
+     WHERE j.user_id = $1 AND j.id = $2 AND j.freeze_id IS NOT NULL";
+
+#[derive(FromRow)]
+struct Source {
+    song_id: Uuid,
+    revision: i32,
+    params: Value,
+    sections: Value,
+}
+
+impl Workspace {
+    pub async fn generation(&self, id: Uuid) -> sqlx::Result<Generation> {
+        sqlx::query_as(DETAIL)
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_one(&self.db)
+            .await
+    }
+
+    pub async fn submit_generation(
+        &self,
+        input: SubmitGeneration,
+    ) -> Result<Generation, GenerationError> {
+        if input.revision < 1 {
+            return Err(GenerationError::Invalid);
+        }
+        let mut tx = self.db.begin().await?;
+        // Serialize duplicate submissions with each other and with lyric edits.
+        let source: Source = sqlx::query_as(
+            "SELECT s.id AS song_id, l.revision, v.params, l.sections
+             FROM lyrics l JOIN song_versions v ON v.id = l.version_id
+             JOIN songs s ON s.id = v.song_id WHERE s.user_id=$1 AND l.draft_id=$2
+             FOR UPDATE OF l",
+        )
+        .bind(self.user_id)
+        .bind(input.draft_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if source.revision != input.revision {
+            return Err(GenerationError::Changed);
+        }
+        let previous: Option<(Uuid, JobStatus)> = sqlx::query_as(
+            "SELECT id, status FROM generation_jobs
+             WHERE user_id=$1 AND source_draft_id=$2 AND source_revision=$3
+             ORDER BY created_at DESC, id DESC LIMIT 1",
+        )
+        .bind(self.user_id)
+        .bind(input.draft_id)
+        .bind(input.revision)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let id = match previous {
+            Some((id, status)) if status != JobStatus::Failed || input.retry_of != Some(id) => id,
+            None if input.retry_of.is_some() => return Err(GenerationError::Changed),
+            _ => {
+                // Rank enabled music channels, but never contact them in mock mode.
+                let route = Channels::music_route(&mut tx).await?;
+                let channel = route.as_ref().map(|r| r.channel_id);
+                let mut params = source.params;
+                params["provider"] = json!("mock");
+                params["route_model"] =
+                    json!(route.as_ref().map_or("mock-music", |r| r.model.as_str()));
+                params["source_revision"] = json!(source.revision);
+                params["sections"] = source.sections;
+                let id = Uuid::new_v4();
+                let hold = credits::post_in(
+                    &mut tx,
+                    self.user_id,
+                    Operation::Freeze {
+                        amount: i64::from(MOCK_MUSIC_COST),
+                    },
+                    &format!("generation:{id}:hold"),
+                )
+                .await?;
+                sqlx::query(
+                    "INSERT INTO generation_jobs
+                       (id, user_id, song_id, kind, channel_id, params, source_draft_id,
+                        source_revision, freeze_id, created_at)
+                     VALUES ($1,$2,$3,'music',$4,$5,$6,$7,$8,clock_timestamp())",
+                )
+                .bind(id)
+                .bind(self.user_id)
+                .bind(source.song_id)
+                .bind(channel)
+                .bind(params)
+                .bind(input.draft_id)
+                .bind(input.revision)
+                .bind(hold.id)
+                .execute(&mut *tx)
+                .await?;
+                id
+            }
+        };
+        let result = sqlx::query_as(DETAIL)
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    /// Called only after the worker has won the attempt/lease check, in that
+    /// same transaction. Rollback leaves the lease available for recovery.
+    pub(crate) async fn finish_generation(
+        &self,
+        conn: &mut PgConnection,
+        id: Uuid,
+        freeze_id: Uuid,
+        cost: i64,
+        success: bool,
+    ) -> sqlx::Result<()> {
+        if success {
+            let (song, parent, mut params): (Uuid, Uuid, Value) = sqlx::query_as(
+                "SELECT j.song_id, l.version_id, j.params FROM generation_jobs j
+                 JOIN lyrics l ON l.draft_id = j.source_draft_id
+                 WHERE j.id=$1 AND j.user_id=$2",
+            )
+            .bind(id)
+            .bind(self.user_id)
+            .fetch_one(&mut *conn)
+            .await?;
+            let sections = params
+                .as_object_mut()
+                .and_then(|p| p.remove("sections"))
+                .ok_or_else(|| sqlx::Error::Protocol("missing generation snapshot".into()))?;
+            let version = self
+                .insert_version(
+                    conn,
+                    song,
+                    &NewVersion {
+                        parent_version_id: Some(parent),
+                        change_summary: "Mock preview / 模拟试听".into(),
+                        params,
+                        genes: json!({}),
+                    },
+                )
+                .await?;
+            sqlx::query(
+                "UPDATE song_versions SET generation_job_id=$1, model='mock-music',
+                    audio_url=$2, cost_credits=$3 WHERE id=$4",
+            )
+            .bind(id)
+            .bind(audio_url(id))
+            .bind(cost)
+            .bind(version.id)
+            .execute(&mut *conn)
+            .await?;
+            sqlx::query("INSERT INTO lyrics (version_id, sections) VALUES ($1,$2)")
+                .bind(version.id)
+                .bind(sections)
+                .execute(&mut *conn)
+                .await?;
+        }
+        credits::post_in(
+            conn,
+            self.user_id,
+            Operation::Settle {
+                freeze_id,
+                cost: if success { cost } else { 0 },
+            },
+            &format!("generation:{id}:close"),
+        )
+        .await
+        .map_err(|error| match error {
+            CreditError::Database(e) => e,
+            _ => sqlx::Error::Protocol("generation hold cannot be closed".into()),
+        })?;
+        Ok(())
+    }
+}
+
+pub(crate) fn audio_url(id: Uuid) -> String {
+    format!("/api/generations/{id}/audio")
+}

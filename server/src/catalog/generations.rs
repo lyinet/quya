@@ -1,0 +1,99 @@
+//! Saved drafts to mock previews / 从已保存的草稿生成模拟试听。
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use quya_server::{
+    artifacts::ArtifactStore,
+    credits::CreditError,
+    domain::JobStatus,
+    generations::{Generation, GenerationError, SubmitGeneration},
+};
+use uuid::Uuid;
+
+use super::Session;
+use crate::input::{Id, Payload, body, id};
+use crate::{ApiError, AppState, ErrorResponse};
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/generations", post(submit))
+        .route("/generations/{id}", get(detail))
+        .route("/generations/{id}/audio", get(audio))
+}
+
+impl From<GenerationError> for ApiError {
+    fn from(error: GenerationError) -> Self {
+        match error {
+            GenerationError::Database(e) => e.into(),
+            GenerationError::Invalid => Self::bad_request("Invalid revision / 修订号无效"),
+            GenerationError::Changed => Self::new(
+                StatusCode::CONFLICT,
+                "generation_changed",
+                "Reopen the latest draft / 请重新打开最新草稿",
+            ),
+            GenerationError::Credit(CreditError::InsufficientBalance) => Self::new(
+                StatusCode::PAYMENT_REQUIRED,
+                "insufficient_credits",
+                "Not enough credits / 可用积分不足",
+            ),
+            _ => Self::internal(),
+        }
+    }
+}
+
+/// Reserve 5 credits for a saved revision. 重复请求返回同一任务。
+#[utoipa::path(post, path = "/generations", request_body = SubmitGeneration,
+    responses((status = 202, body = Generation), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 402, body = ErrorResponse),
+        (status = 404, body = ErrorResponse), (status = 409, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn submit(
+    Session(repo): Session,
+    payload: Payload<SubmitGeneration>,
+) -> Result<(StatusCode, Json<Generation>), ApiError> {
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(repo.submit_generation(body(payload)?).await?),
+    ))
+}
+
+/// Read progress and the linked version. 查看进度和对应版本。
+#[utoipa::path(get, path = "/generations/{id}", params(("id" = Uuid, Path)),
+    responses((status = 200, body = Generation), (status = 401, body = ErrorResponse),
+        (status = 404, body = ErrorResponse)), security(("bearerAuth" = [])))]
+pub(super) async fn detail(Session(repo): Session, path: Id) -> Result<Json<Generation>, ApiError> {
+    Ok(Json(repo.generation(id(path)?).await?))
+}
+
+/// Only the owner can read the committed attempt. 仅本人可读取已成功的试听文件。
+#[utoipa::path(get, path = "/generations/{id}/audio", params(("id" = Uuid, Path)),
+    responses((status = 200, body = Vec<u8>, content_type = "audio/wav"),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn audio(
+    Session(repo): Session,
+    State(state): State<AppState>,
+    path: Id,
+) -> Result<Response, ApiError> {
+    let job = repo.generation(id(path)?).await?;
+    if job.status != JobStatus::Succeeded || job.version_id.is_none() {
+        return Err(ApiError::not_found());
+    }
+    let bytes = state
+        .artifacts
+        .read(job.id, job.attempts)
+        .await
+        .map_err(|_| ApiError::internal())?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "audio/wav"),
+            (header::CACHE_CONTROL, "private, no-store"),
+        ],
+        bytes,
+    )
+        .into_response())
+}

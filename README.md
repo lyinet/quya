@@ -63,7 +63,9 @@
 
 **S7 · [灵感收集箱](docs/development.md#9-s7-灵感收集箱)** 已实现。登录后在「灵感箱」新建、浏览、编辑或删除自己的灵感，按正文、标签和类型组合搜索。支持文字、语音、照片、故事等九种类型。音视频和图片暂存为描述、转写或链接，分类和情绪分析使用本地 Mock。
 
-**S6 · [模拟供应商与异步任务队列](docs/development.md#8-s6-模拟供应商与异步任务队列)** 已实现。服务启动后自动轮询 PostgreSQL 队列，使用 Mock 生成可重复的歌词、WAV 测试音和图片，记录尝试次数和模拟成本。登录用户可通过 `GET /api/jobs/{id}/events` 订阅自己任务的进度和断线续读。当前通过内部仓储入队，公开的生成提交、产物存储和积分结算计划在 S10 接入。
+**S6 · [模拟供应商与异步任务队列](docs/development.md#8-s6-模拟供应商与异步任务队列)** 已实现。服务启动后自动轮询 PostgreSQL 队列，使用 Mock 生成可重复的歌词、WAV 测试音和图片，记录尝试次数和模拟成本。登录用户可通过 `GET /api/jobs/{id}/events` 订阅自己任务的进度和断线续读。内部队列保留原有行为。
+
+**S10a · [Mock preview / 模拟试听](docs/development.md#s10a)** — Open a saved draft and select **Generate preview**. Each saved revision can create one child version with a one-second test tone. The mock reserves 5 credits, charges on success and refunds on final failure. / 打开已保存的歌词草稿，点击「生成试听」。每个修订可生成一个带一秒测试音的子版本。预扣 5 积分，成功结算，最终失败全退。
 
 管理员可通过 [S5 渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理) 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。
 

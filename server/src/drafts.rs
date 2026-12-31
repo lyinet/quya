@@ -64,6 +64,7 @@ pub struct Draft {
     song_id: Uuid,
     song_title: String,
     version_id: Uuid,
+    generation_id: Option<Uuid>,
     version_number: i32,
     session_id: Uuid,
     #[sqlx(json)]
@@ -129,6 +130,9 @@ impl SaveDraft {
 const DETAIL: &str =
     "SELECT l.draft_id AS id, l.revision, p.id AS project_id, p.name AS project_name,
             s.id AS song_id, s.title AS song_title, v.id AS version_id, v.version_number,
+            (SELECT j.id FROM generation_jobs j WHERE j.source_draft_id = l.draft_id
+             AND j.user_id = s.user_id AND j.source_revision = l.revision
+             ORDER BY j.created_at DESC, j.id DESC LIMIT 1) AS generation_id,
             (v.params->>'session_id')::uuid AS session_id, v.params->'direction' AS direction, l.sections
      FROM lyrics l JOIN song_versions v ON v.id = l.version_id
      JOIN songs s ON s.id = v.song_id JOIN projects p ON p.id = s.project_id

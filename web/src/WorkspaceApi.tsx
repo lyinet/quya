@@ -4,7 +4,8 @@ import type { ReactNode } from 'react'
 import { apiError, clearSession, refreshSession } from './auth'
 import type { AuthSession } from './auth'
 
-export type RequestApi = <T>(url: string, options?: RequestInit) => Promise<T>
+type ApiOptions = RequestInit & { responseType?: 'stream' | 'blob' }
+export type RequestApi = <T>(url: string, options?: ApiOptions) => Promise<T>
 
 // A draft may still be open when the user switches languages after a failed save.
 class RequestError extends Error {
@@ -25,7 +26,7 @@ export function useWorkspaceApi({ session, setSession }: {
   session: AuthSession
   setSession: (session: AuthSession | null) => void
 }): RequestApi {
-  return useCallback(async <T,>(url: string, options: RequestInit = {}) => {
+  return useCallback(async <T,>(url: string, { responseType, ...options }: ApiOptions = {}) => {
     const send = (current: AuthSession) => fetch(url, {
       ...options,
       cache: 'no-store',
@@ -47,6 +48,12 @@ export function useWorkspaceApi({ session, setSession }: {
       }
     }
     if (!response.ok) {
+      if (url === '/api/generations' && response.status === 402) {
+        throw new RequestError('You need 5 available credits to generate a preview.', '生成试听需要 5 个可用积分。')
+      }
+      if (url === '/api/generations' && response.status === 409) {
+        throw new RequestError('Reopen the latest draft before generating.', '请重新打开最新草稿后再生成。')
+      }
       if (response.status === 409 && url.startsWith('/api/drafts/')) {
         throw new RequestError('The draft or direction has changed. Copy your edits before reopening it.',
           '草稿或方向已更新。请先复制修改内容，再重新打开。')
@@ -54,6 +61,8 @@ export function useWorkspaceApi({ session, setSession }: {
       if (response.status === 404) throw new RequestError('This item is unavailable.', '该内容不存在或无法访问。')
       throw new RequestError('Request failed. Check your input and try again.', await apiError(response))
     }
+    if (responseType === 'stream') return response.body as T
+    if (responseType === 'blob') return await response.blob() as T
     return (response.status === 204 ? undefined : await response.json()) as T
   }, [session, setSession])
 }

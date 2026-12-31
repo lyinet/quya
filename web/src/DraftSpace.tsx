@@ -7,6 +7,7 @@ import { destination, draftPayload, kinds, moveSection, validSections } from './
 import type { Draft, DraftRoute, DraftSummary, Section, Source } from './drafts'
 import type { Direction, ProducerRoute } from './producers'
 import { useText } from './locale'
+import { GenerationPanel } from './GenerationPanel'
 import './drafts.css'
 
 type Navigate = (route: ProducerRoute | DraftRoute) => void
@@ -171,6 +172,7 @@ export function DraftEditor({ api, navigate, draft, source, back }: EditorProps)
             <summary>{t('Direction', '创作方向')} · {item.title}</summary>
             <DirectionDetails item={item} />
           </details>
+          {saved && <GenerationPanel key={saved.revision} api={api} draft={saved} dirty={dirty} />}
         </aside>
         <section className="draft-paper" aria-label={t('Lyrics', '歌词')}>
           <div className="draft-line">

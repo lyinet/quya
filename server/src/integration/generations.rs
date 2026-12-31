@@ -1,0 +1,248 @@
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode as S, header},
+};
+use quya_server::{
+    artifacts::{ArtifactStore, LocalArtifacts},
+    jobs::Worker,
+    providers::MockProvider,
+    repository::Workspace,
+};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+use super::{
+    catalog::request,
+    drafts::{save, start},
+    user, with_database,
+};
+use crate::{ApiDoc, AppState, OpenApi, app_with_state, issue_token};
+
+const POST: &str = "/api/generations";
+
+async fn submit(app: &Router, auth: &str, body: &Value) -> Value {
+    request(app, auth, POST, Some(body.clone()), S::ACCEPTED).await
+}
+
+async fn read(app: &Router, auth: &str, path: &str, mime: &str) -> Vec<u8> {
+    let req = Request::get(path)
+        .header(header::AUTHORIZATION, format!("Bearer {auth}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(response.status(), S::OK);
+    assert!(
+        response.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with(mime)
+    );
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        to_bytes(response.into_body(), 65536),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .to_vec()
+}
+
+async fn fund(db: &PgPool, owner: Uuid) {
+    let admin = user(db).await;
+    sqlx::query("UPDATE users SET is_admin=true WHERE id=$1")
+        .bind(admin)
+        .execute(db)
+        .await
+        .unwrap();
+    Workspace::new(db.clone(), admin)
+        .admin_top_up(owner, 10, "test-funds")
+        .await
+        .unwrap();
+}
+
+async fn ledger(db: &PgPool, owner: Uuid) -> (i64, i64, i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT balance, frozen, count(*) FILTER (WHERE kind='freeze'),
+                count(*) FILTER (WHERE kind='settle'), count(*) FILTER (WHERE kind='refund')
+         FROM credit_accounts JOIN credit_ledger USING (user_id)
+         WHERE user_id=$1 GROUP BY balance, frozen",
+    )
+    .bind(owner)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+async fn expire(db: &PgPool, job: Uuid) {
+    sqlx::query("UPDATE generation_jobs SET available_at=now() WHERE id=$1")
+        .bind(job)
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        let root = std::env::temp_dir().join(format!("quya-audio-{}", Uuid::new_v4()));
+        let store = LocalArtifacts::new(&root);
+        let mut state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        state.artifacts = store.clone();
+        let a = issue_token(&state, owner, "access", 60).unwrap();
+        let b = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let draft = Uuid::new_v4();
+        let path = format!("/api/drafts/{draft}");
+        let original = start(&app, &a).await;
+        let saved = save(&app, &a, &path, &original, S::OK).await;
+        let body = json!({"draft_id":draft, "revision":1});
+        request(&app, "", POST, Some(body.clone()), S::UNAUTHORIZED).await;
+        request(&app, &b, POST, Some(body.clone()), S::NOT_FOUND).await;
+        request(&app, &a, POST, Some(body.clone()), S::PAYMENT_REQUIRED).await;
+        request(&app, &a, POST, Some(json!({"draft_id":draft,"revision":2})), S::CONFLICT).await;
+        request(&app, &a, POST, Some(json!({"draft_id":draft,"revision":1,"cost":0})), S::BAD_REQUEST).await;
+        fund(&db, owner).await;
+        let channel: Uuid = sqlx::query_scalar(
+            "INSERT INTO channels(name, base_url, enabled) VALUES ('Offline','https://mock.invalid',true) RETURNING id",
+        ).fetch_one(&db).await.unwrap();
+        sqlx::query("INSERT INTO channel_models (channel_id, model) VALUES ($1,'demo')")
+            .bind(channel).execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO channel_capabilities (channel_id, model, capability) VALUES ($1,'demo','music')")
+            .bind(channel).execute(&db).await.unwrap();
+
+        // A queue insert failure must roll back the earlier freeze.
+        sqlx::query("ALTER TABLE generation_jobs ADD CONSTRAINT stop_enqueue CHECK (kind <> 'music') NOT VALID")
+            .execute(&db).await.unwrap();
+        request(&app, &a, POST, Some(body.clone()), S::INTERNAL_SERVER_ERROR).await;
+        assert_eq!(ledger(&db, owner).await, (10,0,0,0,0));
+        sqlx::query("ALTER TABLE generation_jobs DROP CONSTRAINT stop_enqueue")
+            .execute(&db).await.unwrap();
+
+        let queued = submit(&app, &a, &body).await;
+        assert_eq!(queued["status"], "queued");
+        assert_eq!(submit(&app, &a, &body).await, queued);
+        let id: Uuid = serde_json::from_value(queued["id"].clone()).unwrap();
+        let repo = Workspace::new(db.clone(), owner);
+        assert_eq!(repo.job(id).await.unwrap().channel_id, Some(channel));
+        assert_eq!(ledger(&db, owner).await, (5,5,1,0,0));
+        assert_eq!(request(&app, &a, &path, None, S::OK).await["generation_id"], queued["id"]);
+        let detail = format!("{POST}/{id}");
+        let audio = format!("{detail}/audio");
+        request(&app, &b, &detail, None, S::NOT_FOUND).await;
+        request(&app, &a, &audio, None, S::NOT_FOUND).await;
+        let updated = save(&app, &a, &path, &json!({"revision":1, "sections":[{"kind":"verse","text":"New line"}]}), S::OK).await;
+        assert!(updated["generation_id"].is_null());
+        request(&app, &a, POST, Some(body), S::CONFLICT).await;
+
+        // Interrupt settlement after writing the file and creating the child.
+        sqlx::query("ALTER TABLE credit_ledger ADD CONSTRAINT stop_settle CHECK (kind <> 'settle') NOT VALID")
+            .execute(&db).await.unwrap();
+        let worker = Worker::with_store(db.clone(), MockProvider, store.clone());
+        assert!(worker.run_once().await.is_err());
+        assert!(store.read(id, 1).await.is_ok());
+        assert_eq!(ledger(&db, owner).await, (5,5,1,0,0));
+        assert_eq!(request(&app, &a, &detail, None, S::OK).await["status"], "running");
+        request(&app, &a, &audio, None, S::NOT_FOUND).await;
+        sqlx::query("ALTER TABLE credit_ledger DROP CONSTRAINT stop_settle").execute(&db).await.unwrap();
+        let restart = Worker::with_store(db.clone(), MockProvider, store.clone());
+        expire(&db, id).await;
+        assert!(restart.run_once().await.unwrap());
+        assert!(store.read(id, 1).await.is_err());
+        expire(&db, id).await;
+        assert!(restart.run_once().await.unwrap());
+        assert!(!restart.run_once().await.unwrap());
+        let done = request(&app, &a, &detail, None, S::OK).await;
+        assert_eq!(done["status"], "succeeded");
+        assert_eq!(done["attempts"], 2);
+        assert_eq!(done["version_number"], 2);
+        assert_eq!(done["audio_url"], audio);
+        assert_eq!(done["cost_credits"], 5);
+        assert_eq!(ledger(&db, owner).await, (5,0,1,1,0));
+        let version = repo.version(serde_json::from_value(done["version_id"].clone()).unwrap()).await.unwrap();
+        assert_eq!(json!(version.parent_version_id), saved["version_id"]);
+        assert_eq!(version.generation_job_id, Some(id));
+        assert_eq!(version.params["direction"], saved["direction"]);
+        assert_eq!(version.params["route_model"], "demo");
+        assert_eq!(repo.lyrics(version.id).await.unwrap().sections, original["sections"]);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM song_versions WHERE generation_job_id=$1")
+            .bind(id).fetch_one(&db).await.unwrap(), 1);
+        let events = read(&app, &a, &format!("/api/jobs/{id}/events"), "text/event-stream").await;
+        let events = String::from_utf8(events).unwrap();
+        assert_eq!(events.matches("event: job").count(), 5);
+        assert!(events.contains("succeeded"));
+        request(&app, &b, &audio, None, S::NOT_FOUND).await;
+        let bytes = read(&app, &a, &audio, "audio/wav").await;
+        assert_eq!(&bytes[..4], b"RIFF");
+        assert_eq!(bytes, store.read(id, 2).await.unwrap());
+        store.discard(id, 2).await.unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }).await;
+}
+
+#[tokio::test]
+async fn built_in_mock_retries_storage_failure_then_refunds_and_allows_explicit_retry() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        fund(&db, owner).await;
+        let root = std::env::temp_dir().join(format!("quya-blocked-{}", Uuid::new_v4()));
+        let mut state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        state.artifacts = LocalArtifacts::new(&root);
+        let worker = Worker::with_store(db.clone(), MockProvider, state.artifacts.clone());
+        let auth = issue_token(&state, owner, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let draft = Uuid::new_v4();
+        let path = format!("/api/drafts/{draft}");
+        save(&app, &auth, &path, &start(&app, &auth).await, S::OK).await;
+        let body = json!({"draft_id":draft,"revision":1});
+        let queued = submit(&app, &auth, &body).await;
+        let id: Uuid = serde_json::from_value(queued["id"].clone()).unwrap();
+        let repo = Workspace::new(db.clone(), owner);
+        assert!(repo.job(id).await.unwrap().channel_id.is_none());
+        std::fs::File::create_new(&root).unwrap();
+        for _ in 0..3 {
+            assert_eq!(ledger(&db, owner).await, (5, 5, 1, 0, 0));
+            expire(&db, id).await;
+            assert!(worker.run_once().await.unwrap());
+        }
+        let failed = submit(&app, &auth, &body).await;
+        assert_eq!(failed["id"], queued["id"]);
+        assert_eq!(failed["error_code"], "artifact_unavailable");
+        assert_eq!(failed["status"], "failed");
+        assert!(failed["version_id"].is_null());
+        assert_eq!(ledger(&db, owner).await, (10, 0, 1, 0, 1));
+        std::fs::remove_file(&root).unwrap();
+        let retry = json!({"draft_id":draft,"revision":1,"retry_of":id});
+        let next = submit(&app, &auth, &retry).await;
+        assert_ne!(next["id"], failed["id"]);
+        assert_eq!(submit(&app, &auth, &retry).await, next);
+        assert!(worker.run_once().await.unwrap());
+        let done = submit(&app, &auth, &body).await;
+        assert_eq!(done["id"], next["id"]);
+        assert_eq!(done["status"], "succeeded");
+        assert_eq!(done["version_number"], 2);
+        assert_eq!(ledger(&db, owner).await, (5, 0, 2, 1, 1));
+        let id: Uuid = serde_json::from_value(next["id"].clone()).unwrap();
+        LocalArtifacts::new(&root).discard(id, 1).await.unwrap();
+        std::fs::remove_dir(root).unwrap();
+    })
+    .await;
+}
+
+#[test]
+fn generation_endpoints_document_access_and_media() {
+    let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
+    for (path, method, code, mime) in [
+        (POST, "post", "202", "application/json"),
+        ("/api/generations/{id}", "get", "200", "application/json"),
+        ("/api/generations/{id}/audio", "get", "200", "audio/wav"),
+    ] {
+        let operation = &doc["paths"][path][method];
+        assert_eq!(operation["security"], json!([{"bearerAuth": []}]));
+        assert!(operation["responses"][code]["content"][mime].is_object());
+    }
+}

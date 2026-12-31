@@ -12,7 +12,7 @@ use crate::{ApiDoc, AppState, OpenApi, app_with_state, issue_token};
 const LIST: &str = "/api/drafts";
 const CHAT: &str = "/api/producers/chat";
 
-async fn start(app: &Router, auth: &str) -> Value {
+pub(super) async fn start(app: &Router, auth: &str) -> Value {
     let chat = request(
         app,
         auth,
@@ -39,7 +39,7 @@ async fn start(app: &Router, auth: &str) -> Value {
     })
 }
 
-async fn save(app: &Router, auth: &str, path: &str, body: &Value, status: S) -> Value {
+pub(super) async fn save(app: &Router, auth: &str, path: &str, body: &Value, status: S) -> Value {
     request_with_method(app, auth, "PUT", path, Some(body.clone()), status).await
 }
 

@@ -111,3 +111,10 @@
   .draft-line button { width: 2rem; }
   .draft-footer { flex-wrap: wrap; }
 }
+
+.generation { gap: .75rem; }
+.generation h2 { font-size: 1.1rem; }
+.generation p, .generation [role="status"] { font-size: .9rem; }
+.generation [role="status"] { color: var(--focus-ink); }
+.generation [role="status"]:empty { display: none; }
+.generation audio { width: 100%; min-width: 0; }

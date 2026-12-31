@@ -44,6 +44,7 @@ export interface Draft extends DraftSummary, Source {
   project_id: string
   song_id: string
   version_id: string
+  generation_id: string | null
   sections: Section[]
 }
 

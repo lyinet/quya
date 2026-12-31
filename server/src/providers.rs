@@ -121,6 +121,8 @@ impl LlmProvider for MockProvider {
     }
 }
 
+pub(crate) const MOCK_MUSIC_COST: u32 = 5;
+
 impl MusicProvider for MockProvider {
     async fn generate_music(&self, prompt: &str) -> ProviderResult<Media> {
         Ok(Generated {
@@ -128,7 +130,7 @@ impl MusicProvider for MockProvider {
                 content_type: "audio/wav",
                 bytes: preview_tone(seed(prompt)),
             },
-            cost_credits: 5,
+            cost_credits: MOCK_MUSIC_COST,
         })
     }
 }

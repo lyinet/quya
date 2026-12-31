@@ -57,6 +57,8 @@ pub(super) async fn request_with_method(
             StatusCode::BAD_REQUEST => "invalid_request",
             StatusCode::UNAUTHORIZED => "unauthorized",
             StatusCode::NOT_FOUND => "not_found",
+            StatusCode::PAYMENT_REQUIRED => "insufficient_credits",
+            StatusCode::CONFLICT if path == "/api/generations" => "generation_changed",
             StatusCode::CONFLICT => "draft_changed",
             StatusCode::METHOD_NOT_ALLOWED => "method_not_allowed",
             _ => unreachable!(),

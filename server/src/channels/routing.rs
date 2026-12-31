@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 
 use rand::{Rng, seq::SliceRandom};
 use serde::Serialize;
-use sqlx::FromRow;
+use sqlx::{FromRow, PgConnection};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -63,6 +63,11 @@ fn choose<'a>(ranked: &'a [Route], rng: &mut impl Rng) -> Option<&'a Route> {
 impl Channels {
     pub async fn candidates(&self, capabilities: &[String]) -> Result<Vec<Route>> {
         models::validate(capabilities, false)?;
+        let mut conn = self.0.acquire().await?;
+        Self::candidates_on(&mut conn, capabilities).await
+    }
+
+    async fn candidates_on(conn: &mut PgConnection, capabilities: &[String]) -> Result<Vec<Route>> {
         let mut routes: Vec<_> = sqlx::query_as::<_, Candidate>(
             "SELECT c.base_url, c.id AS channel_id, m.id AS model_id, m.model, c.priority,
                     m.priority AS model_priority, c.weight, m.weight AS model_weight
@@ -72,7 +77,7 @@ impl Channels {
         )
         .bind(capabilities)
         .bind(models::TYPES)
-        .fetch_all(&self.0)
+        .fetch_all(conn)
         .await?
         .into_iter()
         .filter(|c| health::base_url(&c.base_url).is_ok())
@@ -80,6 +85,11 @@ impl Channels {
         .collect();
         rank(&mut routes);
         Ok(routes)
+    }
+
+    pub(crate) async fn music_route(conn: &mut PgConnection) -> Result<Option<Route>> {
+        let routes = Self::candidates_on(conn, &["music".into()]).await?;
+        Ok(choose(&routes, &mut rand::thread_rng()).cloned())
     }
 
     pub async fn select_route(&self, capabilities: &[String]) -> Result<Option<Route>> {
