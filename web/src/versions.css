@@ -87,3 +87,23 @@
 .version-reuse .primary-button { justify-self: start; }
 .draft-sources { gap: .6rem; font-size: .9rem; }
 .draft-section textarea[readonly] { color: var(--focus-ink); }
+
+.fusion-toggle { justify-self: start; color: var(--focus-ink); }
+.fusion-field { min-width: 0; }
+.fusion-field legend, .fusion-preview h3 { font-weight: 650; margin-bottom: .35rem; }
+.fusion-field > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  gap: .5rem;
+}
+.fusion-field button { text-align: start; overflow-wrap: anywhere; }
+.fusion-field button:only-child { grid-column: 1 / -1; }
+.fusion-value { display: block; font-weight: 400; margin-top: .2rem; }
+.fusion-preview { border-top: 1px solid var(--line); padding-top: .9rem; }
+.fusion-preview p.form-error { color: var(--focus-ink); }
+.draft-sources summary { grid-template-columns: 1fr auto; padding: .55rem .8rem; }
+.draft-sources details p { padding: 0 .8rem .35rem; }
+.draft-sources details p:last-child { padding-bottom: .8rem; }
+@media (max-width: 35rem) {
+  .fusion-field > div { grid-template-columns: minmax(0, 1fr); gap: .25rem; }
+}

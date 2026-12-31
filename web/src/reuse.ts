@@ -1,8 +1,9 @@
 import type { Draft, Section, Source } from './drafts'
+import type { GeneFusion } from './fusion'
 import type { Language } from './language'
 import type { Direction } from './producers'
 
-interface VersionRef {
+export interface VersionRef {
   version_id: string
   version_number: number
 }
@@ -10,6 +11,7 @@ interface VersionRef {
 export interface DraftReuse {
   base_draft_id: string
   genes: VersionRef | null
+  fusion?: GeneFusion
   chorus: { source: VersionRef, revision: number, section_index: number } | null
 }
 
@@ -21,7 +23,8 @@ export interface VersionReuse {
 }
 
 export interface ReuseChoice {
-  genes: VersionReuse | null
+  genes: Pick<VersionReuse, 'source' | 'genes'> | null
+  fusion?: GeneFusion
   chorus: DraftReuse['chorus']
   section?: Section
 }
@@ -61,7 +64,10 @@ export function seedDraft(base: Draft, choice: ReuseChoice): DraftSeed {
         title: base.direction.title, genre: fields.genre, mood: fields.mood,
         instruments: fields.instruments, vocals: fields.vocals, perspective: fields.perspective,
       },
-      reuse: { base_draft_id: base.id, genes: choice.genes?.source ?? null, chorus: choice.chorus },
+      reuse: {
+        base_draft_id: base.id, genes: choice.genes?.source ?? null, chorus: choice.chorus,
+        ...(choice.fusion && { fusion: choice.fusion }),
+      },
     },
     project: { id: base.project_id, name: base.project_name },
     song: { id: base.song_id, title: base.song_title },
@@ -79,6 +85,7 @@ export const reuseCopy = {
     create: 'Start new draft', saveFirst: 'Save your edits before starting another draft.',
     locked: 'Save once to edit the copied chorus.', back: 'Back to source draft',
     sources: 'Draft sources', genes: 'Genes', revision: 'Revision', original: 'Open source draft',
+    backBase: 'Back to base draft', openBase: 'Open base draft',
   },
   zh: {
     open: '复用', close: '关闭', load: '正在读取基因和副歌…',
@@ -89,14 +96,23 @@ export const reuseCopy = {
     create: '新建草稿', saveFirst: '请先保存当前修改，再新建草稿。',
     locked: '首次保存后即可编辑复用的副歌。', back: '返回来源草稿',
     sources: '草稿来源', genes: '基因', revision: '修订', original: '打开来源草稿',
+    backBase: '返回基础草稿', openBase: '打开基础草稿',
   },
 } as const
 
-// Reopening only needs the stored references, even after the originals change.
-export function draftSourceLabels({ genes, chorus }: DraftReuse, lang: Language) {
+export function draftNavigationLabels({ fusion }: DraftReuse, lang: Language) {
   const copy = reuseCopy[lang]
+  return fusion
+    ? { back: copy.backBase, open: copy.openBase }
+    : { back: copy.back, open: copy.original }
+}
+
+// Reopening only needs the stored references, even after the originals change.
+export function draftSourceLabels({ genes, fusion, chorus }: DraftReuse, lang: Language) {
+  const copy = reuseCopy[lang]
+  const second = fusion ? ` + V${fusion.source.version_number}` : ''
   return {
-    genes: genes && `${copy.genes} · V${genes.version_number}`,
+    genes: genes && `${copy.genes} · V${genes.version_number}${second}`,
     chorus: chorus && `${copy.chorus} · V${chorus.source.version_number} · ${copy.section} ${chorus.section_index + 1} · ${copy.revision} ${chorus.revision}`,
   }
 }

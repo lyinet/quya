@@ -12,7 +12,7 @@ import { GenerationPanel } from './GenerationPanel'
 import './drafts.css'
 import { VersionTree } from './VersionTree'
 import { DraftSources } from './VersionReuse'
-import { reuseCopy, seedDraft } from './reuse'
+import { draftNavigationLabels, reuseCopy, seedDraft } from './reuse'
 import type { DraftSeed, ReuseChoice } from './reuse'
 
 type Navigate = (route: ProducerRoute | DraftRoute) => void
@@ -85,8 +85,11 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
   seed?: DraftSeed, onSave: (draft: Draft) => void, onReuse: (choice: ReuseChoice) => void
 }) {
   const t = useText()
-  const copy = reuseCopy[useContext(Locale)]
+  const lang = useContext(Locale)
+  const copy = reuseCopy[lang]
   const reuse = saved?.reuse ?? seed?.source.reuse
+  const backLabel = seed ? draftNavigationLabels(seed.source.reuse, lang).back
+    : back ? t('Back to directions', '返回创作方向') : t('All drafts', '全部草稿')
   const [latest, setLatest] = useState<number | null>(null)
   const [id] = useState(() => saved?.id ?? crypto.randomUUID())
   const [project, setProject] = useState<Option | null>(seed?.project ?? null)
@@ -156,7 +159,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
           <h1 tabIndex={-1} ref={heading}>{saved?.song_title ?? item.title}</h1>
         </div>
         <button className="secondary-button" type="button" disabled={busy} onClick={leave}>
-          {seed ? copy.back : back ? t('Back to directions', '返回创作方向') : t('All drafts', '全部草稿')}
+          {backLabel}
         </button>
       </div>
       <fieldset className="draft-layout" disabled={busy} onChange={() => setDirty(true)}>
@@ -228,7 +231,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
         </section>
       </fieldset>
       {saved && <VersionTree key={saved.id} api={api} songId={saved.song_id}
-        currentId={saved.version_id} latest={latest} allowReuse={!busy && !dirty} onReuse={onReuse} />}
+        currentId={saved.version_id} base={saved.direction} latest={latest} allowReuse={!busy && !dirty} onReuse={onReuse} />}
     </form>
   )
 }

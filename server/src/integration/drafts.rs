@@ -266,6 +266,14 @@ fn draft_routes_require_auth_and_expose_structured_sections() {
     for model in ["DraftStart", "Draft"] {
         assert!(schemas[model]["properties"]["reuse"].is_object());
     }
+    assert!(schemas["DraftReuse"]["properties"]["fusion"].is_object());
+    for key in ["genre", "mood", "instruments", "vocals", "perspective"] {
+        assert!(schemas["FusionFields"]["properties"][key].is_object());
+    }
+    assert_eq!(
+        schemas["GeneChoice"]["enum"],
+        json!(["first", "second", "merge", "base"])
+    );
     let properties = &schemas["VersionReuse"]["properties"];
     for field in ["source", "genes", "revision", "choruses"] {
         assert!(properties[field].is_object());

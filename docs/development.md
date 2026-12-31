@@ -495,3 +495,61 @@ For the HTTP and persistence checks, point `QUYA_TEST_DATABASE_URL` at a disposa
 QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::drafts -- --test-threads=1
 QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::generations::submit_route_recover_snapshot_settle_replay_and_listen_once -- --test-threads=1
 ```
+
+<a id="s13"></a>
+
+### S13 · Gene fusion / 基因融合
+
+1. Save any edits. In **Version tree**, click **Compare** on two distinct versions of this song in the desired order. Click **Fuse genes** under the comparison. Only then does the editor read their S12 snapshots. English is the default. Changing language keeps the selections. / 先保存修改。在「版本树」依次对同曲的两个不同版本点击「对比」，再点对比表下方的「基因融合」。此时才读取两份 S12 快照。默认英文，切换简体中文会保留选择。
+2. Choose a version or **Merge** for each row. **Fusion preview** updates as you choose. With two complete versions, genre and vocals start on the first, mood and perspective on the second, and instruments start merged. / 每行选一个版本或「合并」，「融合预览」会随选择更新。两个版本字段齐全时，曲风和演唱默认取先选版本，情绪和视角取后选版本，乐器默认合并。
+3. **Start fused draft** opens a separate draft with the original direction title, a fresh ID and an empty verse. Write lyrics and select **Save draft**. Saving to the same song makes the first selection the parent. Saving to another song creates a root. **Draft sources** shows both version numbers. Expand **Field sources** for the individual choices, even after editing and reopening. / 点击「用融合方向新建草稿」，保留方向标题，生成独立 ID 和空白主歌，写入歌词后点「保存草稿」。同曲以先选版本为父节点，另存到其他歌曲时创建根版本。改写并重开后，「草稿来源」仍显示两个版本号，展开「各字段来源」可查每项选择。
+4. Fusion itself costs no credits and creates no job. **Generate preview** on the saved draft follows [S10a](#s10a) and [S10b](#s10b). A route without a key records `missing_key`. With no route the reason is `no_route`. Both use the local mock. Success costs 5 credits and adds a child with the fused snapshot and a one-second test tone. / 融合本身不扣积分，也不提交任务。保存后点击「生成试听」，沿用 S10a 和 S10b。渠道无密钥记录 `missing_key`，无可用渠道记录 `no_route`，均使用本地模拟供应商。成功后结算 5 积分，在融合草稿下新增一个保存融合快照和一秒测试音的子版本。
+
+**Base draft and sources / 基础草稿与来源** — If you open V1 and select V3 then V2, V1 remains the base (`base_draft_id`). V3 is the first source (`genes`) and the parent when saving to the same song. V2 is the second source (`fusion.source`). **Back to base draft** before the first save and **Open base draft** under **Draft sources** after saving both return to V1. S12 inheritance and chorus reuse keep **Back to source draft** and **Open source draft**.
+
+在 V1 中先选 V3 再选 V2，V1 仍是基础草稿（`base_draft_id`）。V3 是第一来源（`genes`），保存到同曲时为父节点。V2 是第二来源（`fusion.source`）。首次保存前点「返回基础草稿」，保存后在「草稿来源」点「打开基础草稿」，都回到 V1。S12 继承和副歌复用仍显示「返回来源草稿」和「打开来源草稿」。
+
+#### Field rules / 字段规则
+
+- `fusion.fields` must contain exactly five own, enumerable keys (`genre`, `mood`, `instruments`, `vocals`, `perspective`). The preview rejects missing, inherited or extra keys such as `title`. Rust requires all five fields and rejects unknown keys. / `fusion.fields` 必须且只能包含曲风（`genre`）、情绪（`mood`）、乐器（`instruments`）、演唱（`vocals`）和视角（`perspective`）这五个自身可枚举键。预览拒绝缺失、继承来的键和 `title` 等多余键。Rust 端五项均必填，拒绝未知键。
+- Each preview captures both source IDs and version numbers along with the five choices used to compute the direction. Later changes to the inputs leave that preview and its draft creation request intact. / 每次预览都会记录两个来源的 ID、版本号和计算方向时使用的五项选择。之后改选不会改变已生成的预览或用它创建草稿时的请求。
+- Each source must have at least one usable musical field. The default choices include both versions, even for partial snapshots. A single available value is used as-is. When both versions lack the field, only `base` is available and uses the open draft’s value. The open draft also supplies the trusted session and direction title. / 每个来源都要有可用的音乐字段。字段不全时，默认选择也会用到两个版本。某项只有一方有值时沿用其原值。双方都缺此项时只能选 `base`，沿用基础草稿的值。会话和方向标题也取自基础草稿。
+- Text merges trim both values, keep identical text once and join different text in selection order with ` / `. The limit is 200 Unicode code points per field. / 合并文本时先去掉两端空白，相同文本只保留一次，不同文本按选择顺序用 ` / ` 连接。每项上限为 200 个 Unicode 码点。
+- Instruments form an ordered union. Trim each name and ignore ASCII case when matching, keeping the first spelling. For example, `[" Piano ", "笛子"]` and `["piano", "bass"]` yield `["Piano", "笛子", "bass"]`. If a merge exceeds 8 instruments or the text limit, choose a single source for that field. Nothing is silently truncated. / 乐器按顺序取并集，去掉名称两端空白，匹配时忽略英文字母大小写，保留首次出现的拼写。上例中钢琴只出现一次。乐器超过 8 件或文本超限时，请为该字段改选单个来源，系统不会截断。
+
+#### Save and reopen / 保存与重开
+
+Read each source with authenticated `GET /api/versions/{version_id}/reuse`. Use the [S12](#s12) initial `PUT /api/drafts/{new_uuid}` with `revision: 0`, the previewed `start.direction`, session, destination and user-written sections. The following **start.reuse** fragment uses V3 first and V2 second. S12 inheritance and chorus reuse continue to omit `fusion`. / 鉴权后逐个读取来源。沿用 S12 首次保存请求，传修订 0、预览方向、会话、目标和新写的歌词段落。以下为先选 V3、再选 V2 的 **start.reuse** 片段。原 S12 继承与副歌复用请求继续省略 `fusion`。
+
+```json
+{
+  "base_draft_id": "00000000-0000-4000-8000-000000000001",
+  "genes": { "version_id": "00000000-0000-4000-8000-000000000003", "version_number": 3 },
+  "chorus": null,
+  "fusion": {
+    "source": { "version_id": "00000000-0000-4000-8000-000000000002", "version_number": 2 },
+    "fields": {
+      "genre": "first",
+      "mood": "second",
+      "instruments": "merge",
+      "vocals": "merge",
+      "perspective": "second"
+    }
+  }
+}
+```
+
+The server checks the base draft, both version IDs and numbers, ownership, song and session, then recomputes every field. It stores the choices in `song_versions.params.reuse` and the musical result in `genes`. No migration is needed. Retry creation with the same ID and body. For later edits send only the revision and sections. `GET /api/drafts/{id}` returns the original `reuse` without fetching either source again. / 服务端核对基础草稿、两个版本的 ID 和版本号、归属、歌曲和会话，重新计算每项字段。选择记录保存在 `song_versions.params.reuse`，融合结果写入 `genes`，无需迁移。首次重试使用相同 ID 和请求体，后续修改只传修订和段落。重开草稿从详情中的 `reuse` 恢复来源，无需重新请求两个版本。
+
+- **400** for invalid choices, duplicate sources, sources outside the base song, mixing fusion with a chorus reference or exceeding the limits. **401** for no authentication. **404** for inaccessible resources. **409** for a mismatched direction or conflicting retry. / 无效选择、来源重复、来源与基础草稿不同曲、融合同时携带副歌引用或合并超限返回 **400**。未登录返回 **401**，资源不可访问返回 **404**，方向不一致或重试冲突返回 **409**。
+
+#### Offline regression checks / 离线回归
+
+Use locally cached dependencies. The two HTTP tests need a disposable local PostgreSQL database configured through `QUYA_TEST_DATABASE_URL`. They check ownership, rollback, parentage, retry, reopening and a keyless mock preview through the worker. / 使用本地已缓存依赖。最后两条 HTTP 集成测试需用 `QUYA_TEST_DATABASE_URL` 指向独立的本地临时 PostgreSQL 库，覆盖归属、回滚、父子关系、重试、重开及无密钥模拟任务与试听。
+
+```sh
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/*.test.mjs
+cargo test --offline --locked -j 1 --lib drafts::reuse::fusion::tests -- --test-threads=1
+QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::drafts::reuse::fusion_validates_two_owned_versions_and_preserves_the_exact_choices -- --test-threads=1
+QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::generations::fused_draft_previews_without_a_key -- --test-threads=1
+```

@@ -1,7 +1,8 @@
 import { useContext, useState } from 'react'
+import { fieldSources, fusionCopy } from './fusion'
 import { Locale } from './locale'
 import { DirectionDetails } from './DirectionDetails'
-import { chooseReuse, draftSourceLabels, hasMusicalFields, reuseCopy } from './reuse'
+import { chooseReuse, draftNavigationLabels, draftSourceLabels, hasMusicalFields, reuseCopy } from './reuse'
 import type { DraftReuse, ReuseChoice, VersionReuse } from './reuse'
 import type { VersionNode } from './versions'
 import { Load } from './WorkspaceApi'
@@ -79,11 +80,20 @@ export function DraftSources({ reuse, open }: { reuse: DraftReuse, open?: () => 
   const lang = useContext(Locale)
   const copy = reuseCopy[lang]
   const labels = draftSourceLabels(reuse, lang)
-  const { genes, chorus } = reuse
+  const { genes, fusion, chorus } = reuse
   return <section className="draft-target draft-sources">
     <h2>{copy.sources}</h2>
-    {genes && <p title={genes.version_id}>{labels.genes}</p>}
+    {genes && <p title={fusion ? `${genes.version_id} + ${fusion.source.version_id}` : genes.version_id}>
+      {labels.genes}
+    </p>}
+    {genes && fusion && <details>
+      <summary>{fusionCopy[lang].origin}</summary>
+      {fieldSources(genes, fusion, lang).map(({ label, source }) =>
+        <p key={label}>{label} · {source}</p>)}
+    </details>}
     {chorus && <p title={chorus.source.version_id}>{labels.chorus}</p>}
-    {open && <button type="button" className="secondary-button" onClick={open}>{copy.original}</button>}
+    {open && <button type="button" className="secondary-button" onClick={open}>
+      {draftNavigationLabels(reuse, lang).open}
+    </button>}
   </section>
 }

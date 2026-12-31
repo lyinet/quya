@@ -75,6 +75,14 @@
 
 在已保存草稿的「版本树」点击「复用」。可继承曲风、情绪、乐器、演唱和视角，也可从同曲任一版本复制一段副歌原文，两者可同时使用。点击「新建草稿」，另存到原曲或新歌。首次保存后即可改写副歌，原版本保持不变。重开草稿后，「草稿来源」仍显示所选的两个版本及副歌的原始段落序号和修订号。
 
+**S13 · [Gene fusion / 基因融合](docs/development.md#s13)** — In a saved draft’s **Version tree**, choose **Compare** on two versions, then **Fuse genes**. Pick either version or merge each field. The preview deduplicates instruments and captures both version IDs, version numbers and choices. `fusion.fields` must contain exactly five keys of its own (`genre`, `mood`, `instruments`, `vocals`, `perspective`). Missing, extra or inherited keys are rejected.
+
+With V1 open, select V3 then V2. **Start fused draft** opens a new direction with blank lyrics. Write a section and save to the same song. V3 becomes the parent and V2 is the second source. **Back to base draft** before saving and **Open base draft** after saving both take you to V1. Reopen **Draft sources** to see both versions and **Field sources**. **Generate preview** works through the local simulation without a provider key.
+
+在已保存草稿的「版本树」依次对两个版本点击「对比」，再点「基因融合」。每项可选一个来源或合并。预览会对乐器去重，并记录两个来源的 ID、版本号和当次选择。`fusion.fields` 必须且只能包含五个自身键，即曲风（`genre`）、情绪（`mood`）、乐器（`instruments`）、演唱（`vocals`）和视角（`perspective`），缺失、多余或继承来的键都会被拒绝。
+
+在 V1 中先选 V3，再选 V2，点击「用融合方向新建草稿」会打开歌词为空的新草稿。写入歌词并保存到同曲后，V3 为父节点，V2 为第二来源。保存前的「返回基础草稿」和保存后的「打开基础草稿」都回到 V1。重开后可在「草稿来源」查看两个版本及「各字段来源」。未配置供应商密钥时仍可用模拟模式生成试听。
+
 管理员可通过 [S5 渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理) 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。
 
 后端还提供账户认证、项目与歌曲版本管理、[积分余额和流水查询](docs/development.md#6-s4-积分系统)。管理员充值、冻结、结算和退回通过内部服务调用。后续创作界面与生成链路见 [V1 路线图](docs/roadmap-v1.md)。

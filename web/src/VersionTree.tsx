@@ -6,6 +6,8 @@ import {
   loadVersions, needsVersionRead, saveFavorite, toggleComparison, versionCopy, versionMetadata, versionRows,
 } from './versions'
 import type { VersionNode, VersionRead } from './versions'
+import type { Direction } from './producers'
+import { VersionFusion } from './VersionFusion'
 import { ReusePanel } from './VersionReuse'
 import { reuseCopy } from './reuse'
 import type { ReuseChoice } from './reuse'
@@ -15,6 +17,7 @@ interface Props {
   api: RequestApi
   songId: string
   currentId: string
+  base: Direction
   latest: number | null
   allowReuse: boolean
   onReuse: (choice: ReuseChoice) => void
@@ -42,7 +45,7 @@ function Comparison({ nodes }: { nodes: VersionNode[] }) {
   )
 }
 
-export function VersionTree({ api, songId, currentId, latest, allowReuse, onReuse }: Props) {
+export function VersionTree({ api, songId, currentId, base, latest, allowReuse, onReuse }: Props) {
   const lang = useContext(Locale)
   const copy = versionCopy[lang]
   const reuse = reuseCopy[lang]
@@ -103,7 +106,12 @@ export function VersionTree({ api, songId, currentId, latest, allowReuse, onReus
             <button type="button" onClick={() => setIds([])}>{copy.clear}</button>
           )}
         </div>}
-        {selected.length === 2 && <Comparison nodes={selected} />}
+        {selected.length === 2 && <>
+          <Comparison nodes={selected} />
+          <VersionFusion key={`${key}:${selected[0].id}:${selected[1].id}`} api={api}
+            firstId={selected[0].id} secondId={selected[1].id} base={base}
+            disabled={!allowReuse || busy || loading} choose={onReuse} />
+        </>}
         <ol className="version-list">
           {rows.map(({ node, depth, parent }) => {
             const meta = versionMetadata(node, lang)

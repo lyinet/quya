@@ -1,5 +1,8 @@
-//! Only copy the musical fields and the selected chorus. A manual version's
+//! Only copy musical fields and explicitly selected lyrics. A manual version's
 //! params are user input and cannot establish a session or a source reference.
+mod fusion;
+
+use fusion::FusionFields;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection};
@@ -32,8 +35,19 @@ pub struct ChorusRef {
 #[serde(deny_unknown_fields)]
 pub struct DraftReuse {
     base_draft_id: Uuid,
+    /// First gene source and same-song parent, including for fusion.
     genes: Option<VersionRef>,
     chorus: Option<ChorusRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fusion: Option<GeneFusion>,
+}
+
+#[derive(Deserialize, Serialize, ToSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GeneFusion {
+    /// Second gene source, distinct from the first and in the same song.
+    source: VersionRef,
+    fields: FusionFields,
 }
 
 #[derive(Default, Serialize, ToSchema, PartialEq)]
@@ -207,6 +221,22 @@ impl DraftReuse {
         if base.song_id != source.song_id || base.session_id != session || source.source != *primary
         {
             return Err(DraftError::Invalid);
+        }
+        if let Some(fusion) = &self.fusion {
+            if self.genes.is_none()
+                || self.chorus.is_some()
+                || fusion.source.version_id == primary.version_id
+            {
+                return Err(DraftError::Invalid);
+            }
+            let second = read_source(conn, user, fusion.source.version_id).await?;
+            if second.song_id != base.song_id || second.source != fusion.source {
+                return Err(DraftError::Invalid);
+            }
+            let direction = fusion
+                .fields
+                .apply(source.genes, second.genes, base.direction)?;
+            return Ok((direction, base.song_id, primary.version_id));
         }
         if let Some(reference) = &self.chorus {
             let other;
