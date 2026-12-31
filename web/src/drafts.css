@@ -118,3 +118,10 @@
 .generation [role="status"] { color: var(--focus-ink); }
 .generation [role="status"]:empty { display: none; }
 .generation audio { width: 100%; min-width: 0; }
+
+.generation-mode {
+  display: block;
+  color: var(--focus-ink);
+  font-size: .9rem;
+  margin-bottom: .35rem;
+}

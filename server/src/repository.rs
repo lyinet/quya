@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::domain::{
     ChannelCapability, CreditAccount, CreditLedgerEntry, GenerationJob, Inspiration, JobEvent,
-    Lyrics, MusicGene, NewVersion, Project, Song, SongVersion,
+    Lyrics, MusicGene, NewVersion, Project, Song, SongVersion, VersionNode,
 };
 
 #[derive(Clone, Copy)]
@@ -163,6 +163,43 @@ impl Workspace {
         .bind(page.offset)
         .fetch_all(&self.db)
         .await
+    }
+
+    pub async fn version_tree(&self, song_id: Uuid, page: Page) -> Result<Vec<VersionNode>> {
+        self.song(song_id).await?;
+        // Only a linked job can establish generation mode. Manual params are user input.
+        sqlx::query_as(
+            "SELECT v.id, v.version_number, v.parent_version_id, v.created_at, v.favorite,
+                    EXISTS (SELECT 1 FROM lyrics l WHERE l.version_id = v.id
+                            AND l.draft_id IS NOT NULL) AS is_draft,
+                    j.status,
+                    CASE WHEN j.id IS NOT NULL THEN
+                        COALESCE(j.params->>'provider', 'mock') = 'mock' END AS mock
+             FROM song_versions v JOIN songs s ON s.id = v.song_id
+             LEFT JOIN generation_jobs j ON j.id = v.generation_job_id
+                AND j.song_id = s.id AND j.user_id = s.user_id
+             WHERE s.user_id = $1 AND s.id = $2
+             ORDER BY v.version_number LIMIT $3 OFFSET $4",
+        )
+        .bind(self.user_id)
+        .bind(song_id)
+        .bind(page.limit)
+        .bind(page.offset)
+        .fetch_all(&self.db)
+        .await
+    }
+
+    pub async fn set_version_favorite(&self, id: Uuid, favorite: bool) -> Result<()> {
+        sqlx::query_scalar::<_, Uuid>(
+            "UPDATE song_versions AS v SET favorite = $3 FROM songs s
+             WHERE s.id = v.song_id AND s.user_id = $1 AND v.id = $2 RETURNING v.id",
+        )
+        .bind(self.user_id)
+        .bind(id)
+        .bind(favorite)
+        .fetch_one(&self.db)
+        .await?;
+        Ok(())
     }
 
     pub async fn create_lyrics(

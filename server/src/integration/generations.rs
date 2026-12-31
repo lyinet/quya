@@ -125,6 +125,9 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
 
         let queued = submit(&app, &a, &body).await;
         assert_eq!(queued["status"], "queued");
+        assert_eq!(queued["mock"], true);
+        assert_eq!(queued["mock_reason"], "missing_key");
+        assert!(queued.get("route_model").is_none());
         assert_eq!(submit(&app, &a, &body).await, queued);
         let id: Uuid = serde_json::from_value(queued["id"].clone()).unwrap();
         let repo = Workspace::new(db.clone(), owner);
@@ -159,6 +162,8 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
         let done = request(&app, &a, &detail, None, S::OK).await;
         assert_eq!(done["status"], "succeeded");
         assert_eq!(done["attempts"], 2);
+        assert_eq!(done["mock_reason"], "missing_key");
+        assert_eq!(done["mock"], true);
         assert_eq!(done["version_number"], 2);
         assert_eq!(done["audio_url"], audio);
         assert_eq!(done["cost_credits"], 5);
@@ -168,6 +173,16 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
         assert_eq!(version.generation_job_id, Some(id));
         assert_eq!(version.params["direction"], saved["direction"]);
         assert_eq!(version.params["route_model"], "demo");
+        let tree = format!("/api/songs/{}/version-tree", saved["song_id"].as_str().unwrap());
+        let nodes = request(&app, &a, &tree, None, S::OK).await;
+        assert_eq!(nodes[0]["is_draft"], true);
+        assert!(nodes[0]["mock"].is_null());
+        assert_eq!(nodes[1]["id"], done["version_id"]);
+        assert_eq!(nodes[1]["parent_version_id"], saved["version_id"]);
+        assert_eq!(nodes[1]["status"], done["status"]);
+        assert_eq!(nodes[1]["mock"], done["mock"]);
+        assert_eq!(nodes[1]["is_draft"], false);
+        assert_eq!(nodes[1]["favorite"], false);
         assert_eq!(repo.lyrics(version.id).await.unwrap().sections, original["sections"]);
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM song_versions WHERE generation_job_id=$1")
             .bind(id).fetch_one(&db).await.unwrap(), 1);
@@ -203,6 +218,8 @@ async fn built_in_mock_retries_storage_failure_then_refunds_and_allows_explicit_
         let id: Uuid = serde_json::from_value(queued["id"].clone()).unwrap();
         let repo = Workspace::new(db.clone(), owner);
         assert!(repo.job(id).await.unwrap().channel_id.is_none());
+        assert_eq!(queued["mock"], true);
+        assert_eq!(queued["mock_reason"], "no_route");
         std::fs::File::create_new(&root).unwrap();
         for _ in 0..3 {
             assert_eq!(ledger(&db, owner).await, (5, 5, 1, 0, 0));

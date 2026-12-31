@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { URL } from 'node:url'
 import test from 'node:test'
 import { refreshSession } from '../src/auth.ts'
-import { draft, emptyFilters, isInboxRoute, listPath, pageSize, searchFilters } from '../src/inspirations.ts'
+import {
+  draft, emptyFilters, isInboxRoute, listPath, pageSize, searchFilters, searchFormKey,
+} from '../src/inspirations.ts'
 
 test('收集箱仅接受列表、新建和 UUID 详情路由', () => {
   for (const value of ['/inspirations', '/inspirations/new', '/inspirations/4e8ad39a-15a7-413e-b754-10f0fa623002']) {
@@ -35,6 +37,21 @@ test('列表请求独立编码关键词、类别和完整标签，翻页只跳�
     limit: String(pageSize + 1), offset: String(pageSize), q: '甲 & 乙%_', kind: 'photo', tag: 'A+B',
   })
   assert.equal(listPath(emptyFilters), `/api/inspirations?limit=${pageSize + 1}&offset=0`)
+})
+
+test('Paging changes the results URL but keeps the search form key / 翻页保留搜索表单，列表仍用已生效的条件', () => {
+  const applied = searchFilters('photo', '夜 & 雨', 'A+B')
+  for (const filters of [emptyFilters, applied]) {
+    const next = { ...filters, page: 1 }
+    assert.equal(searchFormKey(next), searchFormKey(filters))
+    const params = new URL(listPath(next), 'http://localhost').searchParams
+    assert.equal(params.get('offset'), String(pageSize))
+    for (const key of ['kind', 'q', 'tag']) assert.equal(params.get(key) ?? '', filters[key])
+  }
+  for (const change of [{ kind: 'text' }, { q: '风' }, { tag: 'B' }, emptyFilters]) {
+    assert.notEqual(searchFormKey({ ...applied, ...change }), searchFormKey(applied))
+  }
+  assert.notEqual(searchFormKey(searchFilters('', 'a:b', 'c')), searchFormKey(searchFilters('', 'a', 'b:c')))
 })
 
 test('搜索按 Unicode 字符限制关键词和单个精确标签，并从第一页开始', () => {

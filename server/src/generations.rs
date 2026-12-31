@@ -10,7 +10,7 @@ use crate::{
     channels::ChannelError,
     credits::{self, CreditError, Operation},
     domain::{JobStatus, NewVersion},
-    providers::MOCK_MUSIC_COST,
+    providers::{MOCK_MUSIC_COST, MOCK_MUSIC_MODEL, PreviewPlan},
     repository::{Channels, Workspace},
 };
 
@@ -36,6 +36,7 @@ pub struct Generation {
     pub version_number: Option<i32>,
     pub audio_url: Option<String>,
     pub mock: bool,
+    pub mock_reason: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -54,7 +55,9 @@ pub enum GenerationError {
 
 const DETAIL: &str =
     "SELECT j.id, j.status, j.source_revision AS revision, j.attempts, j.cost_credits,
-            j.error_code, v.id AS version_id, v.version_number, v.audio_url, true AS mock
+            j.error_code, v.id AS version_id, v.version_number, v.audio_url,
+            COALESCE(j.params->>'provider', 'mock') = 'mock' AS mock,
+            j.params->>'mock_reason' AS mock_reason
      FROM generation_jobs j LEFT JOIN song_versions v ON v.generation_job_id = j.id
      WHERE j.user_id = $1 AND j.id = $2 AND j.freeze_id IS NOT NULL";
 
@@ -113,11 +116,16 @@ impl Workspace {
             _ => {
                 // Rank enabled music channels, but never contact them in mock mode.
                 let route = Channels::music_route(&mut tx).await?;
-                let channel = route.as_ref().map(|r| r.channel_id);
+                let channel = route.as_ref().map(|(r, _)| r.channel_id);
+                let plan = PreviewPlan::offline(
+                    route
+                        .as_ref()
+                        .map(|(r, has_key)| (r.model.as_str(), *has_key)),
+                );
                 let mut params = source.params;
                 params["provider"] = json!("mock");
-                params["route_model"] =
-                    json!(route.as_ref().map_or("mock-music", |r| r.model.as_str()));
+                params["mock_reason"] = json!(plan.mock_reason);
+                params["route_model"] = json!(plan.route_model);
                 params["source_revision"] = json!(source.revision);
                 params["sections"] = source.sections;
                 let id = Uuid::new_v4();
@@ -195,13 +203,14 @@ impl Workspace {
                 )
                 .await?;
             sqlx::query(
-                "UPDATE song_versions SET generation_job_id=$1, model='mock-music',
+                "UPDATE song_versions SET generation_job_id=$1, model=$5,
                     audio_url=$2, cost_credits=$3 WHERE id=$4",
             )
             .bind(id)
             .bind(audio_url(id))
             .bind(cost)
             .bind(version.id)
+            .bind(MOCK_MUSIC_MODEL)
             .execute(&mut *conn)
             .await?;
             sqlx::query("INSERT INTO lyrics (version_id, sections) VALUES ($1,$2)")

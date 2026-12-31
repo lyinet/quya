@@ -51,6 +51,11 @@ export function searchFilters(kind: Filters['kind'], query: string, label: strin
   return { kind, q, tag, page: 0 }
 }
 
+// Paging reloads the results without resetting the search form's unsent edits.
+export function searchFormKey({ kind, q, tag }: Filters) {
+  return JSON.stringify([kind, q, tag])
+}
+
 export function listPath(filters: Filters): string {
   // Request one extra item to distinguish a full last page from a page with more results.
   const params = new URLSearchParams({

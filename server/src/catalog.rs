@@ -14,13 +14,13 @@ use axum::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
     },
-    routing::get,
+    routing::{get, put},
 };
 use futures_util::stream;
 use quya_server::{
     domain::{
         CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, NewVersion, Project, Song,
-        SongVersion,
+        SongVersion, VersionNode,
     },
     repository::Workspace,
 };
@@ -48,7 +48,9 @@ pub(super) fn routes() -> Router<AppState> {
             "/songs/{song_id}/versions",
             get(versions).post(create_version),
         )
+        .route("/songs/{song_id}/version-tree", get(version_tree))
         .route("/versions/{version_id}", get(version))
+        .route("/versions/{version_id}/favorite", put(set_favorite))
         .route("/credits/balance", get(credit_balance))
         .route("/credits/ledger", get(credit_ledger))
         .route("/jobs/{id}/events", get(job_events))
@@ -213,6 +215,42 @@ async fn version(Session(repo): Session, path: Id) -> Result<Json<SongVersion>, 
     Ok(Json(repo.version(id(path)?).await?))
 }
 
+/// Tree nodes in version order. 按版本号升序返回树节点。
+#[utoipa::path(get, path = "/songs/{song_id}/version-tree",
+    params(("song_id" = Uuid, Path), Pagination),
+    responses((status = 200, body = [VersionNode]), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn version_tree(
+    Session(repo): Session,
+    path: Id,
+    query: ListQuery,
+) -> Result<Json<Vec<VersionNode>>, ApiError> {
+    Ok(Json(repo.version_tree(id(path)?, page(query)?).await?))
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct SetFavorite {
+    favorite: bool,
+}
+
+/// Set the desired state, including on retries. 幂等设置版本收藏状态。
+#[utoipa::path(put, path = "/versions/{version_id}/favorite",
+    params(("version_id" = Uuid, Path)), request_body = SetFavorite,
+    responses((status = 204, description = "Saved / 已保存"), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn set_favorite(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<SetFavorite>,
+) -> Result<StatusCode, ApiError> {
+    repo.set_version_favorite(id(path)?, body(payload)?.favorite)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Available and frozen credits for the signed-in user.
 #[utoipa::path(get, path = "/credits/balance",
     responses((status = 200, body = CreditAccount), (status = 401, body = ErrorResponse)),
@@ -317,13 +355,13 @@ impl Modify for BearerAuth {
 #[derive(OpenApi)]
 #[openapi(
     paths(projects, create_project, project, songs, create_song, song, versions, create_version, version,
-        drafts::list, drafts::detail, drafts::save,
+        version_tree, set_favorite, drafts::list, drafts::detail, drafts::save,
         generations::submit, generations::detail, generations::audio,
         credit_balance, credit_ledger, job_events, inspirations::list, inspirations::create,
         inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze,
         producers::list, producers::detail, producers::chat, producers::directions),
     components(schemas(CreateProject, CreateSong, NewVersion, Project, Song, SongVersion,
-        CreditAccount, CreditLedgerEntry, JobEvent, JobStatus)),
+        VersionNode, SetFavorite, CreditAccount, CreditLedgerEntry, JobEvent, JobStatus)),
     modifiers(&BearerAuth, &InspirationPatchSchema)
 )]
 pub(super) struct CatalogDoc;

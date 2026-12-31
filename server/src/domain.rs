@@ -37,6 +37,7 @@ pub struct SongVersion {
     pub version_number: i32,
     pub parent_version_id: Option<Uuid>,
     pub generation_job_id: Option<Uuid>,
+    pub favorite: bool,
     pub change_summary: String,
     #[schema(value_type = Object)]
     pub params: Value,
@@ -48,6 +49,20 @@ pub struct SongVersion {
     pub satisfaction: Option<i16>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+}
+
+/// Tree metadata only. A manual version has no generation status or provider mode.
+#[derive(Debug, FromRow, Serialize, ToSchema)]
+pub struct VersionNode {
+    pub id: Uuid,
+    pub version_number: i32,
+    pub parent_version_id: Option<Uuid>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    pub favorite: bool,
+    pub is_draft: bool,
+    pub status: Option<JobStatus>,
+    pub mock: Option<bool>,
 }
 
 fn empty_object() -> Value {

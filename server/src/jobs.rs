@@ -11,8 +11,10 @@ use crate::{
     artifacts::{ArtifactStore, LocalArtifacts},
     domain::JobStatus,
     generations::audio_url,
-    providers::MOCK_MUSIC_COST,
-    providers::{Generated, ImageProvider, LlmProvider, Media, MusicProvider, ProviderError},
+    providers::{
+        Generated, ImageProvider, LlmProvider, Media, MusicAdapter, MusicProvider, ProviderError,
+        preview_request,
+    },
     repository::Workspace,
 };
 
@@ -29,31 +31,26 @@ enum Failure {
     AttemptsExhausted,
     CostOverflow,
     Storage,
-    InvalidOutput,
 }
 
 impl Failure {
     fn code(&self) -> &'static str {
         match self {
-            Self::Provider(ProviderError::InvalidInput) => "invalid_input",
-            Self::Provider(ProviderError::Unavailable) => "provider_unavailable",
-            Self::Provider(ProviderError::Timeout) => "provider_timeout",
+            Self::Provider(error) => error.code(),
             Self::UnsupportedKind => "unsupported_kind",
             Self::LeaseExpired => "lease_expired",
             Self::AttemptsExhausted => "attempts_exhausted",
             Self::Storage => "artifact_unavailable",
-            Self::InvalidOutput => "invalid_output",
             Self::CostOverflow => "cost_overflow",
         }
     }
 
     fn retryable(&self) -> bool {
-        matches!(
-            self,
-            Self::LeaseExpired
-                | Self::Storage
-                | Self::Provider(ProviderError::Unavailable | ProviderError::Timeout)
-        )
+        match self {
+            Self::Provider(error) => error.retryable(),
+            Self::LeaseExpired | Self::Storage => true,
+            _ => false,
+        }
     }
 }
 
@@ -197,16 +194,11 @@ async fn generate(
             })
         }
         "music" if job.freeze_id.is_some() => {
-            let media = provider
-                .generate_music(prompt)
+            let request = preview_request(job.id, prompt).map_err(Failure::Provider)?;
+            let media = MusicAdapter(provider)
+                .generate(&request, job.attempts > 1)
                 .await
                 .map_err(Failure::Provider)?;
-            if !(1..=MOCK_MUSIC_COST).contains(&media.cost_credits)
-                || media.output.content_type != "audio/wav"
-                || media.output.bytes.is_empty()
-            {
-                return Err(Failure::InvalidOutput);
-            }
             store
                 .put(job.id, job.attempts, &media.output.bytes)
                 .await
@@ -418,6 +410,33 @@ mod tests {
     }
 
     #[test]
+    fn preview_errors_share_the_queue_budget_and_do_not_charge() {
+        use ProviderError::*;
+        for (error, delays) in [
+            (Authentication, &[0][..]),
+            (InvalidInput, &[0]),
+            (InvalidOutput, &[0]),
+            (RateLimited, &[1, 2, 0]),
+            (Timeout, &[1, 2, 0]),
+            (Unavailable, &[1, 2, 0]),
+            (Pending, &[1, 2, 0]),
+        ] {
+            let mut job = queued("music");
+            for &delay in delays {
+                assert_eq!(job.advance(Action::Claim), Some(LEASE_SECONDS));
+                assert_eq!(
+                    job.advance(Action::Fail(Failure::Provider(error))),
+                    Some(delay)
+                );
+                assert_eq!(job.error_code.as_deref(), Some(error.code()));
+                assert_eq!(job.cost_credits, 0);
+            }
+            assert_eq!(job.status, Failed);
+            assert_eq!(job.advance(Action::Claim), None);
+        }
+    }
+
+    #[test]
     fn storage_failure_retries_without_charging_and_invalid_output_stops() {
         let mut job = queued("music");
         for delay in [1, 2, 0] {
@@ -429,7 +448,12 @@ mod tests {
         assert_eq!(job.status, Failed);
         let mut job = queued("music");
         job.advance(Action::Claim);
-        assert_eq!(job.advance(Action::Fail(Failure::InvalidOutput)), Some(0));
+        assert_eq!(
+            job.advance(Action::Fail(Failure::Provider(
+                ProviderError::InvalidOutput
+            ))),
+            Some(0)
+        );
         assert_eq!(job.status, Failed);
     }
 

@@ -266,7 +266,7 @@ let completed = repo.job(job.id).await?;
 
 - 空闲时每 250 毫秒检查一次。按 `available_at`、创建时间和 ID 认领到期任务。短事务用 `FOR UPDATE SKIP LOCKED` 跳过其他 worker 锁定的任务。`queued → running` 时增加一次 `attempts`，提交事务后才调用供应商。
 - 单次调用限时 30 秒。成功进入 `succeeded`，无效参数或未知类型直接进入 `failed`。暂时不可用、超时或租约过期会回到 `queued`，依次等待 1 秒、2 秒，最多尝试 3 次，耗尽后进入 `failed`。两种终态都停止调度。
-- `available_at` 在排队时表示下次可运行时间，在运行时表示 60 秒租约的截止时间。写回时先按状态和尝试次数锁定任务，再用数据库时钟校验租约。即使在等待行锁期间过期，也会丢弃结果且不计费。进程意外中断后其他 worker 可回收过期任务。未来接入有外部副作用的供应商时，仍需以任务 ID 实现上游幂等。
+- `available_at` 在排队时表示下次可运行时间，在运行时表示 60 秒租约的截止时间。写回时先按状态和尝试次数锁定任务，再用数据库时钟校验租约。即使在等待行锁期间过期，也会丢弃结果且不计费。进程意外中断后其他 worker 可回收过期任务。S10b 试听适配器以任务 ID 作为幂等标识，后续有外部副作用的供应商必须支持按该标识去重和查单。
 - 迁移 `0006_job_queue.sql` 为已有任务各保留一条当前快照。历史排队任务可立即认领，历史运行中任务按过期处理。旧数据中已达到尝试上限的排队任务直接标记失败。迁移后的每次状态变化都在同一事务中追加进度记录，删除任务会级联清理事件。
 
 ### GET /api/jobs/{id}/events
@@ -304,6 +304,7 @@ data: {"job_id":"00000000-0000-4000-8000-000000000001","sequence":2,"status":"ru
 - `kind` 为 `text`、`voice`、`photo`、`story`、`humming`、`ambient`、`video`、`dream` 或 `diary`。媒体类记录保存描述、转写文本或链接。当前无文件上传、自动转写或外部模型调用。示例记录的分析结果为 `{"category":"叙事片段","emotion":"忧伤","mock":true}`。
 - `content` 去除首尾空白后为 1 到 10000 个 Unicode 字符。可省略 `tags`，传入时最多 12 项，每项去除首尾空白后为 1 到 32 个字符，不能含中英文逗号或控制字符。服务端按首次出现顺序去重。网页可用中英文逗号分隔标签。
 - 列表的 `q` 最多 200 个字符，在正文和各个标签内分别进行不区分大小写的字面匹配，`%` 与 `_` 没有通配符含义。`kind` 筛选类型，`tag` 完整匹配单个标签并区分大小写。条件可组合。分页参数 `limit` 为 1 到 100，默认 50，`offset` 默认 0。网页每页展示 12 条，多取 1 条判断是否还有下一页。
+- **Inbox paging / 灵感箱翻页** — Next and Previous keep the text and exact tag you are editing. Results use the last applied filters until you submit the search or change the type, which starts on page one. / 上一页和下一页会保留未提交的搜索词与精确标签。列表仍使用已生效的条件，提交搜索或切换类型后从第一页显示新结果。
 
 按第 1 节配置数据库后，在根目录验证。
 
@@ -375,3 +376,76 @@ Open a saved lyric draft with at least 5 available credits and click **Generate 
    订阅任务进度，终态后查详情。重开草稿可取得当前修订的任务 ID。重复提交返回原任务，最终失败后显式附上该失败任务 ID 才会再次预扣。新修订可发起新任务。
 3. The worker writes each attempt to `data/artifacts` relative to the server working directory. Use persistent shared storage if processes run separately. Only the winning attempt is accessible through authenticated `GET /api/generations/{id}/audio`. The terminal event, child version, lyric snapshot and settlement commit together. Transient errors retry up to three total attempts. Terminal failure releases the hold. Legacy jobs without a hold retain their original JSON results.
    每次尝试分别写入服务工作目录下的产物目录。多进程部署需共享持久目录。音频接口只向本人开放已成功提交的尝试。终态事件、子版本、歌词快照及结算一同提交。暂时错误最多尝试三次，最终失败全退。无预扣的旧队列保持原 JSON 结果格式。
+
+<a id="s10b"></a>
+
+### S10b · Music provider adapter / 音乐供应商适配层
+
+**Simulation mode** is visible before submission. The router checks capabilities, stored health status and endpoint syntax. For the selected channel it asks the masked view only whether a key exists. It never loads or decrypts key material. The server snapshots the mode and reason with the draft. Both submission and detail return `mock` and nullable `mock_reason`. Older jobs keep the generic label. No setting enables live traffic in this slice.
+
+提交前即可看到「模拟模式」。沿用渠道能力、已记录的健康状态和地址格式校验，选中渠道后只向脱敏视图查询是否已配置密钥，不读取或解密密钥。模式和原因随草稿快照保存，提交及详情均返回 `mock` 和可空的 `mock_reason`。历史任务沿用通用模拟标记。本阶段没有启用真实请求的开关。
+
+| Reason / 原因 | Local behavior / 本地行为 |
+| --- | --- |
+| `no_route` | No eligible channel, use the built-in mock. / 无可用渠道，使用内置模拟。 |
+| `invalid_config` | Blank model, control characters or more than 120 characters, discard the invalid model. / 模型名为空白、含控制字符或超过 120 字符时舍弃无效配置。 |
+| `missing_key` | Keep the route for audit and use the mock. / 缺少密钥，保留选路信息并回退模拟。 |
+| `offline` | Key present, live transport disabled. / 已配置密钥，真实调用仍禁用。 |
+
+`preview_request` maps the job UUID to a stable idempotency key and passes revision, effective model and a prompt containing only the six direction fields and ordered lyric sections. `MusicAdapter` accepts a canonical 16-bit mono or stereo PCM WAV and 1–5 credits. The queue alone stores the winning attempt and settles the hold. Unbilled jobs keep their S6 interface.
+
+`preview_request` 用任务 UUID 作为稳定幂等标识，传递修订号、实际模型和仅含六项方案字段与有序歌词段落的提示词。`MusicAdapter` 接受标准头的 16 位单声道或双声道 PCM WAV，费用须为 1 至 5 积分。仅队列负责保存成功尝试并结算预扣。无预扣任务保留 S6 接口。
+
+| Response / 响应 | Safe code / 安全错误码 | Automatic retry / 自动重试 |
+| --- | --- | --- |
+| 401, 403 | `provider_auth` | No / 否 |
+| 429 | `provider_rate_limited` | Yes / 是 |
+| 408, 504 or 30 s deadline / 30 秒超时 | `provider_timeout` | Yes / 是 |
+| Other 5xx or unavailable / 其他 5xx 或服务故障 | `provider_unavailable` | Yes / 是 |
+| Queued or running / 排队或处理中 | `provider_pending` | Check status / 复查状态 |
+| Other 4xx, invalid input or output / 其他 4xx、输入或结果无效 | `invalid_input`, `invalid_output` | No / 否 |
+
+`MusicAdapter::reconcile` is an internal read-only interface over `MusicProvider::lookup_music`. Before each automatic retry, look up the same job ID. Reuse a completed result, keep waiting on a pending job or return the classified error. Only confirmed absence allows resubmission. Stateless Mock reports absence. The existing queue waits 1 s then 2 s with three attempts total, including pending observations. Final failure refunds the hold. An explicit user retry creates a new job ID. A stateful implementation must deduplicate by ID and handle late completion before any live rollout.
+
+`MusicAdapter::reconcile` 是基于 `MusicProvider::lookup_music` 的内部只读对账接口。每次自动重试先按原任务 ID 查单，已完成就复用结果，处理中继续等待，失败则返回分类错误。只有明确查无记录才允许重发。无状态模拟供应商返回查无记录。队列沿用 1 秒、2 秒退避，共尝试最多三次，包含等待中的查单。最终失败退回预扣。用户显式重试会创建新任务 ID。真实接入前，有状态供应商还需按 ID 去重并处理迟到结果。
+
+The preview also translates the worker's own codes `unsupported_kind`, `lease_expired`, `attempts_exhausted`, `artifact_unavailable` and `cost_overflow`. The cross-language regression test reads the Rust sources from this checkout. It checks each fallback and error in both dictionaries and in its own display field, including `invalid_input`. Unknown codes stay hidden.
+
+试听面板也翻译上述五个队列自身的错误码。跨语言回归测试直接读取本项目 Rust 源码，逐一核对回退原因和错误码在两套词典中的键及对应显示位置，包含 `invalid_input`。未知码不展示。
+
+Offline checks from the project root, with locked dependencies available / 在项目根目录使用已缓存的锁定依赖串行离线验证
+
+```sh
+cargo test --offline --locked --lib -j 1 providers -- --test-threads=1
+cargo test --offline --locked --lib -j 1 jobs::tests::preview_errors -- --test-threads=1
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/generations.test.mjs
+```
+
+Without Cargo dependencies, run the isolated transport contract tests only / Cargo 缓存不足时可单独测试适配契约，不覆盖完整服务
+
+```sh
+mkdir -p target
+rustc --edition 2024 --test server/src/providers/contract.rs -o target/provider-contract
+target/provider-contract --test-threads=1
+```
+
+<a id="s11a"></a>
+
+### S11a · Version tree and favorites / 版本树与收藏
+
+Open a saved draft. **Version tree** shows all roots of that song, with child branches in version order. The current draft is marked. A successful preview adds a child automatically. A failed attempt creates no version. Select the star to add or remove a favorite, then try **Favorites only**. Choose **Compare** on two versions to see local creation time, status and mode side by side. Differing values are shaded. Select a version again to deselect it or clear both. Filtering preserves the selection. English is the default. Switching to Simplified Chinese keeps the comparison and any unsaved lyrics.
+
+打开已保存的草稿。「版本树」按版本号展示同一歌曲的多个根及各自的子分支，并标明当前草稿。成功试听会自动加入子版本，失败不产生版本。点击星标收藏或取消收藏，可用「只看收藏」筛选。分别点击两个版本的「对比」，并排查看本地创建时间、状态和模式，差异行有底色。再次点击已选版本取消选择，也可清空两个选择。筛选会保留对比项。默认英文，切换简体中文保留对比和未保存的歌词。
+
+- Apply migration `0010_version_favorites.sql` with the existing SQLx migrations. Each song has one owner. Existing and new versions start with `favorite=false`. / 随现有 SQLx 迁移应用 `0010_version_favorites.sql`。每首歌只有一个所有者，新旧版本默认均未收藏。
+- `GET /api/songs/{song_id}/version-tree?limit=100&offset=0` returns metadata only, ordered by `version_number`. The client reads consecutive pages before grouping by `parent_version_id`. No lyrics, provider params or audio are fetched for comparison. / 鉴权后按版本号升序返回元数据。前端顺序读完分页后按父版本 ID 分组。对比不请求歌词、供应商参数或音频。
+- `status` and `mock` come from the linked job. Drafts and manual versions have nulls for both and display **Not generated**. Older previews default to simulation. Only an explicit non-mock provider on the job shows **Live**. S10b still runs locally. / 状态和模式来自关联任务。草稿与手动版本的这两个字段均为空，显示「未生成」。旧试听默认模拟，仅任务明确记录非模拟供应商时显示「真实」。S10b 仍只在本地运行。
+- `PUT /api/versions/{version_id}/favorite` accepts only `{"favorite":true}` or `{"favorite":false}`. Repeated writes return 204. Both routes require authentication (401) and return 404 for missing or inaccessible resources. Favorites do not change lyrics, revision numbers, jobs or credits. / 用布尔值幂等设置收藏或取消，重复写入返回 204。两接口均需鉴权（401），不存在或无权访问均为 404。收藏不影响歌词、修订号、任务或积分。
+
+Run the offline web tests from the repository root. Rust integration tests in `server/src/integration/{catalog,generations}.rs` require a separate disposable PostgreSQL database for database assertions. / 在项目根目录串行运行前端离线测试。上述 Rust 集成测试中的数据库断言需使用独立临时 PostgreSQL 库。
+
+```sh
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/*.test.mjs
+cargo check --workspace --offline --locked -j 1
+cargo test --workspace --offline --locked -j 1 --no-run
+```

@@ -3,7 +3,7 @@ import type { FormEvent } from 'react'
 import { Load, message, useAction, useWorkspaceApi } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import type { AuthSession } from './auth'
-import { draft, emptyFilters, kinds, listPath, pageSize, searchFilters } from './inspirations'
+import { draft, emptyFilters, kinds, listPath, pageSize, searchFilters, searchFormKey } from './inspirations'
 import type { Analysis, Filters, InboxRoute, Inspiration, Kind } from './inspirations'
 import './inspirations.css'
 
@@ -95,7 +95,7 @@ function Inbox({ api, navigate, filters, set }: {
         <h1>灵感收集箱</h1>
         <button className="primary-button" onClick={() => navigate('/inspirations/new')}><span aria-hidden="true">＋ </span>新建灵感</button>
       </div>
-      <Search key={`search:${url}`} filters={filters} set={set} />
+      <Search key={searchFormKey(filters)} filters={filters} set={set} />
       {filtered && <button className="text-button" onClick={() => set(emptyFilters)}>清除筛选 ×</button>}
       <Load<Inspiration[]> loading="正在读取灵感…" key={url} api={api} url={url}>
         {items => <>

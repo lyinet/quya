@@ -106,6 +106,14 @@ fn openapi_declares_catalog_security_and_payloads() {
             assert_eq!(reference, &format!("#/components/schemas/{model}"));
         }
     }
+    for (path, method, status) in [
+        ("/api/songs/{song_id}/version-tree", "get", "200"),
+        ("/api/versions/{version_id}/favorite", "put", "204"),
+    ] {
+        let operation = &doc["paths"][path][method];
+        assert_eq!(operation["security"], json!([{"bearerAuth": []}]));
+        assert!(operation["responses"][status].is_object());
+    }
     assert_eq!(
         doc["components"]["schemas"]["NewVersion"]["properties"]["genes"]["type"],
         "object"
@@ -200,6 +208,7 @@ async fn catalog_create_read_list_validate_and_isolate_users() {
             json!({"params":[]}),
             json!({"genes":null}),
             json!({"cost_credits":3}),
+            json!({"favorite":true}),
             json!({"params":{"nested":"\u{0000}"}}),
         ] {
             request(&app, &access, &versions, Some(payload), S::BAD_REQUEST).await;
@@ -232,7 +241,45 @@ async fn catalog_create_read_list_validate_and_isolate_users() {
             json!([v])
         );
 
-        for path in [&project, &songs, &song, &versions, &version] {
+        let tree = format!("{song}/version-tree");
+        let favorite = format!("{version}/favorite");
+        request(&app, "", &tree, None, S::UNAUTHORIZED).await;
+        let nodes = request(&app, &access, &tree, None, S::OK).await;
+        assert_eq!(nodes[0]["id"], root["id"]);
+        assert_eq!(nodes[1]["parent_version_id"], root["id"]);
+        assert_eq!(nodes[1]["created_at"], v["created_at"]);
+        assert_eq!(nodes[1]["is_draft"], false);
+        assert_eq!(nodes[1]["favorite"], false);
+        assert!(nodes[1]["status"].is_null() && nodes[1]["mock"].is_null());
+        assert!(nodes[1].get("params").is_none() && nodes[1].get("genes").is_none());
+        let page = format!("{tree}?limit=1&offset=1");
+        assert_eq!(
+            request(&app, &access, &page, None, S::OK).await,
+            json!([nodes[1]])
+        );
+        for (auth, body, status) in [
+            ("", json!({"favorite":true}), S::UNAUTHORIZED),
+            (second.as_str(), json!({"favorite":true}), S::NOT_FOUND),
+            (access.as_str(), json!({"favorite":"true"}), S::BAD_REQUEST),
+            (
+                access.as_str(),
+                json!({"favorite":true,"user_id":owner}),
+                S::BAD_REQUEST,
+            ),
+            (access.as_str(), json!({}), S::BAD_REQUEST),
+        ] {
+            request_with_method(&app, auth, "PUT", &favorite, Some(body), status).await;
+        }
+        assert_eq!(request(&app, &access, &version, None, S::OK).await, v);
+        for state in [true, true, false] {
+            let body = json!({"favorite": state});
+            request_with_method(&app, &access, "PUT", &favorite, Some(body), S::NO_CONTENT).await;
+            let list = request(&app, &access, &tree, None, S::OK).await;
+            assert_eq!(list[0]["favorite"], false);
+            assert_eq!(list[1]["favorite"], state);
+        }
+        assert_eq!(request(&app, &access, &version, None, S::OK).await, v);
+        for path in [&project, &songs, &song, &versions, &version, &tree] {
             request(&app, &second, path, None, S::NOT_FOUND).await;
         }
         request(

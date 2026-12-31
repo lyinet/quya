@@ -87,9 +87,19 @@ impl Channels {
         Ok(routes)
     }
 
-    pub(crate) async fn music_route(conn: &mut PgConnection) -> Result<Option<Route>> {
+    pub(crate) async fn music_route(conn: &mut PgConnection) -> Result<Option<(Route, bool)>> {
         let routes = Self::candidates_on(conn, &["music".into()]).await?;
-        Ok(choose(&routes, &mut rand::thread_rng()).cloned())
+        let Some(route) = choose(&routes, &mut rand::thread_rng()).cloned() else {
+            return Ok(None);
+        };
+        // Ask the masked view for presence only. Never load credential bytes.
+        let has_key: bool = sqlx::query_scalar(
+            "SELECT api_key_masked IS NOT NULL FROM channel_overview WHERE id = $1",
+        )
+        .bind(route.channel_id)
+        .fetch_one(conn)
+        .await?;
+        Ok(Some((route, has_key)))
     }
 
     pub async fn select_route(&self, capabilities: &[String]) -> Result<Option<Route>> {

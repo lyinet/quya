@@ -1,18 +1,86 @@
 import type { RequestApi } from './WorkspaceApi'
 import type { Draft } from './drafts'
+import type { Language } from './language'
 
 type Progress = {
   status: 'queued' | 'running' | 'succeeded' | 'failed'
   attempts: number
+  error_code: string | null
 }
 
 export interface Generation extends Progress {
   id: string
   revision: number
+  mock: boolean
+  mock_reason: string | null
   cost_credits: number
   version_id: string | null
   version_number: number | null
   audio_url: string | null
+}
+
+export const providerCopy = {
+  en: {
+    simulation: 'Simulation mode',
+    no_route: 'No music channel is available.',
+    missing_key: 'No provider key is configured.',
+    invalid_config: 'The music channel configuration is invalid.',
+    offline: 'Live generation is disabled.',
+    provider_auth: 'Provider authentication failed.',
+    provider_rate_limited: 'The provider’s request limit was reached.',
+    provider_timeout: 'The provider timed out.',
+    provider_unavailable: 'The provider is unavailable.',
+    provider_pending: 'The provider has not finished yet.',
+    invalid_input: 'The generation request is invalid.',
+    unsupported_kind: 'This job type is unsupported.',
+    lease_expired: 'The worker timed out.',
+    attempts_exhausted: 'No retry attempts remain.',
+    artifact_unavailable: 'The preview could not be saved.',
+    cost_overflow: 'The generation cost exceeds the supported limit.',
+    invalid_output: 'The provider returned an invalid preview.',
+  },
+  zh: {
+    simulation: '模拟模式',
+    no_route: '暂无可用的音乐渠道。',
+    missing_key: '未配置供应商密钥。',
+    invalid_config: '音乐渠道配置无效。',
+    offline: '当前未启用真实生成。',
+    provider_auth: '供应商鉴权失败。',
+    provider_rate_limited: '已达到供应商请求频率上限。',
+    provider_timeout: '供应商响应超时。',
+    provider_unavailable: '供应商服务暂不可用。',
+    provider_pending: '供应商尚未完成生成。',
+    invalid_input: '生成请求参数无效。',
+    unsupported_kind: '暂不支持此任务类型。',
+    lease_expired: '任务执行超时。',
+    attempts_exhausted: '已达到重试次数上限。',
+    artifact_unavailable: '无法保存试听音频。',
+    cost_overflow: '生成费用超出支持范围。',
+    invalid_output: '供应商返回的试听结果无效。',
+  },
+} as const
+
+const fallbackReasons = ['no_route', 'missing_key', 'invalid_config', 'offline'] as const
+type FallbackReason = typeof fallbackReasons[number]
+
+function isReason(code: string): code is FallbackReason {
+  return fallbackReasons.some(reason => reason === code)
+}
+
+function isJobError(code: string): code is Exclude<keyof typeof providerCopy.en, FallbackReason | 'simulation'> {
+  return code !== 'simulation' && !isReason(code) && Object.hasOwn(providerCopy.en, code)
+}
+
+// Only render known codes. Old S10a jobs have no reason and are simulations.
+export function previewNotice(job?: Pick<Generation, 'mock' | 'mock_reason' | 'error_code'>, lang: Language = 'en') {
+  const copy = providerCopy[lang]
+  const reason = job?.mock_reason
+  const error = job?.error_code
+  const detail = reason && isReason(reason) ? copy[reason] : ''
+  return {
+    mode: job?.mock === false ? '' : [copy.simulation, detail].filter(Boolean).join(' · '),
+    error: typeof error === 'string' && isJobError(error) ? copy[error] : '',
+  }
 }
 
 export function generationPayload(draft: Pick<Draft, 'id' | 'revision'>, previous?: Generation) {

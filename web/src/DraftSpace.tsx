@@ -9,6 +9,7 @@ import type { Direction, ProducerRoute } from './producers'
 import { useText } from './locale'
 import { GenerationPanel } from './GenerationPanel'
 import './drafts.css'
+import { VersionTree } from './VersionTree'
 
 type Navigate = (route: ProducerRoute | DraftRoute) => void
 
@@ -82,6 +83,7 @@ type EditorProps = { api: RequestApi, navigate: Navigate } & (
 export function DraftEditor({ api, navigate, draft, source, back }: EditorProps) {
   const t = useText()
   const [saved, setSaved] = useState(draft)
+  const [latest, setLatest] = useState<number | null>(null)
   const [id] = useState(() => draft?.id ?? crypto.randomUUID())
   const [project, setProject] = useState<Option | null>(null)
   const [song, setSong] = useState<Option | null>(null)
@@ -172,7 +174,7 @@ export function DraftEditor({ api, navigate, draft, source, back }: EditorProps)
             <summary>{t('Direction', '创作方向')} · {item.title}</summary>
             <DirectionDetails item={item} />
           </details>
-          {saved && <GenerationPanel key={saved.revision} api={api} draft={saved} dirty={dirty} />}
+          {saved && <GenerationPanel key={saved.revision} api={api} draft={saved} dirty={dirty} onVersion={setLatest} />}
         </aside>
         <section className="draft-paper" aria-label={t('Lyrics', '歌词')}>
           <div className="draft-line">
@@ -215,6 +217,8 @@ export function DraftEditor({ api, navigate, draft, source, back }: EditorProps)
           {error && <p role="alert" className="form-error">{error}</p>}
         </section>
       </fieldset>
+      {saved && <VersionTree key={saved.id} api={api} songId={saved.song_id}
+        currentId={saved.version_id} latest={latest} />}
     </form>
   )
 }

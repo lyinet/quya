@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { followGeneration, generationPayload } from '../src/generations.ts'
+import { readFileSync } from 'node:fs'
+import { URL } from 'node:url'
+import { followGeneration, generationPayload, previewNotice, providerCopy } from '../src/generations.ts'
 
 const { AbortController, ReadableStream, TextEncoder } = globalThis
 
@@ -16,8 +18,8 @@ test('generation targets only the saved revision, with explicit retries for fail
   assert.deepEqual(generationPayload(draft, { id, status: 'failed' }), { ...body, retry_of: id })
 })
 
-function frame(status, attempts, job = id) {
-  return 'event: job\r\ndata: ' + JSON.stringify({ job_id: job, status, attempts }) + '\r\n\r\n'
+function frame(status, attempts, job = id, errorCode = null) {
+  return 'event: job\r\ndata: ' + JSON.stringify({ job_id: job, status, attempts, error_code: errorCode }) + '\r\n\r\n'
 }
 
 function bytes(data, size) {
@@ -63,4 +65,66 @@ test('a dropped stream can reconnect and retrieve a failure without another subm
   await assert.rejects(watch, TypeError)
   assert.equal((await watch()).status, 'failed')
   assert.equal(tries, 2)
+})
+
+// Read the production arms, excluding Rust fixtures. Fail on unrecognised
+// mappings so changing the implementation cannot silently shrink coverage.
+function rustSource(file) {
+  return readFileSync(new URL(`../../server/src/${file}.rs`, import.meta.url), 'utf8').split('#[cfg(test)]')[0]
+}
+
+function errorCodes(source, name) {
+  const body = source.split(`impl ${name} {`)[1].split('fn code(')[1].split('fn retryable(')[0]
+  const codes = [...body.matchAll(/=>\s*"([a-z_]+)"/g)].map(match => match[1])
+  const delegated = name === 'Failure' ? 1 : 0
+  if (delegated) assert.match(body, /Self::Provider\(error\)\s*=>\s*error\.code\(\)/)
+  assert.ok(codes.length)
+  assert.equal(codes.length + delegated, body.match(/=>/g).length, name)
+  return codes
+}
+
+test('every backend fallback and provider or queue failure maps to exactly one localized field', () => {
+  const contract = rustSource('providers/contract')
+  const plan = contract.split('fn offline(')[1].split(/\}\s*;/)[0]
+  const reasons = [...plan.matchAll(/"([a-z_]+)"/g)].map(match => match[1])
+  assert.ok(reasons.length)
+  assert.equal(reasons.length, plan.match(/=>/g).length)
+  const errors = [...errorCodes(contract, 'ProviderError'), ...errorCodes(rustSource('jobs'), 'Failure')]
+  assert.deepEqual(Object.keys(providerCopy).sort(), ['en', 'zh'])
+  assert.equal(previewNotice().mode, 'Simulation mode')
+  assert.equal(previewNotice({ error_code: 'invalid_input' }).error, 'The generation request is invalid.')
+  for (const [lang, copy] of Object.entries(providerCopy)) {
+    assert.deepEqual(Object.keys(copy).sort(), ['simulation', ...reasons, ...errors].sort())
+    for (const value of Object.values(copy)) assert.match(value, lang === 'en' ? /[a-z]/i : /\p{Script=Han}/u)
+    for (const code of [...reasons, ...errors]) {
+      const job = { mock: true, mock_reason: code, error_code: code }
+      assert.deepEqual(previewNotice(job, lang), {
+        mode: reasons.includes(code) ? `${copy.simulation} · ${copy[code]}` : copy.simulation,
+        error: errors.includes(code) ? copy[code] : '',
+      }, `${lang} ${code}`)
+    }
+  }
+})
+
+test('simulation labels explain fallback, survive reload and never echo provider text', () => {
+  const job = { mock: true, mock_reason: 'missing_key', error_code: 'provider_auth' }
+  assert.equal(previewNotice(job).mode, 'Simulation mode · No provider key is configured.')
+  assert.deepEqual(previewNotice(job, 'zh'), { mode: '模拟模式 · 未配置供应商密钥。', error: '供应商鉴权失败。' })
+  assert.equal(previewNotice({ ...job, mock: false }).mode, '')
+  assert.equal(previewNotice({ mock: true, mock_reason: null }).mode, 'Simulation mode')
+  for (const value of ['unknown', 'constructor', '__proto__']) {
+    assert.deepEqual(previewNotice({ mock: true, mock_reason: value, error_code: value }),
+      { mode: 'Simulation mode', error: '' })
+  }
+})
+
+test('automatic retry clears the old error and final detail retains the simulation reason', async () => {
+  const errors = []
+  const api = async path => path.endsWith('/events')
+    ? bytes(frame('queued', 1, id, 'provider_rate_limited')
+      + frame('running', 2) + frame('succeeded', 2), 11)
+    : { id, mock: true, mock_reason: 'offline', status: 'succeeded' }
+  const job = await followGeneration(api, id, new AbortController().signal, event => errors.push(previewNotice(event).error))
+  assert.deepEqual(errors, [providerCopy.en.provider_rate_limited, ''])
+  assert.equal(previewNotice(job, 'zh').mode, '模拟模式 · 当前未启用真实生成。')
 })

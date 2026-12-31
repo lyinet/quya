@@ -6,34 +6,11 @@ use utoipa::ToSchema;
 
 use crate::domain::Inspiration;
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct Generated<T> {
-    pub output: T,
-    pub cost_credits: u32,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct Media {
-    pub content_type: &'static str,
-    pub bytes: Vec<u8>,
-}
-
-/// Never put raw upstream messages, request bodies or credentials in a job.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProviderError {
-    InvalidInput,
-    Unavailable,
-    Timeout,
-}
-
-pub type ProviderResult<T> = Result<Generated<T>, ProviderError>;
+mod contract;
+pub use contract::*;
 
 pub trait LlmProvider: Sync {
     fn generate_text(&self, prompt: &str) -> impl Future<Output = ProviderResult<String>> + Send;
-}
-
-pub trait MusicProvider: Sync {
-    fn generate_music(&self, prompt: &str) -> impl Future<Output = ProviderResult<Media>> + Send;
 }
 
 pub trait ImageProvider: Sync {
@@ -121,7 +98,42 @@ impl LlmProvider for MockProvider {
     }
 }
 
-pub(crate) const MOCK_MUSIC_COST: u32 = 5;
+/// Project only the required creative inputs from the immutable job snapshot.
+/// In particular, never forward session, owner, routing or billing metadata.
+pub(crate) fn preview_request(
+    id: uuid::Uuid,
+    snapshot: &str,
+) -> Result<MusicRequest, ProviderError> {
+    #[derive(serde::Deserialize)]
+    struct Snapshot {
+        provider: String,
+        source_revision: i32,
+        direction: crate::producers::Direction,
+        sections: Vec<crate::drafts::LyricSection>,
+    }
+
+    let data: Snapshot = serde_json::from_str(snapshot).map_err(|_| ProviderError::InvalidInput)?;
+    if data.provider != "mock"
+        || data.source_revision < 1
+        || !(1..=32).contains(&data.sections.len())
+        || data
+            .sections
+            .iter()
+            .any(|s| s.text.trim().is_empty() || s.text.chars().count() > 4000)
+    {
+        return Err(ProviderError::InvalidInput);
+    }
+    Ok(MusicRequest {
+        idempotency_key: id.to_string(),
+        revision: data.source_revision,
+        model: MOCK_MUSIC_MODEL.into(),
+        prompt: serde_json::json!({
+            "direction": data.direction,
+            "sections": data.sections,
+        })
+        .to_string(),
+    })
+}
 
 impl MusicProvider for MockProvider {
     async fn generate_music(&self, prompt: &str) -> ProviderResult<Media> {
@@ -182,6 +194,41 @@ impl ImageProvider for MockProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_projects_only_the_saved_creative_fields() {
+        use serde_json::{Value, json};
+        let id = uuid::Uuid::from_u128(42);
+        let mut snapshot = json!({
+            "provider": "mock", "route_model": "offline-demo", "source_revision": 2,
+            "session_id": "discard", "other": "discard",
+            "direction": {"title":"Orbit","genre":"pop","mood":"calm",
+                "instruments":["synth"],"vocals":"soft","perspective":"first"},
+            "sections":[{"kind":"verse","text":"Sample"},{"kind":"chorus","text":"测试"}]
+        });
+        let request = preview_request(id, &snapshot.to_string()).unwrap();
+        assert_eq!(request.idempotency_key, id.to_string());
+        assert_eq!(request.revision, 2);
+        assert_eq!(request.model, MOCK_MUSIC_MODEL);
+        assert_eq!(
+            serde_json::from_str::<Value>(&request.prompt).unwrap(),
+            json!({"direction":snapshot["direction"],"sections":snapshot["sections"]})
+        );
+        for (key, value) in [
+            ("source_revision", json!(0)),
+            ("provider", json!("unknown")),
+            ("sections", json!([])),
+            ("sections", json!([{"kind":"intro","text":"  "}])),
+        ] {
+            let old = snapshot[key].take();
+            snapshot[key] = value;
+            assert_eq!(
+                preview_request(id, &snapshot.to_string()).err(),
+                Some(ProviderError::InvalidInput)
+            );
+            snapshot[key] = old;
+        }
+    }
 
     #[tokio::test]
     async fn mock_produces_repeatable_lyrics_audio_and_image() {

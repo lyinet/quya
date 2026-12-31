@@ -67,6 +67,10 @@
 
 **S10a · [Mock preview / 模拟试听](docs/development.md#s10a)** — Open a saved draft and select **Generate preview**. Each saved revision can create one child version with a one-second test tone. The mock reserves 5 credits, charges on success and refunds on final failure. / 打开已保存的歌词草稿，点击「生成试听」。每个修订可生成一个带一秒测试音的子版本。预扣 5 积分，成功结算，最终失败全退。
 
+**S10b · [Music provider adapter / 音乐供应商适配层](docs/development.md#s10b)** — The preview panel shows **Simulation mode**. A missing provider key selects the local mock and the job records the reason. Even configured channels run locally in this slice. Retries check the previous attempt by job ID before submitting again. / 试听面板标明「模拟模式」。未配置供应商密钥时回退到本地模拟并记录原因。本阶段已配置的渠道也只在本地运行。自动重试先按任务 ID 查询上次结果，再决定是否重新提交。
+
+**S11a · [Version tree and favorites / 版本树与收藏](docs/development.md#s11a)** — Open a saved draft and scroll to **Version tree**. Follow each branch, star versions, filter by **Favorites only** or choose **Compare** on two versions to see creation time, status and simulation or live mode. Favorites stay with your account. / 打开已保存的草稿，在下方「版本树」查看父子分支，点击星标收藏或取消收藏，用「只看收藏」筛选。在任意两个版本上点击「对比」，查看创建时间、状态和模拟或真实模式。收藏随账号保存。
+
 管理员可通过 [S5 渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理) 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。
 
 后端还提供账户认证、项目与歌曲版本管理、[积分余额和流水查询](docs/development.md#6-s4-积分系统)。管理员充值、冻结、结算和退回通过内部服务调用。后续创作界面与生成链路见 [V1 路线图](docs/roadmap-v1.md)。

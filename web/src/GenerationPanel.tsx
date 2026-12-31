@@ -1,12 +1,12 @@
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useContext, useEffect, useEffectEvent, useState } from 'react'
 import { Load, useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import type { Draft } from './drafts'
-import { followGeneration, generationPayload } from './generations'
+import { followGeneration, generationPayload, previewNotice } from './generations'
 import type { Generation } from './generations'
-import { useText } from './locale'
+import { Locale, useText } from './locale'
 
-type Props = { api: RequestApi, draft: Draft, dirty: boolean }
+type Props = { api: RequestApi, draft: Draft, dirty: boolean, onVersion: (number: number) => void }
 
 export function GenerationPanel(props: Props) {
   const t = useText()
@@ -19,24 +19,30 @@ export function GenerationPanel(props: Props) {
   )
 }
 
-function Preview({ api, draft, dirty, initial }: Props & { initial?: Generation }) {
+function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: Generation }) {
   const t = useText()
   const [job, setJob] = useState(initial)
+  const notice = previewNotice(job, useContext(Locale))
   const [disconnected, setDisconnected] = useState(false)
   const [connection, setConnection] = useState(0)
   const { busy, error, run } = useAction()
   const active = job?.status === 'queued' || job?.status === 'running' ? job.id : null
+  // On reopen, the first job detail can already be newer than the tree.
+  const completed = job?.status === 'succeeded' ? job.version_number : null
+  useEffect(() => {
+    if (completed !== null) onVersion(completed)
+  }, [completed, onVersion])
   const watch = useEffectEvent((id: string, signal: AbortSignal) =>
-    followGeneration(api, id, signal, ({ status, attempts }) => {
-      if (!signal.aborted) setJob(prev => prev && { ...prev, status, attempts })
+    followGeneration(api, id, signal, ({ status, attempts, error_code }) => {
+      if (!signal.aborted) setJob(prev => prev && { ...prev, status, attempts, error_code })
+    }).then(final => {
+      if (!signal.aborted) setJob(final)
     }))
   useEffect(() => {
     if (!active) return
     const controller = new AbortController()
     const { signal } = controller
-    watch(active, signal).then(final => {
-      if (!signal.aborted) setJob(final)
-    }).catch(() => {
+    watch(active, signal).catch(() => {
       if (!signal.aborted) setDisconnected(true)
     })
     return () => controller.abort()
@@ -50,11 +56,17 @@ function Preview({ api, draft, dirty, initial }: Props & { initial?: Generation 
 
   return (
     <section className="draft-target generation">
-      <h2>{t('Mock preview', '模拟试听')}</h2>
-      <p>{t('One-second test tone · 5 credits', '一秒测试音 · 5 积分')}</p>
+      <h2>{t('Music preview', '音乐试听')}</h2>
+      {notice.mode && (
+        <div>
+          <strong className="generation-mode">{notice.mode}</strong>
+          <p>{t('One-second test tone · 5 credits', '一秒测试音 · 5 积分')}</p>
+        </div>
+      )}
       {dirty && <p>{t('Save your edits to preview the new revision.', '请先保存修改，再为新修订生成试听。')}</p>}
       <div role="status">
         {busy && t('Submitting…', '正在提交…')}
+        {!busy && (job?.status === 'queued' || job?.status === 'failed') && notice.error && <p>{notice.error}</p>}
         {!busy && job?.status === 'queued' && (job.attempts
           ? t('Waiting to retry…', '等待自动重试…') : t('Queued…', '排队中…'))}
         {!busy && job?.status === 'running' && t('Generating…', '正在生成…')}
@@ -103,6 +115,6 @@ function AudioPreview({ api, path }: { api: RequestApi, path: string }) {
     setFailed(false)
     setAttempt(attempt + 1)
   }}>{t('Reload audio', '重新加载音频')}</button>
-  return src ? <audio aria-label={t('Mock preview', '模拟试听')} controls src={src} />
+  return src ? <audio aria-label={t('Music preview', '音乐试听')} controls src={src} />
     : <p>{t('Loading audio…', '正在加载音频…')}</p>
 }
