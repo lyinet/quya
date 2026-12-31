@@ -109,6 +109,7 @@ fn openapi_declares_catalog_security_and_payloads() {
     for (path, method, status) in [
         ("/api/songs/{song_id}/version-tree", "get", "200"),
         ("/api/versions/{version_id}/favorite", "put", "204"),
+        ("/api/versions/{version_id}/release", "put", "204"),
         ("/api/versions/{version_id}/rating", "put", "204"),
         ("/api/blind-results/{round_id}", "put", "200"),
         ("/api/blind-results", "get", "200"),
@@ -119,6 +120,25 @@ fn openapi_declares_catalog_security_and_payloads() {
         assert!(operation["responses"][status].is_object());
     }
     let schemas = &doc["components"]["schemas"];
+    let release = &doc["paths"]["/api/versions/{version_id}/release"]["put"];
+    assert_eq!(
+        release["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/SetRelease"
+    );
+    for status in ["400", "401", "404"] {
+        assert!(release["responses"][status].is_object());
+    }
+    assert_eq!(schemas["SetRelease"]["required"], json!(["release"]));
+    assert_eq!(
+        schemas["SetRelease"]["properties"]["release"]["type"],
+        "boolean"
+    );
+    for schema in ["VersionNode", "SongVersion"] {
+        assert_eq!(
+            schemas[schema]["properties"]["is_release"]["type"],
+            "boolean"
+        );
+    }
     for field in ["blind_wins", "blind_total"] {
         for schema in ["VersionNode", "BlindScore"] {
             assert_eq!(schemas[schema]["properties"][field]["type"], "integer");
@@ -225,6 +245,8 @@ async fn catalog_create_read_list_validate_and_isolate_users() {
             json!({"genes":null}),
             json!({"cost_credits":3}),
             json!({"favorite":true}),
+            json!({"is_release":true}),
+            json!({"release":true}),
             json!({"rating":5}),
             json!({"satisfaction":5}),
             json!({"params":{"nested":"\u{0000}"}}),
@@ -369,6 +391,101 @@ async fn preview_pair(db: &sqlx::PgPool, owner: Uuid) -> (Uuid, Uuid, Uuid) {
         .unwrap();
     }
     (song.id, ids[0], ids[1])
+}
+
+#[tokio::test]
+async fn release_is_unique_per_song_idempotent_and_private() {
+    use StatusCode as S;
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        let (song, a, b) = preview_pair(&db, owner).await;
+        let (_, c, _) = preview_pair(&db, owner).await;
+        let (_, x, _) = preview_pair(&db, other).await;
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let access = issue_token(&state, owner, "access", 60).unwrap();
+        let second = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let tree = format!("/api/songs/{song}/version-tree");
+        let versions = format!("/api/songs/{song}/versions");
+        let path = |id: Uuid| format!("/api/versions/{id}/release");
+        let manual = request(&app, &access, &versions, Some(json!({})), S::CREATED).await;
+        assert_eq!(manual["is_release"], false);
+        let m: Uuid = serde_json::from_value(manual["id"].clone()).unwrap();
+        for body in [
+            json!({}),
+            json!([true]),
+            json!({"release":null}),
+            json!({"release":1}),
+            json!({"release":"true"}),
+            json!({"release":true,"user_id":owner}),
+        ] {
+            request_with_method(&app, &access, "PUT", &path(a), Some(body), S::BAD_REQUEST).await;
+        }
+        for (auth, id, release, status) in [
+            ("", a, true, S::UNAUTHORIZED),
+            (access.as_str(), Uuid::new_v4(), true, S::NOT_FOUND),
+            (second.as_str(), a, true, S::NOT_FOUND),
+            (access.as_str(), c, true, S::NO_CONTENT),
+            (second.as_str(), x, true, S::NO_CONTENT),
+            (access.as_str(), x, false, S::NOT_FOUND),
+        ] {
+            request_with_method(
+                &app,
+                auth,
+                "PUT",
+                &path(id),
+                Some(json!({"release":release})),
+                status,
+            )
+            .await;
+        }
+        request(&app, &second, &tree, None, S::NOT_FOUND).await;
+        for (id, release, expected) in [
+            (b, false, None),
+            (a, true, Some(a)),
+            (a, true, Some(a)),
+            (b, true, Some(b)),
+            (a, false, Some(b)),
+            (m, true, Some(m)),
+            (m, false, None),
+            (m, false, None),
+        ] {
+            request_with_method(
+                &app,
+                &access,
+                "PUT",
+                &path(id),
+                Some(json!({"release":release})),
+                S::NO_CONTENT,
+            )
+            .await;
+            for url in [&tree, &versions] {
+                let list = request(&app, &access, url, None, S::OK).await;
+                assert_eq!(list.as_array().unwrap().len(), 3);
+                for (index, version) in [a, b, m].into_iter().enumerate() {
+                    assert_eq!(list[index]["id"], json!(version));
+                    assert_eq!(list[index]["is_release"], expected == Some(version));
+                }
+            }
+        }
+        for (auth, id) in [(&access, c), (&second, x)] {
+            let detail = request(&app, auth, &format!("/api/versions/{id}"), None, S::OK).await;
+            assert_eq!(detail["is_release"], true);
+        }
+
+        // The database must protect the invariant even outside the API.
+        let err = sqlx::query("UPDATE song_versions SET is_release = TRUE WHERE song_id = $1")
+            .bind(song)
+            .execute(&db)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.as_database_error().unwrap().code().as_deref(),
+            Some("23505")
+        );
+    })
+    .await;
 }
 
 #[tokio::test]

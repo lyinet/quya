@@ -7,7 +7,7 @@ function versions(t) {
   const initial = [12, 34].map((number, index) => ({
     id: 'id-' + number, version_number: number, parent_version_id: index ? 'id-12' : null,
     created_at: '2026-02-03T04:05:06Z', is_draft: false, status: 'succeeded',
-    mock: true, favorite: !index, rating: index ? 2 : 4, blind_wins: 0, blind_total: 0,
+    mock: true, favorite: !index, is_release: false, rating: index ? 2 : 4, blind_wins: 0, blind_total: 0,
   }))
   // Deliberately reuse the same version IDs in otherwise independent test libraries.
   const libraries = new Map()
@@ -110,6 +110,13 @@ function versions(t) {
       signal.throwIfAborted()
     }
     if (state.failSave) throw new Error('Save failed')
+    if (field === 'release') {
+      const { release } = JSON.parse(body)
+      if (release) for (const item of nodes) item.is_release = false
+      node.is_release = release
+      if (state.loseReleaseReply) throw new TypeError()
+      return
+    }
     Object.assign(node, JSON.parse(body))
   }
   const show = () => ui.render(h(Locale.Provider, { value: state.lang }, h('form', null,
@@ -990,6 +997,127 @@ test('S19 recommendations follow confirmed scores across sorting, filtering, lan
   assert.doesNotMatch(container.textContent, /Recommended winner|%|NaN/)
   assert.ok(metadata().includes(scoreLabel + '0 / 00 / 0'))
   assert.deepEqual(state.writes, [])
+})
+
+function releases(container, badge = 'Release') {
+  return container.findAll('OL').at(-1).findAll('LI')
+    .filter(row => row.findAll('B').some(label => label.textContent === badge))
+    .map(row => row.findAll('STRONG')[0].textContent)
+}
+
+test('S20 promote beside the recommendation, keep the release when the leader changes or history clears', async t => {
+  const ui = versions(t)
+  const { state, show, compare, click, button, container, metadata } = ui
+  t.mock.method(Math, 'random', () => 0)
+  await show()
+  await compare()
+  const play = async choice => {
+    await hearBoth(ui)
+    await click(choice)
+    await click('Exit blind listening')
+  }
+  await play(chooseSecond)
+  await play(chooseSecond)
+  await play(chooseFirst)
+  assert.deepEqual(releases(container), [])
+  assert.match(button('Set as release V34').parentNode.textContent, /Recommended winner/)
+  const before = metadata()
+  await click('Set as release V34')
+  assert.deepEqual(state.writes, [['/api/versions/id-34/release', { release: true }]])
+  assert.deepEqual(releases(container), ['V34'])
+  assert.equal(metadata(), before)
+  await play(chooseFirst)
+  assert.match(button('Set as release V12').parentNode.textContent, /Recommended winner/)
+  assert.deepEqual(releases(container), ['V34'])
+  await click(recent)
+  await click(clearAll)
+  await click(confirmClear)
+  assert.doesNotMatch(container.textContent, /Recommended winner/)
+  assert.deepEqual(releases(container), ['V34'])
+  await click('Reload versions')
+  assert.deepEqual(releases(container), ['V34'])
+})
+
+test('S20 manual selection replaces a hidden release, preserves other songs and accounts, and clears in Chinese', async t => {
+  const { state, show, click, container, button } = versions(t)
+  await show()
+  assert.doesNotMatch(container.textContent, /Recommended winner/)
+  await click('Set as release V34')
+  await click('Favorites')
+  assert.deepEqual(releases(container), [])
+  await click('Set as release V12')
+  await click('All')
+  assert.deepEqual(releases(container), ['V12'])
+  assert.equal(button('Remove from favorites V12').getAttribute('aria-pressed'), 'true')
+  assert.equal(button('V12 · Rating 4/5').getAttribute('aria-pressed'), 'true')
+  state.songId = 'other'
+  await show()
+  assert.deepEqual(releases(container), [])
+  await click('Set as release V34')
+  state.songId = 'song'
+  state.account = 'two'
+  state.lang = 'zh'
+  await show()
+  assert.deepEqual(releases(container, '正式版'), [])
+  await click('设为正式版 V34')
+  assert.deepEqual(releases(container, '正式版'), ['V34'])
+  state.account = 'one'
+  await show()
+  assert.deepEqual(releases(container, '正式版'), ['V12'])
+  await click('取消正式版 V12')
+  await click('重新加载版本')
+  assert.deepEqual(releases(container, '正式版'), [])
+  assert.deepEqual(state.writes.at(-1), ['/api/versions/id-12/release', { release: false }])
+  state.songId = 'other'
+  await show()
+  assert.deepEqual(releases(container, '正式版'), ['V34'])
+  state.account = 'two'
+  state.songId = 'song'
+  await show()
+  assert.deepEqual(releases(container, '正式版'), ['V34'])
+})
+
+test('S20 lost reply and failed clear keep confirmed badges until an idempotent retry succeeds', async t => {
+  const { state, show, click, container } = versions(t)
+  await show()
+  await click('Set as release V12')
+  state.loseReleaseReply = true
+  await click('Set as release V34')
+  assert.match(container.textContent, /Unable to connect/)
+  assert.deepEqual(releases(container), ['V12'])
+  state.loseReleaseReply = false
+  await click('Set as release V34')
+  assert.deepEqual(state.writes[1], state.writes[2])
+  assert.doesNotMatch(container.textContent, /Unable to connect/)
+  await click('Reload versions')
+  assert.deepEqual(releases(container), ['V34'])
+  state.failSave = true
+  await click('Clear release V34')
+  assert.match(container.textContent, /Save failed/)
+  assert.deepEqual(releases(container), ['V34'])
+  state.failSave = false
+  await click('Clear release V34')
+  assert.deepEqual(releases(container), [])
+})
+
+test('S20 single pending release blocks competing choices and is discarded on account switch', async t => {
+  const { state, show, button, container } = versions(t)
+  await show()
+  const pending = Promise.withResolvers()
+  state.pendingWrite = pending.promise
+  await act(async () => {
+    button('Set as release V12').emit('click')
+    button('Set as release V34').emit('click')
+  })
+  assert.deepEqual(state.writes, [['/api/versions/id-12/release', { release: true }]])
+  assert.equal(button('Set as release V34').getAttribute('disabled'), '')
+  assert.equal(button('Reload versions').getAttribute('disabled'), '')
+  assert.deepEqual(releases(container), [])
+  state.account = 'two'
+  await show()
+  assert.equal(state.writeSignal.aborted, true)
+  await act(async () => pending.resolve())
+  assert.deepEqual(releases(container), [])
 })
 
 test('S18 scores and clear cover rounds older than the 20 visible results', async t => {

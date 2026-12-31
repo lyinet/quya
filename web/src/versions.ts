@@ -18,6 +18,7 @@ export interface VersionNode {
   status: Generation['status'] | null
   mock: boolean | null
   favorite: boolean
+  is_release: boolean
   rating: Rating | null
   blind_wins: number
   blind_total: number
@@ -82,6 +83,7 @@ export const versionCopy = {
     sort: 'Sort by', tree: 'Tree order', highest: 'Highest rating', lowest: 'Lowest rating',
     winRate: 'Blind win rate', recommended: 'Recommended winner',
     recommendationHint: 'Highest blind win rate among versions with at least 3 rounds.',
+    release: 'Release', setRelease: 'Set as release', clearRelease: 'Clear release',
     rating: 'Rating', unrated: 'Unrated', clearRating: 'Clear rating',
     favoriteStatus: 'Favorite', yes: 'Yes', no: 'No',
     favorite: 'Add to favorites', remove: 'Remove from favorites', assign: 'Set as',
@@ -116,6 +118,7 @@ export const versionCopy = {
     sort: '排序', tree: '版本树顺序', highest: '评分从高到低', lowest: '评分从低到高',
     winRate: '盲听胜率', recommended: '推荐胜者',
     recommendationHint: '在至少参加 3 场盲听的版本中胜率最高。',
+    release: '正式版', setRelease: '设为正式版', clearRelease: '取消正式版',
     rating: '评分', unrated: '未评分', clearRating: '清除评分',
     favoriteStatus: '收藏状态', yes: '已收藏', no: '未收藏',
     favorite: '收藏', remove: '取消收藏', assign: '设为',
@@ -249,13 +252,23 @@ export async function loadVersions(api: RequestApi, songId: string, signal: Abor
       `/api/songs/${songId}/version-tree?limit=${limit}&offset=${nodes.length}`, { signal },
     )
     nodes.push(...page)
-    if (page.length < limit) return nodes
+    if (page.length < limit) {
+      // A switch between page requests can put both choices in one snapshot.
+      if (nodes.filter(node => node.is_release).length > 1) throw new TypeError('Conflicting releases')
+      return nodes
+    }
   }
 }
 
 export function saveFavorite(api: RequestApi, id: string, favorite: boolean, signal: AbortSignal) {
   return api<void>(`/api/versions/${id}/favorite`, {
     method: 'PUT', signal, body: JSON.stringify({ favorite }),
+  })
+}
+
+export function saveRelease(api: RequestApi, id: string, release: boolean, signal: AbortSignal) {
+  return api<void>(`/api/versions/${id}/release`, {
+    method: 'PUT', signal, body: JSON.stringify({ release }),
   })
 }
 

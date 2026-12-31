@@ -51,6 +51,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/songs/{song_id}/version-tree", get(version_tree))
         .route("/versions/{version_id}", get(version))
         .route("/versions/{version_id}/favorite", put(set_favorite))
+        .route("/versions/{version_id}/release", put(set_release))
         .route("/versions/{version_id}/rating", put(set_rating))
         .route(
             "/blind-results",
@@ -259,6 +260,28 @@ async fn set_favorite(
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+struct SetRelease {
+    release: bool,
+}
+
+/// Select this song's release or clear only this version. 设为同曲唯一正式版，或仅取消此版本。
+#[utoipa::path(put, path = "/versions/{version_id}/release",
+    params(("version_id" = Uuid, Path)), request_body = SetRelease,
+    responses((status = 204, description = "Saved / 已保存"), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn set_release(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<SetRelease>,
+) -> Result<StatusCode, ApiError> {
+    repo.set_version_release(id(path)?, body(payload)?.release)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 struct SetRating {
     // An explicit null clears the rating. A missing field must fail.
     #[serde(deserialize_with = "Option::deserialize")]
@@ -434,14 +457,15 @@ impl Modify for BearerAuth {
 #[derive(OpenApi)]
 #[openapi(
     paths(projects, create_project, project, songs, create_song, song, versions, create_version, version,
-        version_tree, set_favorite, set_rating, blind_results, record_blind_result, clear_blind_results,
+        version_tree, set_favorite, set_release, set_rating,
+        blind_results, record_blind_result, clear_blind_results,
         drafts::list, drafts::detail, drafts::save, drafts::reuse,
         generations::submit, generations::detail, generations::audio,
         credit_balance, credit_ledger, job_events, inspirations::list, inspirations::create,
         inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze,
         producers::list, producers::detail, producers::chat, producers::directions),
     components(schemas(CreateProject, CreateSong, NewVersion, Project, Song, SongVersion,
-        VersionNode, SetFavorite, SetRating, SetBlindResult, BlindResult, BlindScore,
+        VersionNode, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,
         CreditAccount, CreditLedgerEntry, JobEvent, JobStatus)),
     modifiers(&BearerAuth, &InspirationPatchSchema)
 )]

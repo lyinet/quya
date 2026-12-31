@@ -170,7 +170,7 @@ impl Workspace {
         // Only a linked job can establish generation mode. Manual params are user input.
         sqlx::query_as(
             "SELECT v.id, v.version_number, v.parent_version_id, v.created_at, v.favorite,
-                    v.satisfaction AS rating,
+                    v.is_release, v.satisfaction AS rating,
                     COALESCE(b.blind_wins, 0) AS blind_wins,
                     COALESCE(b.blind_total, 0) AS blind_total,
                     EXISTS (SELECT 1 FROM lyrics l WHERE l.version_id = v.id
@@ -274,6 +274,42 @@ impl Workspace {
         .fetch_one(&self.db)
         .await?;
         Ok(())
+    }
+
+    pub async fn set_version_release(&self, id: Uuid, release: bool) -> Result<()> {
+        let mut tx = self.db.begin().await?;
+        // Serialize choices on the owned song. Read the old release in a separate
+        // statement so a waiting writer sees the previous commit under READ COMMITTED.
+        let song_id = sqlx::query_scalar::<_, Uuid>(
+            "SELECT s.id FROM songs s JOIN song_versions v ON v.song_id = s.id
+             WHERE s.user_id = $1 AND v.id = $2
+             FOR NO KEY UPDATE OF s FOR KEY SHARE OF v",
+        )
+        .bind(self.user_id)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if release {
+            sqlx::query(
+                "UPDATE song_versions SET is_release = FALSE
+                 WHERE song_id = $1 AND id <> $2 AND is_release",
+            )
+            .bind(song_id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        // Clearing an old choice must never unset a newer release.
+        sqlx::query(
+            "UPDATE song_versions SET is_release = $3
+             WHERE song_id = $1 AND id = $2 AND is_release <> $3",
+        )
+        .bind(song_id)
+        .bind(id)
+        .bind(release)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await
     }
 
     pub async fn set_version_rating(&self, id: Uuid, rating: Option<i16>) -> Result<()> {

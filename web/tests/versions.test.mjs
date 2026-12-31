@@ -3,7 +3,7 @@ import test from 'node:test'
 import { language } from '../src/language.ts'
 import {
   blindWinRate, comparisonReducer, emptyComparison, loadVersions, needsVersionRead, recommendedVersionId,
-  saveBlindResult, saveFavorite, saveRating, versionCopy, versionMetadata, versionOrders, versionRows, visibleVersionRows,
+  saveBlindResult, saveFavorite, saveRating, saveRelease, versionCopy, versionMetadata, versionOrders, versionRows, visibleVersionRows,
 } from '../src/versions.ts'
 
 function version(number, parent = null) {
@@ -118,6 +118,33 @@ test('favorite writes send only the requested boolean and failures propagate for
   await saveFavorite(api, 'id-2', true, signal)
   await saveFavorite(api, 'id-2', false, signal)
   assert.deepEqual(writes, [{ favorite: true }, { favorite: true }, { favorite: false }])
+})
+
+test('S20 never merges conflicting releases from pages read across a switch', async () => {
+  const signal = new globalThis.AbortController().signal
+  const firstPage = Array.from({ length: 100 }, (_, i) => version(i + 1))
+  firstPage[0].is_release = true
+  const lastPage = [{ ...version(101), is_release: true }]
+  const read = () => loadVersions(async url => url.endsWith('offset=0') ? firstPage : lastPage, 'song', signal)
+  await assert.rejects(read(), TypeError)
+  firstPage[0].is_release = false
+  const fresh = await read()
+  assert.deepEqual(fresh.filter(node => node.is_release).map(node => node.id), ['id-101'])
+})
+
+test('S20 release retries PUT the same explicit choice and never send an owner or song', async () => {
+  const signal = new globalThis.AbortController().signal
+  const writes = []
+  const api = async (url, options) => {
+    assert.equal(url, '/api/versions/id-2/release')
+    assert.equal(options.method, 'PUT')
+    assert.equal(options.signal, signal)
+    writes.push(JSON.parse(options.body))
+    if (writes.length === 1) throw new TypeError('offline')
+  }
+  await assert.rejects(saveRelease(api, 'id-2', true, signal), TypeError)
+  for (const choice of [true, false, false]) await saveRelease(api, 'id-2', choice, signal)
+  assert.deepEqual(writes, [true, true, false, false].map(release => ({ release })))
 })
 
 test('S18 confirms one complete, plausible score for each side in either order', async () => {

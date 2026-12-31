@@ -696,3 +696,30 @@ Run the synthetic version tests from the project root with local Web dependencie
 ```sh
 node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/versions.test.mjs web/tests/ui/versions.test.mjs
 ```
+
+<a id="s20"></a>
+
+### S20 · Choose a song’s release / 选择歌曲正式版
+
+1. In **Version tree**, click **Set as release** beside the [S19](#s19) **Recommended winner**. Every other version has the same action, even without a preview or blind results. The **Release** badge marks your private choice. It does not publish audio. / 在「版本树」中，点击 [S19](#s19)「推荐胜者」旁的「设为正式版」。其他版本也有相同操作，无需试听音频或盲听战绩。「正式版」徽标表示本账号的选择，不会公开音频。
+2. Selecting another version moves the badge, even if a filter hides the old choice. **Clear release** removes it. The tree shows only confirmed changes. If a reply is lost, repeat the action or use **Reload versions**. / 改选其他版本会移走旧徽标，即使旧版本被筛选隐藏也一样。点击「取消正式版」即可移除徽标。版本树只显示已确认的更改。若响应丢失，可重复操作或点击「重新加载版本」。
+3. A change in recommendation or clearing blind history leaves the release intact. Selecting a release keeps the A/B pair, favorites, ratings and draft unchanged. / 推荐胜者变化或清空盲听战绩不会改变正式版。选择正式版会保留 A/B 对比、收藏、评分和草稿。
+4. If a switch between page requests produces two release badges, the tree rejects the conflicting data. Use **Reload versions** to fetch a fresh list. / 如果分页读取期间切换正式版导致两页各有一个正式版，版本树会拒绝这批冲突数据。点击「重新加载版本」可重新获取列表。
+
+#### API and storage / 接口与存储
+
+- Send an authenticated `PUT /api/versions/{version_id}/release` with exactly `{"release":true}` to select or `{"release":false}` to clear that version. Both return `204`, including retries. Clearing an older version keeps the newer choice. / 登录后调用 `PUT /api/versions/{version_id}/release`，请求体只传 `{"release":true}` 设定，或 `{"release":false}` 取消指定版本。成功及重复请求均返回 `204`。取消旧版本不会清除新选择。
+- Invalid IDs or bodies return `400`, missing authentication returns `401`, and missing or inaccessible versions return `404`. The version tree, list and detail include the boolean `is_release`. / ID 或请求体无效返回 `400`，未认证返回 `401`，版本不存在或属于其他账号均返回 `404`。版本树、版本列表和详情均含布尔字段 `is_release`。
+- Migration `0012_version_release.sql` defaults all versions to false. A partial unique index allows at most one release per song. The server locks the owned song and switches versions in one transaction. / 迁移 `0012_version_release.sql` 将所有版本默认为非正式版。部分唯一索引保证每首歌至多一个正式版。服务端锁定本账号的歌曲，在同一事务中完成切换。
+
+#### S20 offline regression / S20 离线回归
+
+With dependencies cached, run from the project root. Before the last command, point `QUYA_TEST_DATABASE_URL` at a disposable, isolated PostgreSQL 14 database. `QUYA_RUN_DB_TESTS=1` makes a connection failure fail the test. / 依赖已缓存时，在项目根目录运行下列命令。执行最后一条前，需将 `QUYA_TEST_DATABASE_URL` 指向隔离、可丢弃的 PostgreSQL 14 测试库。`QUYA_RUN_DB_TESTS=1` 确保连接失败时测试报错。
+
+```sh
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/*.test.mjs web/tests/ui/*.test.mjs
+cargo test --offline --locked -j 1 --bin quya-server integration::catalog::openapi_declares_catalog_security_and_payloads -- --test-threads=1
+QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::catalog::release_is_unique_per_song_idempotent_and_private -- --test-threads=1
+```
+
+Use synthetic versions to verify promotion, manual switching, repeated writes, stale clears, account and song isolation, and retention of the last confirmed choice on failure. / 使用合成版本验证推荐胜者设定、手动切换、重复写入、取消旧选择、账号及歌曲隔离，并确认保存失败时仍显示原选择。

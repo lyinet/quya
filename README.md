@@ -109,6 +109,10 @@ If a save returns incomplete scores, the previous counts stay visible. **Retry s
 
 版本树默认按「版本树顺序」显示。选择「排序」→「盲听胜率」，可按胜场数除以总场次从高到低排列，未参赛版本排在最后。所有排序方式下，同曲至少参加 3 场盲听且胜率最高的版本都会标为「推荐胜者」。胜率相同时，版本号较小者优先。
 
+**S20 · [Choose a song’s release / 选择歌曲正式版](docs/development.md#s20)** — In **Version tree**, click **Set as release** beside the **Recommended winner** or on any version. The **Release** badge moves to your choice. Use **Clear release** to leave the song without a release. This choice is private to your account and survives changes to blind results.
+
+在「版本树」中，点击「推荐胜者」旁或任意版本上的「设为正式版」，「正式版」徽标会移到所选版本。点击「取消正式版」可让这首歌暂不指定正式版。选择仅对本账号可见，盲听战绩变化不会更改它。
+
 管理员可通过 [S5 渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理) 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。
 
 后端还提供账户认证、项目与歌曲版本管理、[积分余额和流水查询](docs/development.md#6-s4-积分系统)。管理员充值、冻结、结算和退回通过内部服务调用。后续创作界面与生成链路见 [V1 路线图](docs/roadmap-v1.md)。

@@ -38,6 +38,7 @@ pub struct SongVersion {
     pub parent_version_id: Option<Uuid>,
     pub generation_job_id: Option<Uuid>,
     pub favorite: bool,
+    pub is_release: bool,
     pub change_summary: String,
     #[schema(value_type = Object)]
     pub params: Value,
@@ -61,6 +62,7 @@ pub struct VersionNode {
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     pub favorite: bool,
+    pub is_release: bool,
     #[schema(required = true, minimum = 1, maximum = 5)]
     pub rating: Option<i16>,
     pub blind_wins: i64,

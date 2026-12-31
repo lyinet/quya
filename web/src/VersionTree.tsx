@@ -5,7 +5,7 @@ import { useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import {
   blindResultsUrl, blindWinRate, comparisonReducer, emptyComparison, loadVersions, needsVersionRead, recommendedVersionId,
-  saveBlindResult, saveFavorite, saveRating, sides,
+  saveBlindResult, saveFavorite, saveRating, saveRelease, sides,
   stars, versionCopy, versionFilters, versionMetadata, versionOrders, versionRows, visibleVersionRows,
 } from './versions'
 import type { BlindPick, BlindScore, Rating, VersionChange, VersionFilter, VersionOrder, VersionRead } from './versions'
@@ -80,7 +80,7 @@ function SongVersions({ api, songId, currentId, base, latest, allowReuse, onReus
   const loading = needsVersionRead(result, key, latest)
   const read = useEffectEvent((signal: AbortSignal) => loadVersions(api, songId, signal))
   useEffect(() => {
-    // A background read must not overwrite a confirmed result, rating or favorite.
+    // A background read must not overwrite a confirmed write.
     if (!loading || writing) return
     const controller = new AbortController()
     const { signal } = controller
@@ -151,6 +151,20 @@ function SongVersions({ api, songId, currentId, base, latest, allowReuse, onReus
     })
   }
 
+  function setRelease(id: string, release: boolean) {
+    void run(signal => saveRelease(api, id, release, signal), () => {
+      // The previous release may be hidden by a filter.
+      setResult(prev => {
+        if (!prev?.nodes) return prev
+        const nodes = prev.nodes.map(node => {
+          if (node.id === id) return { ...node, is_release: release }
+          return release && node.is_release ? { ...node, is_release: false } : node
+        })
+        return { ...prev, nodes }
+      })
+    })
+  }
+
   const snapshotKey = result?.snapshotKey
   const nodes = result?.nodes ?? []
   const recommendedId = recommendedVersionId(nodes)
@@ -211,25 +225,36 @@ function SongVersions({ api, songId, currentId, base, latest, allowReuse, onReus
             const expanded = allowReuse && reuseId === node.id
             const favoriteLabel = node.favorite ? copy.remove : copy.favorite
             const name = `V${node.version_number}`
+            const recommended = node.id === recommendedId
+            const releaseLabel = node.is_release ? copy.clearRelease : copy.setRelease
+            const releaseAction = (
+              <button type="button" aria-label={`${releaseLabel} ${name}`} disabled={busy || loading}
+                onClick={() => setRelease(node.id, !node.is_release)}>
+                {releaseLabel}
+              </button>
+            )
             const indent = showBranches ? Math.min(depth, 5) : 0
             return (
               <li key={node.id} style={{ paddingInlineStart: `calc(${indent} * var(--branch-step))` }}>
                 <div className={indent ? 'version-branch' : ''}>
                   <strong>{name}</strong> · {parent ? `${copy.parent} V${parent}` : copy.root}
                   {node.id === currentId && <b> · {copy.current}</b>}
+                  {node.is_release && <b className="version-release">{copy.release}</b>}
                   <p><time dateTime={node.created_at}>{meta.created}</time> · {meta.status} · {meta.mode}</p>
                   <p className="blind-score">
                     {copy.blindScore} · {meta.blindScore}
                     {rate !== null && <> · {rate.toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US',
                       { style: 'percent', maximumFractionDigits: 1 })}</>}
-                    {node.id === recommendedId && <b className="blind-recommendation" title={copy.recommendationHint}>
-                      {copy.recommended}
-                    </b>}
+                    {recommended && <>
+                      <b className="blind-recommendation" title={copy.recommendationHint}>{copy.recommended}</b>
+                      {releaseAction}
+                    </>}
                   </p>
                   <VersionRating name={name} rating={node.rating} disabled={busy || loading}
                     onChange={rating => update(node.id, { rating })} />
                 </div>
                 <div className="version-actions">
+                  {!recommended && releaseAction}
                   <button type="button" aria-label={`${favoriteLabel} ${name}`} title={favoriteLabel}
                     aria-pressed={node.favorite} disabled={busy || loading}
                     onClick={() => update(node.id, { favorite: !node.favorite })}>
