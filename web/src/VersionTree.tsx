@@ -6,6 +6,9 @@ import {
   loadVersions, needsVersionRead, saveFavorite, toggleComparison, versionCopy, versionMetadata, versionRows,
 } from './versions'
 import type { VersionNode, VersionRead } from './versions'
+import { ReusePanel } from './VersionReuse'
+import { reuseCopy } from './reuse'
+import type { ReuseChoice } from './reuse'
 import './versions.css'
 
 interface Props {
@@ -13,6 +16,8 @@ interface Props {
   songId: string
   currentId: string
   latest: number | null
+  allowReuse: boolean
+  onReuse: (choice: ReuseChoice) => void
 }
 
 function Comparison({ nodes }: { nodes: VersionNode[] }) {
@@ -37,9 +42,11 @@ function Comparison({ nodes }: { nodes: VersionNode[] }) {
   )
 }
 
-export function VersionTree({ api, songId, currentId, latest }: Props) {
+export function VersionTree({ api, songId, currentId, latest, allowReuse, onReuse }: Props) {
   const lang = useContext(Locale)
   const copy = versionCopy[lang]
+  const reuse = reuseCopy[lang]
+  const [reuseId, setReuseId] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState<VersionRead>()
   const [favorites, setFavorites] = useState(false)
@@ -84,6 +91,7 @@ export function VersionTree({ api, songId, currentId, latest }: Props) {
           {copy.refresh}
         </button>
       </div>
+      {!allowReuse && <p>{reuse.saveFirst}</p>}
       {loading && <p role="status">{copy.loading}</p>}
       {!loading && !result?.nodes && <p role="alert" className="form-error">{copy.loadFailed}</p>}
       {error && <p role="alert" className="form-error">{error}</p>}
@@ -100,6 +108,7 @@ export function VersionTree({ api, songId, currentId, latest }: Props) {
           {rows.map(({ node, depth, parent }) => {
             const meta = versionMetadata(node, lang)
             const active = ids.includes(node.id)
+            const expanded = allowReuse && reuseId === node.id
             const favoriteLabel = node.favorite ? copy.remove : copy.favorite
             const name = `V${node.version_number}`
             return (
@@ -118,7 +127,14 @@ export function VersionTree({ api, songId, currentId, latest }: Props) {
                     disabled={!active && ids.length === 2} onClick={() => setIds(prev => toggleComparison(prev, node.id))}>
                     {active ? copy.selected : copy.compare}
                   </button>
+                  <button type="button" aria-label={`${expanded ? reuse.close : reuse.open} ${name}`}
+                    aria-expanded={expanded} disabled={!allowReuse || busy || loading}
+                    onClick={() => setReuseId(expanded ? null : node.id)}>
+                    {expanded ? reuse.close : reuse.open}
+                  </button>
                 </div>
+                {expanded && <ReusePanel key={attempt} api={api} id={node.id} nodes={nodes}
+                  disabled={loading || busy} choose={onReuse} />}
               </li>
             )
           })}

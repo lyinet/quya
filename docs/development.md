@@ -449,3 +449,49 @@ node --experimental-strip-types --test --test-isolation=none --test-concurrency=
 cargo check --workspace --offline --locked -j 1
 cargo test --workspace --offline --locked -j 1 --no-run
 ```
+
+<a id="s12"></a>
+
+### S12 · Gene inheritance and chorus reuse / 基因继承与副歌复用
+
+1. Save any edits in the open draft. In **Version tree**, select **Reuse** on a draft, a completed preview or a manual version. English is the default. Switching to Simplified Chinese keeps the selection. / 先保存当前修改。在「版本树」对草稿、成功试听或手动版本点击「复用」。默认英文，切换简体中文保留选择。
+2. **Inherit genes** copies the available genre, mood, instruments, vocals and perspective. Missing fields and the direction title come from the open draft. Select **Chorus version** and **Chorus** to preview one section. For a chorus alone, turn inheritance off. For genes alone, choose **No chorus** and write a verse before saving. / 「继承基因」带入可用的曲风、情绪、乐器、演唱和视角，缺少的字段与方向标题沿用打开的草稿。选择「副歌来源版本」和「副歌」预览单个段落。仅需副歌时可关闭继承。仅需基因时选「不复用副歌」，填写空白主歌后再保存。
+3. **Start new draft** opens a separate editor in the same project and song by default. The destination can change. Move the copied chorus or add new sections. Save once before editing or removing that chorus. The source stays unchanged. Reopen the draft and use **Draft sources** to see the references and return to the base draft. / 「新建草稿」打开独立编辑器，默认沿用原项目和歌曲，可另选保存位置。可移动副歌或添加段落，首次保存后即可改写或移除副歌。原版本保持不变。重开后在「草稿来源」查看引用并返回基础草稿。
+
+#### API and persistence / 接口与持久化
+
+- Authenticated `GET /api/versions/{version_id}/reuse` returns `source` (version ID and number), `genes`, lyric `revision` and `choruses`. Each chorus carries its original zero-based `section_index` and exact `text`. The UI counts sections from one. Only `kind: "chorus"` qualifies. With no lyrics, the revision is null and the list is empty. The tree still loads metadata only. / 鉴权后返回版本引用、基因、歌词修订号与可复用副歌。仅取真正的副歌，保留在全篇中的原始下标（从 0 起，界面从 1 起）、空白和换行。无歌词时修订号为空、列表为空。版本树仍只加载元数据。
+- Fields come from `song_versions.genes`, then legacy `params.direction`, then top-level `params`. A manual `style` or `styles` can supply `genre`. Unknown and invalid fields are ignored. New drafts and successful previews save all five musical fields to the existing JSONB column. No migration, job or charge is required for reuse. / 依次读取版本基因、旧方向快照和参数顶层。手动版本的风格字段可补充曲风，忽略未知或无效字段。新草稿与成功试听将五项音乐字段写入现有 JSONB 列。复用无需迁移，不创建任务或扣费。
+- On initial `PUT /api/drafts/{new_uuid}` send `revision: 0`, the destination, the open draft’s `session_id`, the merged `direction` and `start.reuse`. Supply at least one of `genes` and `chorus`, using null for an unused choice. The fragment below combines genes from V2 and section 5 of V3. Include that exact chorus in `sections`. / 首次保存用新草稿 ID，修订为 0。在原有目标、会话与合并方向之外，增加下列 `start.reuse`。基因与副歌至少选一项，未选项传空值。示例取 V2 的基因和 V3 的第 5 段，提交段落必须含该副歌原文。
+
+```json
+{
+  "base_draft_id": "00000000-0000-4000-8000-000000000001",
+  "genes": { "version_id": "00000000-0000-4000-8000-000000000002", "version_number": 2 },
+  "chorus": {
+    "source": { "version_id": "00000000-0000-4000-8000-000000000003", "version_number": 3 },
+    "revision": 4,
+    "section_index": 4
+  }
+}
+```
+
+- The server checks ownership of the base draft, each source and the destination. Both sources must belong to the base song. The base supplies the session and the server recomputes the merged direction. / 服务端核对基础草稿、各来源与保存目标的归属。两个来源必须属于基础歌曲，会话取自基础草稿，合并后的方向由服务端重新计算。
+- Missing authentication returns 401. Missing or inaccessible resources return 404. Invalid references, choosing a chorus from a version without lyrics, and changing even the whitespace of the selected chorus return 400. A stale positive lyric revision, a changed direction or a conflicting retry returns 409. If the source changed, keep any new writing and reselect the section. / 未登录返回 401，资源不存在或无权访问返回 404。无效引用、从无歌词版本选择副歌或改动副歌原文（包括空白）返回 400。有效修订号过期、方向变化或重试冲突返回 409。来源更新后，请保留新写的内容并重新选择段落。
+- The same-song parent is the gene version, or the chorus version for chorus-only reuse. Another destination song gets a root. Validated references persist in `params.reuse` and draft detail `reuse`. Retry with the same UUID and identical body. Later edits send just the revision and sections. They retain the original attribution even after rewriting the chorus. / 同曲以基因版本为父节点，仅用副歌时以副歌版本为父节点。另存到其他歌曲时创建根版本。来源持久化到版本参数并随草稿详情返回。首次重试复用相同 UUID 与请求体。后续仅传修订和段落，改写后仍保留最初来源。
+
+#### Synthetic regression checks / 虚拟数据回归
+
+Run from the repository root with cached dependencies. The web tests cover independent drafts, exact section selection and bilingual source labels after reopening. The Rust unit tests check field fallback and distinguish invalid chorus references from stale revisions. / 在项目根目录使用本地缓存依赖串行执行。前端覆盖草稿独立性、指定副歌原文和重开后的双语来源。Rust 单测检查字段回退，区分无效副歌引用与修订冲突。
+
+```sh
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/reuse.test.mjs
+cargo test --offline --locked -j 1 --lib drafts::reuse::tests -- --test-threads=1
+```
+
+For the HTTP and persistence checks, point `QUYA_TEST_DATABASE_URL` at a disposable local PostgreSQL database. Each test gets a temporary schema. These checks include cross-account and cross-song rejection, retry after a source edit, reopening both references, and preview snapshots. / HTTP 与持久化回归需将 `QUYA_TEST_DATABASE_URL` 指向本地独立测试库，每项测试使用临时模式。覆盖拒绝跨账号和跨曲来源、来源编辑后重试、重开保留双来源及试听快照。
+
+```sh
+QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::drafts -- --test-threads=1
+QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::generations::submit_route_recover_snapshot_settle_replay_and_listen_once -- --test-threads=1
+```

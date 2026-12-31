@@ -48,3 +48,42 @@
   .version-actions { margin-inline-start: 0; }
   .version-tree button, .version-comparison :is(td, th) { padding: .5rem .4rem; font-size: .84rem; }
 }
+
+.version-reuse {
+  flex: 1 0 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .75rem;
+  padding: .9rem;
+  background: var(--bg);
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.version-reuse dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  margin-block: .65rem;
+  gap: .35rem 1rem;
+}
+.version-reuse dt { color: var(--muted); }
+.version-reuse label { display: grid; gap: .35rem; font-weight: 600; }
+.version-reuse select {
+  width: 100%;
+  min-width: 0;
+  padding: .55rem;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.version-reuse blockquote {
+  white-space: pre-wrap;
+  max-height: 9rem;
+  overflow: auto;
+  border-inline-start: 3px solid var(--focus-ink);
+  padding-inline-start: .8rem;
+}
+.version-reuse .primary-button { justify-self: start; }
+.draft-sources { gap: .6rem; font-size: .9rem; }
+.draft-section textarea[readonly] { color: var(--focus-ink); }

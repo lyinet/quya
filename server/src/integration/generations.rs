@@ -172,6 +172,14 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
         assert_eq!(json!(version.parent_version_id), saved["version_id"]);
         assert_eq!(version.generation_job_id, Some(id));
         assert_eq!(version.params["direction"], saved["direction"]);
+        let mut genes = saved["direction"].clone();
+        genes.as_object_mut().unwrap().remove("title");
+        assert_eq!(version.genes, genes);
+        let reuse_path = format!("/api/versions/{}/reuse", version.id);
+        let reusable = request(&app, &a, &reuse_path, None, S::OK).await;
+        assert_eq!(reusable["genes"], version.genes);
+        assert_eq!(reusable["choruses"], json!([{"section_index":1,"text":original["sections"][1]["text"]}]));
+        request(&app, &b, &reuse_path, None, S::NOT_FOUND).await;
         assert_eq!(version.params["route_model"], "demo");
         let tree = format!("/api/songs/{}/version-tree", saved["song_id"].as_str().unwrap());
         let nodes = request(&app, &a, &tree, None, S::OK).await;

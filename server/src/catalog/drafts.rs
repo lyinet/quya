@@ -1,6 +1,6 @@
 //! Authenticated lyric drafts / 登录后可用的歌词草稿。
 use axum::{Json, Router, http::StatusCode, routing::get};
-use quya_server::drafts::{Draft, DraftError, DraftSummary, SaveDraft};
+use quya_server::drafts::{Draft, DraftError, DraftSummary, SaveDraft, VersionReuse};
 use uuid::Uuid;
 
 use super::Session;
@@ -9,6 +9,7 @@ use crate::{ApiError, AppState, ErrorResponse};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/versions/{version_id}/reuse", get(reuse))
         .route("/drafts", get(list))
         .route("/drafts/{id}", get(detail).put(save))
 }
@@ -21,7 +22,7 @@ impl From<DraftError> for ApiError {
             DraftError::Changed => Self::new(
                 StatusCode::CONFLICT,
                 "draft_changed",
-                "Draft or direction changed / 草稿或创作方向已变更",
+                "Draft, direction or source changed / 草稿、创作方向或来源已变更",
             ),
         }
     }
@@ -58,4 +59,16 @@ pub(super) async fn save(
     payload: Payload<SaveDraft>,
 ) -> Result<Json<Draft>, ApiError> {
     Ok(Json(repo.save_draft(id(path)?, body(payload)?).await?))
+}
+
+/// Musical fields and numbered chorus sections. 可继承的音乐字段及带原段序号的副歌。
+#[utoipa::path(get, path = "/versions/{version_id}/reuse", params(("version_id" = Uuid, Path)),
+    responses((status = 200, body = VersionReuse), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn reuse(
+    Session(repo): Session,
+    path: Id,
+) -> Result<Json<VersionReuse>, ApiError> {
+    Ok(Json(repo.version_reuse(id(path)?).await?))
 }

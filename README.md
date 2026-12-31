@@ -71,6 +71,10 @@
 
 **S11a · [Version tree and favorites / 版本树与收藏](docs/development.md#s11a)** — Open a saved draft and scroll to **Version tree**. Follow each branch, star versions, filter by **Favorites only** or choose **Compare** on two versions to see creation time, status and simulation or live mode. Favorites stay with your account. / 打开已保存的草稿，在下方「版本树」查看父子分支，点击星标收藏或取消收藏，用「只看收藏」筛选。在任意两个版本上点击「对比」，查看创建时间、状态和模拟或真实模式。收藏随账号保存。
 
+**S12 · [Gene inheritance and chorus reuse / 基因继承与副歌复用](docs/development.md#s12)** — Choose **Reuse** in a saved draft’s **Version tree**. Inherit genre, mood, instruments, vocals and perspective, copy one exact chorus from any version of the same song, or do both. Select **Start new draft** and save to the same song or a new one. You can rewrite the chorus after the first save. The original stays unchanged. Reopen the draft to see both versions and the original section and revision under **Draft sources**.
+
+在已保存草稿的「版本树」点击「复用」。可继承曲风、情绪、乐器、演唱和视角，也可从同曲任一版本复制一段副歌原文，两者可同时使用。点击「新建草稿」，另存到原曲或新歌。首次保存后即可改写副歌，原版本保持不变。重开草稿后，「草稿来源」仍显示所选的两个版本及副歌的原始段落序号和修订号。
+
 管理员可通过 [S5 渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理) 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。
 
 后端还提供账户认证、项目与歌曲版本管理、[积分余额和流水查询](docs/development.md#6-s4-积分系统)。管理员充值、冻结、结算和退回通过内部服务调用。后续创作界面与生成链路见 [V1 路线图](docs/roadmap-v1.md)。

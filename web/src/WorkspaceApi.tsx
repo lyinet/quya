@@ -55,8 +55,8 @@ export function useWorkspaceApi({ session, setSession }: {
         throw new RequestError('Reopen the latest draft before generating.', '请重新打开最新草稿后再生成。')
       }
       if (response.status === 409 && url.startsWith('/api/drafts/')) {
-        throw new RequestError('The draft or direction has changed. Copy your edits before reopening it.',
-          '草稿或方向已更新。请先复制修改内容，再重新打开。')
+        throw new RequestError('The draft, direction or source has changed. Copy your edits before reopening the draft or choosing the source again.',
+          '草稿、方向或来源已更新。请先复制修改内容，再重新打开草稿或重新选择来源。')
       }
       if (response.status === 404) throw new RequestError('This item is unavailable.', '该内容不存在或无法访问。')
       throw new RequestError('Request failed. Check your input and try again.', await apiError(response))

@@ -3,32 +3,23 @@ import type { FormEvent, RefObject } from 'react'
 import type { AuthSession } from './auth'
 import { Load, useAction, useWorkspaceApi } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
-import { destination, draftPayload, kinds, moveSection, validSections } from './drafts'
+import { destination, draftPayload, kinds, moveSection, nextSection, validSections } from './drafts'
 import type { Draft, DraftRoute, DraftSummary, Section, Source } from './drafts'
-import type { Direction, ProducerRoute } from './producers'
-import { useText } from './locale'
+import type { ProducerRoute } from './producers'
+import { DirectionDetails } from './DirectionDetails'
+import { Locale, useText } from './locale'
 import { GenerationPanel } from './GenerationPanel'
 import './drafts.css'
 import { VersionTree } from './VersionTree'
+import { DraftSources } from './VersionReuse'
+import { reuseCopy, seedDraft } from './reuse'
+import type { DraftSeed, ReuseChoice } from './reuse'
 
 type Navigate = (route: ProducerRoute | DraftRoute) => void
 
 // The editor also lives inside a conversation, so its URL alone cannot tell
 // the app whether leaving would discard lyrics.
 export const DraftLeaveGuard = createContext<RefObject<(() => boolean) | null> | null>(null)
-
-export function DirectionDetails({ item }: { item: Direction }) {
-  const t = useText()
-  return (
-    <dl>
-      <dt>{t('Genre', '曲风')}</dt><dd>{item.genre}</dd>
-      <dt>{t('Mood', '情绪')}</dt><dd>{item.mood}</dd>
-      <dt>{t('Instruments', '乐器')}</dt><dd>{item.instruments.join(t(', ', '、'))}</dd>
-      <dt>{t('Vocals', '演唱')}</dt><dd>{item.vocals}</dd>
-      <dt>{t('Perspective', '视角')}</dt><dd>{item.perspective}</dd>
-    </dl>
-  )
-}
 
 type Option = { id: string, name?: string, title?: string }
 
@@ -80,17 +71,30 @@ type EditorProps = { api: RequestApi, navigate: Navigate } & (
   | { draft?: never, source: Source, back: () => void }
 )
 
-export function DraftEditor({ api, navigate, draft, source, back }: EditorProps) {
+export function DraftEditor(props: EditorProps) {
+  const [saved, setSaved] = useState(props.draft)
+  const [seed, setSeed] = useState<DraftSeed>()
+  const editor: EditorProps = seed
+    ? { api: props.api, navigate: props.navigate, source: seed.source, back: () => setSeed(undefined) }
+    : saved ? { api: props.api, navigate: props.navigate, draft: saved } : props
+  return <DraftForm key={seed ? 'reuse' : 'original'} {...editor} seed={seed} onSave={setSaved}
+    onReuse={choice => saved && setSeed(seedDraft(saved, choice))} />
+}
+
+function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, onReuse }: EditorProps & {
+  seed?: DraftSeed, onSave: (draft: Draft) => void, onReuse: (choice: ReuseChoice) => void
+}) {
   const t = useText()
-  const [saved, setSaved] = useState(draft)
+  const copy = reuseCopy[useContext(Locale)]
+  const reuse = saved?.reuse ?? seed?.source.reuse
   const [latest, setLatest] = useState<number | null>(null)
-  const [id] = useState(() => draft?.id ?? crypto.randomUUID())
-  const [project, setProject] = useState<Option | null>(null)
-  const [song, setSong] = useState<Option | null>(null)
+  const [id] = useState(() => saved?.id ?? crypto.randomUUID())
+  const [project, setProject] = useState<Option | null>(seed?.project ?? null)
+  const [song, setSong] = useState<Option | null>(seed?.song ?? null)
   const [name, setName] = useState('')
-  const item = (draft ?? source).direction
+  const item = (saved ?? source).direction
   const [title, setTitle] = useState(item.title)
-  const [sections, setSections] = useState<Section[]>(() => draft?.sections ?? [{kind: 'verse', text: ''}])
+  const [sections, setSections] = useState<Section[]>(() => saved?.sections ?? [seed?.section ?? {kind: 'verse', text: ''}])
   const [dirty, setDirty] = useState(false)
   const { run, busy, error } = useAction()
   const guard = useContext(DraftLeaveGuard)
@@ -140,22 +144,22 @@ export function DraftEditor({ api, navigate, draft, source, back }: EditorProps)
     }), next => {
       setDirty(false)
       if (!saved) navigate(`/drafts/${next.id}`)
-      else setSaved(next)
+      else onSave(next)
     })
   }
 
   return (
-    <form className="draft-editor" onSubmit={submit} onChange={() => setDirty(true)}>
+    <form className="draft-editor" onSubmit={submit}>
       <div className="draft-head">
         <div>
           <p>{saved ? `${saved.project_name} · V${saved.version_number}` : t('New lyric draft', '新歌词草稿')}</p>
           <h1 tabIndex={-1} ref={heading}>{saved?.song_title ?? item.title}</h1>
         </div>
         <button className="secondary-button" type="button" disabled={busy} onClick={leave}>
-          {back ? t('Back to directions', '返回创作方向') : t('All drafts', '全部草稿')}
+          {seed ? copy.back : back ? t('Back to directions', '返回创作方向') : t('All drafts', '全部草稿')}
         </button>
       </div>
-      <fieldset className="draft-layout" disabled={busy}>
+      <fieldset className="draft-layout" disabled={busy} onChange={() => setDirty(true)}>
         <aside>
           {!saved && <div className="draft-target">
             <Picker api={api} path="/api/projects" label={t('Project', '项目')} create={t('New project', '新建项目')}
@@ -174,6 +178,9 @@ export function DraftEditor({ api, navigate, draft, source, back }: EditorProps)
             <summary>{t('Direction', '创作方向')} · {item.title}</summary>
             <DirectionDetails item={item} />
           </details>
+          {reuse && <DraftSources reuse={reuse} open={saved ? () => {
+            if (mayLeave()) navigate(`/drafts/${reuse.base_draft_id}`)
+          } : undefined} />}
           {saved && <GenerationPanel key={saved.revision} api={api} draft={saved} dirty={dirty} onVersion={setLatest} />}
         </aside>
         <section className="draft-paper" aria-label={t('Lyrics', '歌词')}>
@@ -181,11 +188,13 @@ export function DraftEditor({ api, navigate, draft, source, back }: EditorProps)
             <h2>{t('Lyrics', '歌词')}</h2>
             <span>{sections.length} / 32 {t('sections', '段')}</span>
           </div>
-          {sections.map(({ kind, text }, i) => (
-            <div className="draft-section" key={i}>
+          {sections.map((section, i) => {
+            const { kind, text } = section
+            const locked = section === seed?.section
+            return <div className="draft-section" key={i}>
               <div className="draft-line">
                 <b>{String(i + 1).padStart(2, '0')}</b>
-                <select value={kind} aria-label={t('Section type', '段落类型') + ' ' + (i + 1)}
+                <select value={kind} disabled={locked} aria-label={t('Section type', '段落类型') + ' ' + (i + 1)}
                   onChange={e => patch(i, {kind: e.target.value as Section['kind']})}>
                   {Object.entries(kinds).map(([key, names]) => <option key={key} value={key}>{t(names[0], names[1])}</option>)}
                 </select>
@@ -193,17 +202,18 @@ export function DraftEditor({ api, navigate, draft, source, back }: EditorProps)
                   onClick={() => update(moveSection(sections, i, -1))}>↑</button>
                 <button type="button" aria-label={t('Move down', '下移') + ' ' + (i + 1)} disabled={i === sections.length - 1}
                   onClick={() => update(moveSection(sections, i, 1))}>↓</button>
-                <button type="button" aria-label={t('Remove section', '删除段落') + ' ' + (i + 1)} disabled={sections.length === 1}
+                <button type="button" aria-label={t('Remove section', '删除段落') + ' ' + (i + 1)} disabled={sections.length === 1 || locked}
                   onClick={() => update(sections.filter((_, index) => index !== i))}>×</button>
               </div>
-              <textarea required rows={4} value={text} onChange={e => patch(i, {text: e.target.value})}
+              {locked && <p>{copy.locked}</p>}
+              <textarea required={!locked} readOnly={locked} rows={4} value={text} onChange={e => patch(i, {text: e.target.value})}
                 placeholder={t('Write a line, then press Enter for the next…', '写下一句歌词，回车换行…')}
                 aria-label={t('Lyrics', '歌词') + ' ' + (i + 1)} />
-              <p className={text && !validSections([sections[i]]) ? 'form-error' : ''}>{[...text].length} / 4000</p>
+              <p className={text && !validSections([section]) ? 'form-error' : ''}>{[...text].length} / 4000</p>
             </div>
-          ))}
+          })}
           <button type="button" className="secondary-button" disabled={sections.length === 32}
-            onClick={() => update([...sections, {kind: sections.length === 1 ? 'chorus' : 'verse', text: ''}])}>
+            onClick={() => update([...sections, nextSection(sections)])}>
             ＋ {t('Add section', '添加段落')}
           </button>
           <div className="draft-footer">
@@ -218,7 +228,7 @@ export function DraftEditor({ api, navigate, draft, source, back }: EditorProps)
         </section>
       </fieldset>
       {saved && <VersionTree key={saved.id} api={api} songId={saved.song_id}
-        currentId={saved.version_id} latest={latest} />}
+        currentId={saved.version_id} latest={latest} allowReuse={!busy && !dirty} onReuse={onReuse} />}
     </form>
   )
 }

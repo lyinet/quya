@@ -10,6 +10,7 @@ use crate::{
     channels::ChannelError,
     credits::{self, CreditError, Operation},
     domain::{JobStatus, NewVersion},
+    drafts::Genes,
     providers::{MOCK_MUSIC_COST, MOCK_MUSIC_MODEL, PreviewPlan},
     repository::{Channels, Workspace},
 };
@@ -197,8 +198,8 @@ impl Workspace {
                     &NewVersion {
                         parent_version_id: Some(parent),
                         change_summary: "Mock preview / 模拟试听".into(),
+                        genes: json!(Genes::extract(&Value::Null, &params)),
                         params,
-                        genes: json!({}),
                     },
                 )
                 .await?;

@@ -1,3 +1,4 @@
+import type { DraftReuse } from './reuse'
 import type { Direction } from './producers'
 
 export type DraftRoute = '/drafts' | `/drafts/${string}`
@@ -30,6 +31,7 @@ export interface Section {
 export interface Source {
   session_id: string
   direction: Direction
+  reuse?: DraftReuse | null
 }
 
 export interface DraftSummary {
@@ -45,12 +47,18 @@ export interface Draft extends DraftSummary, Source {
   song_id: string
   version_id: string
   generation_id: string | null
+  reuse: DraftReuse | null
   sections: Section[]
 }
 
 export function validSections(sections: Section[]) {
   return sections.length > 0 && sections.length <= 32 && sections.every(({ kind, text }) =>
     Object.hasOwn(kinds, kind) && !!text.trim() && !text.includes('\0') && [...text].length <= 4000)
+}
+
+export function nextSection(sections: Section[]): Section {
+  const addChorus = sections.length === 1 && sections[0].kind !== 'chorus'
+  return { kind: addChorus ? 'chorus' : 'verse', text: '' }
 }
 
 export function moveSection<T>(items: T[], index: number, step: -1 | 1): T[] {

@@ -355,7 +355,7 @@ impl Modify for BearerAuth {
 #[derive(OpenApi)]
 #[openapi(
     paths(projects, create_project, project, songs, create_song, song, versions, create_version, version,
-        version_tree, set_favorite, drafts::list, drafts::detail, drafts::save,
+        version_tree, set_favorite, drafts::list, drafts::detail, drafts::save, drafts::reuse,
         generations::submit, generations::detail, generations::audio,
         credit_balance, credit_ledger, job_events, inspirations::list, inspirations::create,
         inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze,

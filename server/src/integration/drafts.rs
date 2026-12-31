@@ -1,3 +1,5 @@
+mod reuse;
+
 use axum::{Router, http::StatusCode as S};
 use quya_server::repository::Workspace;
 use serde_json::{Value, json};
@@ -242,6 +244,7 @@ fn draft_routes_require_auth_and_expose_structured_sections() {
     let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
     for (path, method) in [
         (LIST, "get"),
+        ("/api/versions/{version_id}/reuse", "get"),
         ("/api/drafts/{id}", "get"),
         ("/api/drafts/{id}", "put"),
     ] {
@@ -254,4 +257,18 @@ fn draft_routes_require_auth_and_expose_structured_sections() {
         doc["components"]["schemas"]["SaveDraft"]["properties"]["sections"]["maxItems"],
         32
     );
+    let reuse = &doc["paths"]["/api/versions/{version_id}/reuse"]["get"];
+    assert_eq!(
+        reuse["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/VersionReuse"
+    );
+    let schemas = &doc["components"]["schemas"];
+    for model in ["DraftStart", "Draft"] {
+        assert!(schemas[model]["properties"]["reuse"].is_object());
+    }
+    let properties = &schemas["VersionReuse"]["properties"];
+    for field in ["source", "genes", "revision", "choruses"] {
+        assert!(properties[field].is_object());
+    }
+    assert!(properties.get("song_id").is_none());
 }

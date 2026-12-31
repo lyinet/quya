@@ -1,4 +1,8 @@
 //! A stable draft ID names one editable lyric version across request retries.
+mod reuse;
+pub(crate) use reuse::Genes;
+pub use reuse::{DraftReuse, VersionReuse};
+
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{FromRow, PgConnection, types::Json};
@@ -36,6 +40,7 @@ pub struct LyricSection {
 pub struct DraftStart {
     session_id: Uuid,
     direction: Direction,
+    reuse: Option<DraftReuse>,
     project_id: Option<Uuid>,
     #[schema(min_length = 1, max_length = 120)]
     project_name: Option<String>,
@@ -69,6 +74,8 @@ pub struct Draft {
     session_id: Uuid,
     #[sqlx(json)]
     direction: Direction,
+    #[sqlx(json(nullable))]
+    reuse: Option<DraftReuse>,
     #[sqlx(json)]
     sections: Vec<LyricSection>,
 }
@@ -87,7 +94,7 @@ pub enum DraftError {
     Database(#[from] sqlx::Error),
     #[error("Invalid draft")]
     Invalid,
-    #[error("The draft or direction has changed")]
+    #[error("The draft, direction or source has changed")]
     Changed,
 }
 
@@ -110,6 +117,7 @@ impl DraftStart {
     fn matches(&self, draft: &Draft) -> bool {
         self.session_id == draft.session_id
             && self.direction == draft.direction
+            && self.reuse == draft.reuse
             && (self.project_id == Some(draft.project_id)
                 || self.project_name.as_deref().map(str::trim) == Some(draft.project_name.as_str()))
             && (self.song_id == Some(draft.song_id)
@@ -133,7 +141,8 @@ const DETAIL: &str =
             (SELECT j.id FROM generation_jobs j WHERE j.source_draft_id = l.draft_id
              AND j.user_id = s.user_id AND j.source_revision = l.revision
              ORDER BY j.created_at DESC, j.id DESC LIMIT 1) AS generation_id,
-            (v.params->>'session_id')::uuid AS session_id, v.params->'direction' AS direction, l.sections
+            (v.params->>'session_id')::uuid AS session_id, v.params->'direction' AS direction,
+            v.params->'reuse' AS reuse, l.sections
      FROM lyrics l JOIN song_versions v ON v.id = l.version_id
      JOIN songs s ON s.id = v.song_id JOIN projects p ON p.id = s.project_id
      WHERE s.user_id = $1 AND l.draft_id = $2";
@@ -197,7 +206,7 @@ impl Workspace {
             .await?;
         } else {
             let start = input.start.as_ref().ok_or(sqlx::Error::RowNotFound)?;
-            let version = self.start_draft(&mut tx, start).await?;
+            let version = self.start_draft(&mut tx, start, &input.sections).await?;
             // A UUID already used by another owner behaves like an inaccessible
             // resource. The transaction also rolls back any new project and song.
             sqlx::query(
@@ -224,20 +233,36 @@ impl Workspace {
         &self,
         conn: &mut PgConnection,
         start: &DraftStart,
+        sections: &[LyricSection],
     ) -> Result<Uuid, DraftError> {
-        // Hold the session until the immutable six-field snapshot is attached.
-        let cards = sqlx::query_scalar::<_, Option<Json<Vec<Direction>>>>(
-            "SELECT directions FROM producer_sessions WHERE user_id = $1 AND id = $2 FOR SHARE",
-        )
-        .bind(self.user_id)
-        .bind(start.session_id)
-        .fetch_one(&mut *conn)
-        .await?;
-        let direction = cards
-            .into_iter()
-            .flat_map(|cards| cards.0)
-            .find(|card| *card == start.direction)
-            .ok_or(DraftError::Changed)?;
+        let mut params = json!({"session_id":start.session_id, "direction":start.direction});
+        let parent_version_id = if let Some(reuse) = &start.reuse {
+            let (direction, song, parent) = reuse
+                .resolve(conn, self.user_id, start.session_id, sections)
+                .await?;
+            if direction != start.direction {
+                return Err(DraftError::Changed);
+            }
+            params["reuse"] = json!(reuse);
+            (start.song_id == Some(song)).then_some(parent)
+        } else {
+            // Hold the session until the immutable six-field snapshot is attached.
+            let cards = sqlx::query_scalar::<_, Option<Json<Vec<Direction>>>>(
+                "SELECT directions FROM producer_sessions WHERE user_id = $1 AND id = $2 FOR SHARE",
+            )
+            .bind(self.user_id)
+            .bind(start.session_id)
+            .fetch_one(&mut *conn)
+            .await?;
+            if !cards
+                .into_iter()
+                .flat_map(|cards| cards.0)
+                .any(|card| card == start.direction)
+            {
+                return Err(DraftError::Changed);
+            }
+            None
+        };
         let project = match start.project_id {
             Some(id) => id,
             None => {
@@ -278,10 +303,10 @@ impl Workspace {
                 conn,
                 song,
                 &NewVersion {
-                    parent_version_id: None,
-                    change_summary: direction.title.clone(),
-                    params: json!({"session_id":start.session_id,"direction":direction}),
-                    genes: json!({}),
+                    parent_version_id,
+                    change_summary: start.direction.title.clone(),
+                    genes: json!(Genes::extract(&serde_json::Value::Null, &params)),
+                    params,
                 },
             )
             .await?;
