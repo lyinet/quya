@@ -1,13 +1,14 @@
-import { useContext, useEffect, useEffectEvent, useState } from 'react'
+import { useContext, useEffect, useEffectEvent, useReducer, useState } from 'react'
 import { Locale } from './locale'
 import { useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import {
-  loadVersions, needsVersionRead, saveFavorite, toggleComparison, versionCopy, versionMetadata, versionRows,
+  comparisonReducer, emptyComparison, loadVersions, needsVersionRead, saveFavorite, sides,
+  versionCopy, versionMetadata, versionRows,
 } from './versions'
 import type { VersionNode, VersionRead } from './versions'
 import type { Direction } from './producers'
-import { VersionFusion } from './VersionFusion'
+import { VersionComparison } from './VersionComparison'
 import { ReusePanel } from './VersionReuse'
 import { reuseCopy } from './reuse'
 import type { ReuseChoice } from './reuse'
@@ -23,28 +24,6 @@ interface Props {
   onReuse: (choice: ReuseChoice) => void
 }
 
-function Comparison({ nodes }: { nodes: VersionNode[] }) {
-  const lang = useContext(Locale)
-  const copy = versionCopy[lang]
-  const values = nodes.map(node => versionMetadata(node, lang))
-  return (
-    <table className="version-comparison" aria-label={copy.comparison}>
-      <thead><tr>
-        <th scope="col">{copy.comparison}</th>
-        {nodes.map(node => <th scope="col" key={node.id}>V{node.version_number}</th>)}
-      </tr></thead>
-      <tbody>
-        {(['created', 'status', 'mode'] as const).map(key => (
-          <tr key={key} className={values[0][key] !== values[1][key] ? 'different' : undefined}>
-            <th scope="row">{copy[key]}</th>
-            {values.map((meta, i) => <td key={nodes[i].id}>{meta[key]}</td>)}
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  )
-}
-
 export function VersionTree({ api, songId, currentId, base, latest, allowReuse, onReuse }: Props) {
   const lang = useContext(Locale)
   const copy = versionCopy[lang]
@@ -53,7 +32,7 @@ export function VersionTree({ api, songId, currentId, base, latest, allowReuse, 
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState<VersionRead>()
   const [favorites, setFavorites] = useState(false)
-  const [ids, setIds] = useState<string[]>([])
+  const [selection, select] = useReducer(comparisonReducer, emptyComparison)
   const { busy, error, run } = useAction()
   const key = `${songId}:${attempt}`
   const loading = needsVersionRead(result, key, latest)
@@ -81,8 +60,10 @@ export function VersionTree({ api, songId, currentId, base, latest, allowReuse, 
   }
 
   const nodes = result?.nodes ?? []
-  const rows = versionRows(nodes).filter(({ node }) => !favorites || node.favorite)
-  const selected = ids.flatMap(id => nodes.filter(node => node.id === id))
+  const allRows = versionRows(nodes)
+  const rows = allRows.filter(({ node }) => !favorites || node.favorite)
+  const a = allRows.find(({ node }) => node.id === selection.A)
+  const b = allRows.find(({ node }) => node.id === selection.B)
   return (
     <section className="draft-target version-tree" aria-label={copy.title}>
       <div className="version-toolbar">
@@ -101,21 +82,16 @@ export function VersionTree({ api, songId, currentId, base, latest, allowReuse, 
       {result?.nodes && <>
         {!rows.length && <p role="status">{favorites ? copy.none : copy.empty}</p>}
         {nodes.length > 1 && <div className="version-toolbar">
-          <p role="status">{selected.length < 2 && copy.hint} {selected.map(n => `V${n.version_number}`).join(' ↔ ')}</p>
-          {selected.length > 0 && (
-            <button type="button" onClick={() => setIds([])}>{copy.clear}</button>
-          )}
+          <p role="status">
+            {(!a || !b) && copy.hint} {a && `A · V${a.node.version_number}`} {a && b && '↔'} {b && `B · V${b.node.version_number}`}
+          </p>
+          {(a || b) && <button type="button" onClick={() => select('clear')}>{copy.clear}</button>}
         </div>}
-        {selected.length === 2 && <>
-          <Comparison nodes={selected} />
-          <VersionFusion key={`${key}:${selected[0].id}:${selected[1].id}`} api={api}
-            firstId={selected[0].id} secondId={selected[1].id} base={base}
-            disabled={!allowReuse || busy || loading} choose={onReuse} />
-        </>}
+        {a && b && <VersionComparison key={`${result.key}:${a.node.id}:${b.node.id}`}
+          api={api} a={a} b={b} base={base} disabled={!allowReuse || busy || loading} choose={onReuse} />}
         <ol className="version-list">
           {rows.map(({ node, depth, parent }) => {
             const meta = versionMetadata(node, lang)
-            const active = ids.includes(node.id)
             const expanded = allowReuse && reuseId === node.id
             const favoriteLabel = node.favorite ? copy.remove : copy.favorite
             const name = `V${node.version_number}`
@@ -131,10 +107,15 @@ export function VersionTree({ api, songId, currentId, base, latest, allowReuse, 
                     aria-pressed={node.favorite} disabled={busy || loading} onClick={() => toggle(node)}>
                     <span aria-hidden="true">{node.favorite ? '★' : '☆'}</span> {favoriteLabel}
                   </button>
-                  <button type="button" aria-label={`${copy.compare} ${name}`} aria-pressed={active}
-                    disabled={!active && ids.length === 2} onClick={() => setIds(prev => toggleComparison(prev, node.id))}>
-                    {active ? copy.selected : copy.compare}
-                  </button>
+                  {nodes.length > 1 && sides.map(side => {
+                    const active = selection[side] === node.id
+                    const label = `${copy.assign} ${side}`
+                    return <button type="button" key={side} aria-label={`${label} · ${name}`} aria-pressed={active}
+                      disabled={selection[side === 'A' ? 'B' : 'A'] === node.id}
+                      onClick={() => select({ side, id: node.id })}>
+                      {active && <span aria-hidden="true">✓ </span>}{label}
+                    </button>
+                  })}
                   <button type="button" aria-label={`${expanded ? reuse.close : reuse.open} ${name}`}
                     aria-expanded={expanded} disabled={!allowReuse || busy || loading}
                     onClick={() => setReuseId(expanded ? null : node.id)}>

@@ -433,12 +433,12 @@ target/provider-contract --test-threads=1
 
 ### S11a · Version tree and favorites / 版本树与收藏
 
-Open a saved draft. **Version tree** shows all roots of that song, with child branches in version order. The current draft is marked. A successful preview adds a child automatically. A failed attempt creates no version. Select the star to add or remove a favorite, then try **Favorites only**. Choose **Compare** on two versions to see local creation time, status and mode side by side. Differing values are shaded. Select a version again to deselect it or clear both. Filtering preserves the selection. English is the default. Switching to Simplified Chinese keeps the comparison and any unsaved lyrics.
+Open a saved draft. **Version tree** shows all roots of that song, with child branches in version order. The current draft is marked. A successful preview adds a child automatically. A failed attempt creates no version. Select the star to add or remove a favorite, then try **Favorites only**. Set two versions as **A** and **B** to see local creation time, status and mode side by side. Differing values are shaded. Select a version again to deselect it or clear both. Filtering preserves the selection. English is the default. Switching to Simplified Chinese keeps the comparison and any unsaved lyrics.
 
-打开已保存的草稿。「版本树」按版本号展示同一歌曲的多个根及各自的子分支，并标明当前草稿。成功试听会自动加入子版本，失败不产生版本。点击星标收藏或取消收藏，可用「只看收藏」筛选。分别点击两个版本的「对比」，并排查看本地创建时间、状态和模式，差异行有底色。再次点击已选版本取消选择，也可清空两个选择。筛选会保留对比项。默认英文，切换简体中文保留对比和未保存的歌词。
+打开已保存的草稿。「版本树」按版本号展示同一歌曲的多个根及各自的子分支，并标明当前草稿。成功试听会自动加入子版本，失败不产生版本。点击星标收藏或取消收藏，可用「只看收藏」筛选。将两个不同版本分别设为 A、B，并排查看本地创建时间、状态和模式，差异行有底色。再次点击已选版本取消选择，也可清空两个选择。筛选会保留对比项。默认英文，切换简体中文保留对比和未保存的歌词。
 
 - Apply migration `0010_version_favorites.sql` with the existing SQLx migrations. Each song has one owner. Existing and new versions start with `favorite=false`. / 随现有 SQLx 迁移应用 `0010_version_favorites.sql`。每首歌只有一个所有者，新旧版本默认均未收藏。
-- `GET /api/songs/{song_id}/version-tree?limit=100&offset=0` returns metadata only, ordered by `version_number`. The client reads consecutive pages before grouping by `parent_version_id`. No lyrics, provider params or audio are fetched for comparison. / 鉴权后按版本号升序返回元数据。前端顺序读完分页后按父版本 ID 分组。对比不请求歌词、供应商参数或音频。
+- `GET /api/songs/{song_id}/version-tree?limit=100&offset=0` returns metadata only, ordered by `version_number`. The client reads consecutive pages before grouping by `parent_version_id`. Selecting both sides starts the separate [S15](#s15) reads. / 鉴权后按版本号升序返回元数据。前端顺序读完分页后按父版本 ID 分组。选齐两侧后另行发起 [S15](#s15) 读取。
 - `status` and `mock` come from the linked job. Drafts and manual versions have nulls for both and display **Not generated**. Older previews default to simulation. Only an explicit non-mock provider on the job shows **Live**. S10b still runs locally. / 状态和模式来自关联任务。草稿与手动版本的这两个字段均为空，显示「未生成」。旧试听默认模拟，仅任务明确记录非模拟供应商时显示「真实」。S10b 仍只在本地运行。
 - `PUT /api/versions/{version_id}/favorite` accepts only `{"favorite":true}` or `{"favorite":false}`. Repeated writes return 204. Both routes require authentication (401) and return 404 for missing or inaccessible resources. Favorites do not change lyrics, revision numbers, jobs or credits. / 用布尔值幂等设置收藏或取消，重复写入返回 204。两接口均需鉴权（401），不存在或无权访问均为 404。收藏不影响歌词、修订号、任务或积分。
 
@@ -460,7 +460,7 @@ cargo test --workspace --offline --locked -j 1 --no-run
 
 #### API and persistence / 接口与持久化
 
-- Authenticated `GET /api/versions/{version_id}/reuse` returns `source` (version ID and number), `genes`, lyric `revision` and `choruses`. Each chorus carries its original zero-based `section_index` and exact `text`. The UI counts sections from one. Only `kind: "chorus"` qualifies. With no lyrics, the revision is null and the list is empty. The tree still loads metadata only. / 鉴权后返回版本引用、基因、歌词修订号与可复用副歌。仅取真正的副歌，保留在全篇中的原始下标（从 0 起，界面从 1 起）、空白和换行。无歌词时修订号为空、列表为空。版本树仍只加载元数据。
+- Authenticated `GET /api/versions/{version_id}/reuse` returns `source` (version ID and number), `genes`, lyric `revision`, `choruses` and an optional [S15](#s15) `audio_url`. Each chorus carries its original zero-based `section_index` and exact `text`. The UI counts sections from one. Only `kind: "chorus"` qualifies. With no lyrics, the revision is null and the list is empty. The tree still loads metadata only. / 鉴权后返回版本引用、基因、歌词修订号、可复用副歌和 [S15](#s15) 可选的 `audio_url`。仅取真正的副歌，保留在全篇中的原始下标（从 0 起，界面从 1 起）、空白和换行。无歌词时修订号为空、列表为空。版本树仍只加载元数据。
 - Fields come from `song_versions.genes`, then legacy `params.direction`, then top-level `params`. A manual `style` or `styles` can supply `genre`. Unknown and invalid fields are ignored. New drafts and successful previews save all five musical fields to the existing JSONB column. No migration, job or charge is required for reuse. / 依次读取版本基因、旧方向快照和参数顶层。手动版本的风格字段可补充曲风，忽略未知或无效字段。新草稿与成功试听将五项音乐字段写入现有 JSONB 列。复用无需迁移，不创建任务或扣费。
 - On initial `PUT /api/drafts/{new_uuid}` send `revision: 0`, the destination, the open draft’s `session_id`, the merged `direction` and `start.reuse`. Supply at least one of `genes` and `chorus`, using null for an unused choice. The fragment below combines genes from V2 and section 5 of V3. Include that exact chorus in `sections`. / 首次保存用新草稿 ID，修订为 0。在原有目标、会话与合并方向之外，增加下列 `start.reuse`。基因与副歌至少选一项，未选项传空值。示例取 V2 的基因和 V3 的第 5 段，提交段落必须含该副歌原文。
 
@@ -500,14 +500,14 @@ QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integra
 
 ### S13 · Gene fusion / 基因融合
 
-1. Save any edits. In **Version tree**, click **Compare** on two distinct versions of this song in the desired order. Click **Fuse genes** under the comparison. Only then does the editor read their S12 snapshots. English is the default. Changing language keeps the selections. / 先保存修改。在「版本树」依次对同曲的两个不同版本点击「对比」，再点对比表下方的「基因融合」。此时才读取两份 S12 快照。默认英文，切换简体中文会保留选择。
-2. Choose a version or **Merge** for each row. **Fusion preview** updates as you choose. With two complete versions, genre and vocals start on the first, mood and perspective on the second, and instruments start merged. / 每行选一个版本或「合并」，「融合预览」会随选择更新。两个版本字段齐全时，曲风和演唱默认取先选版本，情绪和视角取后选版本，乐器默认合并。
-3. **Start fused draft** opens a separate draft with the original direction title, a fresh ID and an empty verse. Write lyrics and select **Save draft**. Saving to the same song makes the first selection the parent. Saving to another song creates a root. **Draft sources** shows both version numbers. Expand **Field sources** for the individual choices, even after editing and reopening. / 点击「用融合方向新建草稿」，保留方向标题，生成独立 ID 和空白主歌，写入歌词后点「保存草稿」。同曲以先选版本为父节点，另存到其他歌曲时创建根版本。改写并重开后，「草稿来源」仍显示两个版本号，展开「各字段来源」可查每项选择。
+1. Save any edits. In **Version tree**, set two distinct versions of this song as **A** and **B**. Click **Fuse genes** under the comparison to use the same two S12 snapshots. English is the default. Changing language keeps the selections. / 先保存修改。在「版本树」把同曲的两个不同版本分别设为 A 和 B，再点对比表下方的「基因融合」，复用对比时读取的两份 S12 快照。默认英文，切换简体中文会保留选择。
+2. Choose a version or **Merge** for each row. **Fusion preview** updates as you choose. With two complete versions, genre and vocals start on A, mood and perspective on B, and instruments start merged. / 每行选一个版本或「合并」，「融合预览」会随选择更新。两个版本字段齐全时，曲风和演唱默认取 A，情绪和视角取 B，乐器默认合并。
+3. **Start fused draft** opens a separate draft with the original direction title, a fresh ID and an empty verse. Write lyrics and select **Save draft**. Saving to the same song makes A the parent, even if you selected B first. Saving to another song creates a root. **Draft sources** shows both version numbers. Expand **Field sources** for the individual choices, even after editing and reopening. / 点击「用融合方向新建草稿」，保留方向标题，生成独立 ID 和空白主歌，写入歌词后点「保存草稿」。同曲始终以 A 为父节点，另存到其他歌曲时创建根版本。改写并重开后，「草稿来源」仍显示两个版本号，展开「各字段来源」可查每项选择。
 4. Fusion itself costs no credits and creates no job. **Generate preview** on the saved draft follows [S10a](#s10a) and [S10b](#s10b). A route without a key records `missing_key`. With no route the reason is `no_route`. Both use the local mock. Success costs 5 credits and adds a child with the fused snapshot and a one-second test tone. / 融合本身不扣积分，也不提交任务。保存后点击「生成试听」，沿用 S10a 和 S10b。渠道无密钥记录 `missing_key`，无可用渠道记录 `no_route`，均使用本地模拟供应商。成功后结算 5 积分，在融合草稿下新增一个保存融合快照和一秒测试音的子版本。
 
-**Base draft and sources / 基础草稿与来源** — If you open V1 and select V3 then V2, V1 remains the base (`base_draft_id`). V3 is the first source (`genes`) and the parent when saving to the same song. V2 is the second source (`fusion.source`). **Back to base draft** before the first save and **Open base draft** under **Draft sources** after saving both return to V1. S12 inheritance and chorus reuse keep **Back to source draft** and **Open source draft**.
+**Base draft and sources / 基础草稿与来源** — If you open V1 and set V3 as A and V2 as B, V1 remains the base (`base_draft_id`). V3 is the first source (`genes`) and the parent when saving to the same song. V2 is the second source (`fusion.source`). **Back to base draft** before the first save and **Open base draft** under **Draft sources** after saving both return to V1. S12 inheritance and chorus reuse keep **Back to source draft** and **Open source draft**.
 
-在 V1 中先选 V3 再选 V2，V1 仍是基础草稿（`base_draft_id`）。V3 是第一来源（`genes`），保存到同曲时为父节点。V2 是第二来源（`fusion.source`）。首次保存前点「返回基础草稿」，保存后在「草稿来源」点「打开基础草稿」，都回到 V1。S12 继承和副歌复用仍显示「返回来源草稿」和「打开来源草稿」。
+在 V1 中将 V3 设为 A、V2 设为 B，V1 仍是基础草稿（`base_draft_id`）。V3 是第一来源（`genes`），保存到同曲时为父节点。V2 是第二来源（`fusion.source`）。首次保存前点「返回基础草稿」，保存后在「草稿来源」点「打开基础草稿」，都回到 V1。S12 继承和副歌复用仍显示「返回来源草稿」和「打开来源草稿」。
 
 #### Field rules / 字段规则
 
@@ -574,4 +574,31 @@ The synthetic integration cases cover a keyless route, no route, the simulation 
 node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/generations.test.mjs web/tests/fusion.test.mjs
 QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::generations::fused_draft_previews_without_a_key -- --test-threads=1
 QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::generations::fused_draft_no_route_failure_refunds_and_retries_without_a_child -- --test-threads=1
+```
+
+<a id="s15"></a>
+
+### S15 · A/B version comparison / 版本 A/B 对比试听
+
+1. Open a saved draft. In **Version tree**, use **Set as A** and **Set as B** on any two different versions of the song. Either side can be first. Select the same side again to unset it or use that side on a third version to replace it. A version cannot occupy both sides. English is the default. Changing language or filtering favorites preserves the pair. / 打开已保存的草稿，在「版本树」把同曲的两个不同版本分别「设为 A」「设为 B」。可先选任一侧，再点已选按钮取消该侧，也可在第三个版本上直接替换一侧。同一版本不能自比。默认英文，切换简体中文或只看收藏都会保留选择。
+2. Compare the version numbers, source types, parent numbers or roots, creation times, statuses and modes. Each of the five fields shows **Same** or **Different**. Text is compared exactly. Instruments must match in order and value. Two missing values are the same. One missing value differs from a present value. Missing fields show **Not set** and never borrow from the open draft. / 并排查看版本号、来源类型、父版本号或根版本、创建时间、状态和模式。曲风、情绪、乐器、演唱、视角逐项标注「相同」或「不同」。文本精确匹配，乐器按顺序逐项比较。两侧都缺失算相同，只有一侧缺失算不同。缺失项显示「未设置」，不借用当前草稿的值。
+3. Click **Play A** or **Play B** to start that preview from the beginning. A side without audio shows **No preview**. If loading fails, retry that side. **Clear comparison** stops playback and restores the ordinary tree without changing the draft or favorites. / 点击「试听 A」或「试听 B」从头播放对应版本。没有音频的一侧显示「暂无试听音频」，加载失败可单独重试。「清除对比」停止播放并恢复普通版本树，草稿和收藏保持原状。
+
+The tree still loads metadata only. Once both sides are selected, the client reads the two authenticated `GET /api/versions/{version_id}/reuse` snapshots in A/B order. The table and fusion editor share them. A maps to `genes`, B to `fusion.source`. The server derives the optional `audio_url` from the linked generation job when the version has saved audio. Manual parameters cannot supply it. / 版本树仍只读取元数据。两侧选齐后按 A、B 顺序鉴权读取两份版本复用快照，对比表和融合编辑器共用。A 对应 `genes`，B 对应 `fusion.source`。版本有已保存音频时，服务端从关联生成任务构造可选的 `audio_url`，手动参数不能提供此地址。
+
+The comparison uses the same authenticated `GET /api/generations/{id}/audio` as **Music preview**. It loads each available clip once for the pair and switches one player between local blob URLs. Replacing or clearing the pair aborts pending reads and releases the URLs. Playback creates no job, version, credit hold or charge. / 对比和「音乐试听」使用同一鉴权音频接口。选齐后为各有音频的版本读取一次音频，以同一播放器切换本地 Blob 地址。替换或清除选择会取消未完成的读取并释放地址。回放不建任务或版本，不预扣或结算积分。
+
+#### S15 offline regression / S15 离线回归
+
+From the repository root, run the synthetic tests serially. They cover selection in either order, replacement, self-comparison rejection, parent labels, missing and ordered fields, playback switching, replay, cancellation and clearing. / 在仓库根目录串行执行合成回归，覆盖先选任一侧、替换、拒绝自比、父节点标签、缺项和乐器顺序、切换试听、重播、取消及清除。
+
+```sh
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/comparison.test.mjs web/tests/versions.test.mjs web/tests/fusion.test.mjs web/tests/generations.test.mjs
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/*.test.mjs
+```
+
+With cached Cargo dependencies and an isolated disposable PostgreSQL database, the generation integration test also checks the returned audio path, owner access and unchanged ledger after playback. / Cargo 依赖已缓存且有独立临时 PostgreSQL 库时，可额外验证音频路径、所属用户访问权限与回放前后账本不变。
+
+```sh
+QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::generations::submit_route_recover_snapshot_settle_replay_and_listen_once -- --test-threads=1
 ```

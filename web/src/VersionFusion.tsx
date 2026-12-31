@@ -4,15 +4,15 @@ import { fieldOptions, fusionCopy, geneFields, initialFusion, previewFusion } fr
 import { Locale } from './locale'
 import type { Direction } from './producers'
 import type { ReuseChoice, VersionReuse } from './reuse'
-import { Load } from './WorkspaceApi'
-import type { RequestApi } from './WorkspaceApi'
 
 interface Props {
+  first: VersionReuse
+  second: VersionReuse
   base: Direction
   choose: (choice: ReuseChoice) => void
 }
 
-function FusionEditor({ base, first, second, choose }: Props & { first: VersionReuse, second: VersionReuse }) {
+function FusionEditor({ base, first, second, choose }: Props) {
   const lang = useContext(Locale)
   const copy = fusionCopy[lang]
   const [fields, setFields] = useState(() => initialFusion(first, second))
@@ -55,20 +55,14 @@ function FusionEditor({ base, first, second, choose }: Props & { first: VersionR
   </>
 }
 
-export function VersionFusion({ api, firstId, secondId, disabled, ...props }: Props & {
-  api: RequestApi, firstId: string, secondId: string, disabled: boolean
-}) {
+export function VersionFusion({ disabled, ...props }: Props & { disabled: boolean }) {
   const copy = fusionCopy[useContext(Locale)]
   const [open, setOpen] = useState(false)
   return <>
     <button type="button" className="fusion-toggle" aria-expanded={open} disabled={disabled}
       onClick={() => setOpen(!open)}>{open ? copy.close : copy.open}</button>
     {open && <fieldset className="version-reuse" disabled={disabled} aria-label={copy.open}>
-      <Load<VersionReuse> api={api} url={`/api/versions/${firstId}/reuse`} loading={copy.load}>
-        {first => <Load<VersionReuse> api={api} url={`/api/versions/${secondId}/reuse`} loading={copy.load}>
-          {second => <FusionEditor {...props} first={first} second={second} />}
-        </Load>}
-      </Load>
+      <FusionEditor {...props} />
     </fieldset>}
   </>
 }

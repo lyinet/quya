@@ -131,6 +131,9 @@ pub struct Chorus {
 pub struct VersionReuse {
     source: VersionRef,
     genes: Genes,
+    /// Existing preview only. Never accept a playback URL from manual params.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_url: Option<String>,
     revision: Option<i32>,
     choruses: Vec<Chorus>,
     #[serde(skip)]
@@ -141,6 +144,7 @@ pub struct VersionReuse {
 struct Snapshot {
     song_id: Uuid,
     version_number: i32,
+    audio_job_id: Option<Uuid>,
     genes: Value,
     params: Value,
     revision: Option<i32>,
@@ -167,7 +171,8 @@ fn choruses(sections: Option<&Value>) -> Vec<Chorus> {
 async fn read_source(conn: &mut PgConnection, user: Uuid, id: Uuid) -> sqlx::Result<VersionReuse> {
     // Pin editable lyrics through the first save. Manual versions may have no lyrics.
     let row: Snapshot = sqlx::query_as(
-        "SELECT v.song_id, v.version_number, v.genes, v.params, l.revision, l.sections
+        "SELECT v.song_id, v.version_number, v.genes, v.params, l.revision, l.sections,
+                CASE WHEN v.audio_url IS NOT NULL THEN v.generation_job_id END AS audio_job_id
          FROM song_versions v JOIN songs s ON s.id = v.song_id
          LEFT JOIN LATERAL (
             SELECT revision, sections FROM lyrics WHERE version_id = v.id FOR SHARE
@@ -185,6 +190,7 @@ async fn read_source(conn: &mut PgConnection, user: Uuid, id: Uuid) -> sqlx::Res
         },
         song_id: row.song_id,
         genes: Genes::extract(&row.genes, &row.params),
+        audio_url: row.audio_job_id.map(crate::generations::audio_url),
         revision: row.revision,
         choruses: choruses(row.sections.as_ref()),
     })
@@ -356,6 +362,7 @@ mod tests {
         let mut version = VersionReuse {
             source: source(),
             genes: Genes::default(),
+            audio_url: None,
             revision: None,
             choruses: vec![],
             song_id: song,

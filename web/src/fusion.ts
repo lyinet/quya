@@ -17,7 +17,7 @@ export const fusionCopy = {
     open: 'Fuse genes', close: 'Close fusion', load: 'Loading musical genes…',
     genre: 'Genre', mood: 'Mood', instruments: 'Instruments', vocals: 'Vocals', perspective: 'Perspective',
     merge: 'Merge', base: 'Base draft', preview: 'Fusion preview', create: 'Start fused draft',
-    hint: 'The first version becomes the parent when saved to this song. The new draft starts with blank lyrics.',
+    hint: 'Version A becomes the parent when saved to this song. The new draft starts with blank lyrics.',
     sources: 'Choose two different versions with musical genes.',
     selection: 'Choose an available source for each field.',
     longText: 'Merged text exceeds 200 characters. Choose one version for this field.',
@@ -28,7 +28,7 @@ export const fusionCopy = {
     open: '基因融合', close: '关闭融合', load: '正在读取音乐基因…',
     genre: '曲风', mood: '情绪', instruments: '乐器', vocals: '演唱', perspective: '视角',
     merge: '合并', base: '基础草稿', preview: '融合预览', create: '用融合方向新建草稿',
-    hint: '保存到同曲时，先选的版本为父版本。新草稿的歌词为空。',
+    hint: '保存到同曲时，A 为父版本。新草稿的歌词为空。',
     sources: '请选择两个不同且含有音乐基因的版本。',
     selection: '请为每项字段选择可用的来源。',
     longText: '合并后超过 200 个字符，请为此项选择单个版本。',
@@ -36,6 +36,18 @@ export const fusionCopy = {
     origin: '各字段来源',
   },
 } as const
+
+export function compareGenes(a: VersionReuse['genes'], b: VersionReuse['genes']) {
+  return geneFields.map(key => {
+    const left = a[key]
+    const right = b[key]
+    // Compare list entries before formatting. A name may itself contain a comma.
+    const same = Array.isArray(left) && Array.isArray(right)
+      ? left.length === right.length && left.every((value, index) => value === right[index])
+      : left === right
+    return { key, left, right, same }
+  })
+}
 
 // Missing fields on legacy/manual versions only fall back to the open draft
 // when neither source can supply them.

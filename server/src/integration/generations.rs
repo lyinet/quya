@@ -225,6 +225,7 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
         let reuse_path = format!("/api/versions/{}/reuse", version.id);
         let reusable = request(&app, &a, &reuse_path, None, S::OK).await;
         assert_eq!(reusable["genes"], version.genes);
+        assert_eq!(reusable["audio_url"], audio);
         assert_eq!(reusable["choruses"], json!([{"section_index":1,"text":original["sections"][1]["text"]}]));
         request(&app, &b, &reuse_path, None, S::NOT_FOUND).await;
         assert_eq!(version.params["route_model"], "demo");
@@ -249,6 +250,7 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
         let bytes = read(&app, &a, &audio, "audio/wav").await;
         assert_eq!(&bytes[..4], b"RIFF");
         assert_eq!(bytes, store.read(id, 2).await.unwrap());
+        assert_eq!(ledger(&db, owner).await, (5,0,1,1,0));
         store.discard(id, 2).await.unwrap();
         std::fs::remove_dir(root).unwrap();
     }).await;

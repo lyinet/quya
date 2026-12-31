@@ -5,7 +5,7 @@ import { fieldOptions, fieldSources, fusionCopy, geneFields, initialFusion, prev
 import { generationPayload, previewNotice } from '../src/generations.ts'
 import { language } from '../src/language.ts'
 import { chooseReuse, draftNavigationLabels, draftSourceLabels, seedDraft } from '../src/reuse.ts'
-import { toggleComparison } from '../src/versions.ts'
+import { comparisonReducer, emptyComparison } from '../src/versions.ts'
 
 const base = {
   id: 'open', project_id: 'p', project_name: 'Lab', song_id: 's', song_title: 'Fixture',
@@ -26,9 +26,9 @@ const second = {
 const fields = initialFusion(first, second)
 const preview = (picks, a = first, b = second) => previewFusion(base.direction, a, b, picks)
 
-test('selection order determines the first source and the stable, trimmed instrument union', () => {
-  const ids = toggleComparison(toggleComparison([], 'three'), 'two')
-  assert.deepEqual(toggleComparison(ids, 'one'), ['three', 'two'])
+test('A remains the first fusion source when B is set first, including the trimmed instrument union', () => {
+  const b = comparisonReducer(emptyComparison, { side: 'B', id: 'two' })
+  const pair = comparisonReducer(b, { side: 'A', id: 'three' })
   assert.deepEqual(fields, {
     genre: 'first', mood: 'second', instruments: 'merge', vocals: 'first', perspective: 'second',
   })
@@ -36,7 +36,7 @@ test('selection order determines the first source and the stable, trimmed instru
   assert.deepEqual(direction, {
     title: 'Orbit', genre: 'folk', mood: 'bright', instruments: ['Piano', '笛子', 'bass'], vocals: 'solo', perspective: 'you',
   })
-  assert.deepEqual([choice.genes.source.version_id, choice.fusion.source.version_id], ids)
+  assert.deepEqual([choice.genes.source.version_id, choice.fusion.source.version_id], [pair.A, pair.B])
   assert.deepEqual(preview(fields, second, first).direction.instruments, ['piano', 'bass', '笛子'])
 })
 

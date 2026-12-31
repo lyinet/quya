@@ -1,4 +1,5 @@
 import { useContext, useEffect, useEffectEvent, useState } from 'react'
+import { AudioPreview } from './AudioPreview'
 import { Load, useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import type { Draft } from './drafts'
@@ -87,37 +88,7 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
         </button>
       )}
       {error && <p role="alert" className="form-error">{error}</p>}
-      {job?.audio_url && <AudioPreview api={api} path={job.audio_url} />}
+      {job?.audio_url && <AudioPreview key={job.audio_url} api={api} path={job.audio_url} />}
     </section>
   )
-}
-
-function AudioPreview({ api, path }: { api: RequestApi, path: string }) {
-  const t = useText()
-  const [src, setSrc] = useState('')
-  const [failed, setFailed] = useState(false)
-  const [attempt, setAttempt] = useState(0)
-  const fetchAudio = useEffectEvent((signal: AbortSignal) => api<Blob>(path, { signal, responseType: 'blob' }))
-  useEffect(() => {
-    const controller = new AbortController()
-    const { signal } = controller
-    let url: string | undefined
-    fetchAudio(signal).then(bytes => {
-      if (signal.aborted) return
-      url = URL.createObjectURL(bytes)
-      setSrc(url)
-    }).catch(() => {
-      if (!signal.aborted) setFailed(true)
-    })
-    return () => {
-      controller.abort()
-      if (url) URL.revokeObjectURL(url)
-    }
-  }, [path, attempt])
-  if (failed) return <button className="secondary-button" type="button" onClick={() => {
-    setFailed(false)
-    setAttempt(attempt + 1)
-  }}>{t('Reload audio', '重新加载音频')}</button>
-  return src ? <audio aria-label={t('Music preview', '音乐试听')} controls src={src} />
-    : <p>{t('Loading audio…', '正在加载音频…')}</p>
 }

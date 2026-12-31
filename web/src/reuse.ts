@@ -18,6 +18,7 @@ export interface DraftReuse {
 export interface VersionReuse {
   source: VersionRef
   genes: Partial<Omit<Direction, 'title'>>
+  audio_url?: string
   revision: number | null
   choruses: { section_index: number, text: string }[]
 }

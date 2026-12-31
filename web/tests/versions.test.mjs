@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { language } from '../src/language.ts'
 import {
-  loadVersions, needsVersionRead, saveFavorite, toggleComparison, versionCopy, versionMetadata, versionRows,
+  comparisonReducer, emptyComparison, loadVersions, needsVersionRead, saveFavorite, versionCopy, versionMetadata, versionRows,
 } from '../src/versions.ts'
 
 function version(number, parent = null) {
@@ -51,12 +51,14 @@ test('version labels align and comparison covers local creation time, every stat
   }
 })
 
-test('comparison keeps two distinct selections in click order and allows replacement', () => {
-  const pair = toggleComparison(toggleComparison([], 'b'), 'a')
-  assert.deepEqual(pair, ['b', 'a'])
-  assert.deepEqual(toggleComparison(pair, 'c'), pair)
-  assert.deepEqual(toggleComparison(toggleComparison(pair, 'b'), 'c'), ['a', 'c'])
-  assert.deepEqual(pair, ['b', 'a'])
+test('clear returns both the partial selection and a full pair to the ordinary tree in one action', () => {
+  const a = comparisonReducer(emptyComparison, { side: 'A', id: 'v2' })
+  const pair = comparisonReducer(a, { side: 'B', id: 'v1' })
+  assert.deepEqual(pair, { A: 'v2', B: 'v1' })
+  for (const selection of [emptyComparison, a, pair]) {
+    assert.deepEqual(comparisonReducer(selection, 'clear'), { A: null, B: null })
+  }
+  assert.deepEqual(pair, { A: 'v2', B: 'v1' })
 })
 
 test('a restored preview refreshes a stale tree once and leaves failed reads retryable', () => {

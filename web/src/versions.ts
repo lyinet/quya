@@ -18,9 +18,12 @@ export const versionCopy = {
     title: 'Version tree', current: 'Current draft', root: 'Root', parent: 'Parent',
     loading: 'Loading versions…', loadFailed: 'Could not load versions.', refresh: 'Reload versions',
     empty: 'No versions yet.', favorites: 'Favorites only', none: 'No favorites yet.',
-    favorite: 'Add to favorites', remove: 'Remove from favorites', compare: 'Compare',
-    selected: 'Selected', clear: 'Clear selection', hint: 'Use Compare on two versions to see differences or fuse genes.',
-    comparison: 'Version comparison', created: 'Created', status: 'Status', mode: 'Mode',
+    favorite: 'Add to favorites', remove: 'Remove from favorites', assign: 'Set as',
+    clear: 'Clear comparison', hint: 'Set two different versions as A and B to compare or fuse them.',
+    comparison: 'A/B comparison', created: 'Created', status: 'Status', mode: 'Mode',
+    source: 'Source', preview: 'Generated preview', same: 'Same', different: 'Different', missing: 'Not set',
+    play: 'Play', noAudio: 'No preview', free: 'Plays saved audio at no extra cost.',
+    blocked: 'Press play in the audio controls to start playback.',
     draft: 'Draft', manual: 'Manual', queued: 'Queued', running: 'Generating',
     succeeded: 'Succeeded', failed: 'Failed', mock: 'Simulation', live: 'Live', noMode: 'Not generated',
   },
@@ -28,9 +31,12 @@ export const versionCopy = {
     title: '版本树', current: '当前草稿', root: '根版本', parent: '父版本',
     loading: '正在读取版本…', loadFailed: '无法读取版本。', refresh: '重新加载版本',
     empty: '暂无版本。', favorites: '只看收藏', none: '还没有收藏的版本。',
-    favorite: '收藏', remove: '取消收藏', compare: '对比',
-    selected: '已选', clear: '清空选择', hint: '在两个版本上点击「对比」，即可查看差异或融合基因。',
-    comparison: '版本对比', created: '创建时间', status: '状态', mode: '模式',
+    favorite: '收藏', remove: '取消收藏', assign: '设为',
+    clear: '清除对比', hint: '将两个不同版本分别设为 A 和 B，即可对比或融合基因。',
+    comparison: 'A/B 版本对比', created: '创建时间', status: '状态', mode: '模式',
+    source: '来源', preview: '生成试听', same: '相同', different: '不同', missing: '未设置',
+    play: '试听', noAudio: '暂无试听音频', free: '播放已保存的音频，不额外扣积分。',
+    blocked: '请点击音频控件中的播放按钮开始试听。',
     draft: '草稿', manual: '手动版本', queued: '排队中', running: '生成中',
     succeeded: '已成功', failed: '已失败', mock: '模拟', live: '真实', noMode: '未生成',
   },
@@ -70,9 +76,23 @@ export function versionRows(nodes: VersionNode[]) {
   return rows
 }
 
-export function toggleComparison(ids: string[], id: string) {
-  if (ids.includes(id)) return ids.filter(item => item !== id)
-  return ids.length < 2 ? [...ids, id] : ids
+export const sides = ['A', 'B'] as const
+export type Side = typeof sides[number]
+type Selection = Record<Side, string | null>
+type ComparisonAction = { side: Side, id: string } | 'clear'
+export const emptyComparison: Selection = { A: null, B: null }
+
+export function comparisonReducer(selection: Selection, action: ComparisonAction): Selection {
+  if (action === 'clear') return emptyComparison
+  const { side, id } = action
+  if (selection[side === 'A' ? 'B' : 'A'] === id) return selection
+  return { ...selection, [side]: selection[side] === id ? null : id }
+}
+
+export function versionSource(node: VersionNode, parent: number | undefined, lang: Language = 'en') {
+  const copy = versionCopy[lang]
+  const kind = node.status !== null ? copy.preview : node.is_draft ? copy.draft : copy.manual
+  return `${kind} · ${parent === undefined ? copy.root : `${copy.parent} V${parent}`}`
 }
 
 export interface VersionRead {

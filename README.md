@@ -69,21 +69,25 @@
 
 **S10b · [Music provider adapter / 音乐供应商适配层](docs/development.md#s10b)** — The preview panel shows **Simulation mode**. A missing provider key selects the local mock and the job records the reason. Even configured channels run locally in this slice. Retries check the previous attempt by job ID before submitting again. / 试听面板标明「模拟模式」。未配置供应商密钥时回退到本地模拟并记录原因。本阶段已配置的渠道也只在本地运行。自动重试先按任务 ID 查询上次结果，再决定是否重新提交。
 
-**S11a · [Version tree and favorites / 版本树与收藏](docs/development.md#s11a)** — Open a saved draft and scroll to **Version tree**. Follow each branch, star versions, filter by **Favorites only** or choose **Compare** on two versions to see creation time, status and simulation or live mode. Favorites stay with your account. / 打开已保存的草稿，在下方「版本树」查看父子分支，点击星标收藏或取消收藏，用「只看收藏」筛选。在任意两个版本上点击「对比」，查看创建时间、状态和模拟或真实模式。收藏随账号保存。
+**S11a · [Version tree and favorites / 版本树与收藏](docs/development.md#s11a)** — Open a saved draft and scroll to **Version tree**. Follow each branch, star versions, filter by **Favorites only** or set two versions as **A** and **B** to see creation time, status and simulation or live mode. Favorites stay with your account. / 打开已保存的草稿，在下方「版本树」查看父子分支，点击星标收藏或取消收藏，用「只看收藏」筛选。将两个不同版本分别设为 A、B，查看创建时间、状态和模拟或真实模式。收藏随账号保存。
 
 **S12 · [Gene inheritance and chorus reuse / 基因继承与副歌复用](docs/development.md#s12)** — Choose **Reuse** in a saved draft’s **Version tree**. Inherit genre, mood, instruments, vocals and perspective, copy one exact chorus from any version of the same song, or do both. Select **Start new draft** and save to the same song or a new one. You can rewrite the chorus after the first save. The original stays unchanged. Reopen the draft to see both versions and the original section and revision under **Draft sources**.
 
 在已保存草稿的「版本树」点击「复用」。可继承曲风、情绪、乐器、演唱和视角，也可从同曲任一版本复制一段副歌原文，两者可同时使用。点击「新建草稿」，另存到原曲或新歌。首次保存后即可改写副歌，原版本保持不变。重开草稿后，「草稿来源」仍显示所选的两个版本及副歌的原始段落序号和修订号。
 
-**S13 · [Gene fusion / 基因融合](docs/development.md#s13)** — In a saved draft’s **Version tree**, choose **Compare** on two versions, then **Fuse genes**. Pick either version or merge each field. The preview deduplicates instruments and captures both version IDs, version numbers and choices. `fusion.fields` must contain exactly five keys of its own (`genre`, `mood`, `instruments`, `vocals`, `perspective`). Missing, extra or inherited keys are rejected.
+**S13 · [Gene fusion / 基因融合](docs/development.md#s13)** — In a saved draft’s **Version tree**, choose **Set as A** and **Set as B** on different versions, then **Fuse genes**. Pick either version or merge each field. The preview deduplicates instruments and captures both version IDs, version numbers and choices. `fusion.fields` must contain exactly five keys of its own (`genre`, `mood`, `instruments`, `vocals`, `perspective`). Missing, extra or inherited keys are rejected.
 
-With V1 open, select V3 then V2. **Start fused draft** opens a new direction with blank lyrics. Write a section and save to the same song. V3 becomes the parent and V2 is the second source. **Back to base draft** before saving and **Open base draft** after saving both take you to V1. Reopen **Draft sources** to see both versions and **Field sources**. **Generate preview** works through the local simulation without a provider key.
+With V1 open, set V3 as A and V2 as B. **Start fused draft** opens a new direction with blank lyrics. Write a section and save to the same song. V3 becomes the parent and V2 is the second source. **Back to base draft** before saving and **Open base draft** after saving both take you to V1. Reopen **Draft sources** to see both versions and **Field sources**. **Generate preview** works through the local simulation without a provider key.
 
-在已保存草稿的「版本树」依次对两个版本点击「对比」，再点「基因融合」。每项可选一个来源或合并。预览会对乐器去重，并记录两个来源的 ID、版本号和当次选择。`fusion.fields` 必须且只能包含五个自身键，即曲风（`genre`）、情绪（`mood`）、乐器（`instruments`）、演唱（`vocals`）和视角（`perspective`），缺失、多余或继承来的键都会被拒绝。
+在已保存草稿的「版本树」将两个不同版本分别设为 A 和 B，再点「基因融合」。每项可选一个来源或合并。预览会对乐器去重，并记录两个来源的 ID、版本号和当次选择。`fusion.fields` 必须且只能包含五个自身键，即曲风（`genre`）、情绪（`mood`）、乐器（`instruments`）、演唱（`vocals`）和视角（`perspective`），缺失、多余或继承来的键都会被拒绝。
 
-在 V1 中先选 V3，再选 V2，点击「用融合方向新建草稿」会打开歌词为空的新草稿。写入歌词并保存到同曲后，V3 为父节点，V2 为第二来源。保存前的「返回基础草稿」和保存后的「打开基础草稿」都回到 V1。重开后可在「草稿来源」查看两个版本及「各字段来源」。未配置供应商密钥时仍可用模拟模式生成试听。
+在 V1 中将 V3 设为 A、V2 设为 B，点击「用融合方向新建草稿」会打开歌词为空的新草稿。写入歌词并保存到同曲后，V3 为父节点，V2 为第二来源。保存前的「返回基础草稿」和保存后的「打开基础草稿」都回到 V1。重开后可在「草稿来源」查看两个版本及「各字段来源」。未配置供应商密钥时仍可用模拟模式生成试听。
 
 **S14 · [Fusion draft preview loop / 融合草稿生成试听闭环](docs/development.md#s14)** — A saved fusion draft shows both immutable source versions beside **Music preview**. Generate it through the existing provider adapter. A missing key or route stays in local simulation with a bilingual reason. Success charges 5 credits once and adds one child below the fusion draft while keeping `reuse.genes`, `reuse.fusion.source` and all five choices. A final failure refunds the hold, creates no child and enables **Retry generation**. / 保存后的融合草稿会在「音乐试听」旁显示两个不可变来源版本。生成沿用现有供应商适配层。无 key 或无渠道时继续使用本地模拟并显示双语回退原因。成功只结算 5 积分，在融合草稿下新增一个子版本，并保留 `reuse.genes`、`reuse.fusion.source` 和五项选择。最终失败会退回预扣积分，不创建子版本，并可点击「重新生成」。
+
+**S15 · [A/B version comparison / 版本 A/B 对比试听](docs/development.md#s15)** — In **Version tree**, choose **Set as A** and **Set as B** on two different versions in either order. Compare version numbers, sources and parents. Genre, mood, instruments, vocals and perspective each show **Same** or **Different**. **Play A** and **Play B** switch between saved previews at no extra cost. Versions without audio still show their fields. **Clear comparison** stops playback and returns to the tree. English is the default.
+
+在「版本树」把两个不同版本分别「设为 A」「设为 B」，可先选任一侧。并排查看版本号、来源和父节点，曲风、情绪、乐器、演唱、视角逐项标明「相同」或「不同」。点击「试听 A」或「试听 B」切换已保存的音频，不额外扣积分。没有音频的版本也能对比字段。「清除对比」会停止播放并恢复普通版本树。默认英文，可切换简体中文。
 
 管理员可通过 [S5 渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理) 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。
 
