@@ -19,8 +19,8 @@ use axum::{
 use futures_util::stream;
 use quya_server::{
     domain::{
-        CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, NewVersion, Project, Song,
-        SongVersion, VersionNode,
+        BlindResult, BlindScore, CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, NewVersion,
+        Project, Song, SongVersion, VersionNode,
     },
     repository::Workspace,
 };
@@ -52,6 +52,11 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/versions/{version_id}", get(version))
         .route("/versions/{version_id}/favorite", put(set_favorite))
         .route("/versions/{version_id}/rating", put(set_rating))
+        .route(
+            "/blind-results",
+            get(blind_results).delete(clear_blind_results),
+        )
+        .route("/blind-results/{round_id}", put(record_blind_result))
         .route("/credits/balance", get(credit_balance))
         .route("/credits/ledger", get(credit_ledger))
         .route("/jobs/{id}/events", get(job_events))
@@ -280,6 +285,51 @@ async fn set_rating(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct SetBlindResult {
+    winner_id: uuid::Uuid,
+    loser_id: uuid::Uuid,
+}
+
+/// Record one reveal and return both totals. 每轮只记录一次，返回双方累计战绩。
+#[utoipa::path(put, path = "/blind-results/{round_id}",
+    params(("round_id" = Uuid, Path)), request_body = SetBlindResult,
+    responses((status = 200, body = [BlindScore]), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn record_blind_result(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<SetBlindResult>,
+) -> Result<Json<Vec<BlindScore>>, ApiError> {
+    let input = body(payload)?;
+    if input.winner_id == input.loser_id {
+        return Err(ApiError::bad_request("请选择两个不同的版本"));
+    }
+    Ok(Json(
+        repo.record_blind_result(id(path)?, input.winner_id, input.loser_id)
+            .await?,
+    ))
+}
+
+/// Latest 20 rounds across this account. 本账号最近 20 场盲听。
+#[utoipa::path(get, path = "/blind-results",
+    responses((status = 200, body = [BlindResult]), (status = 401, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn blind_results(Session(repo): Session) -> Result<Json<Vec<BlindResult>>, ApiError> {
+    Ok(Json(repo.recent_blind_results().await?))
+}
+
+/// Clear the signed-in listener's history. 清空当前账号的盲听战绩。
+#[utoipa::path(delete, path = "/blind-results",
+    responses((status = 204, description = "Cleared / 已清空"), (status = 401, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn clear_blind_results(Session(repo): Session) -> Result<StatusCode, ApiError> {
+    repo.clear_blind_results().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Available and frozen credits for the signed-in user.
 #[utoipa::path(get, path = "/credits/balance",
     responses((status = 200, body = CreditAccount), (status = 401, body = ErrorResponse)),
@@ -384,13 +434,15 @@ impl Modify for BearerAuth {
 #[derive(OpenApi)]
 #[openapi(
     paths(projects, create_project, project, songs, create_song, song, versions, create_version, version,
-        version_tree, set_favorite, set_rating, drafts::list, drafts::detail, drafts::save, drafts::reuse,
+        version_tree, set_favorite, set_rating, blind_results, record_blind_result, clear_blind_results,
+        drafts::list, drafts::detail, drafts::save, drafts::reuse,
         generations::submit, generations::detail, generations::audio,
         credit_balance, credit_ledger, job_events, inspirations::list, inspirations::create,
         inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze,
         producers::list, producers::detail, producers::chat, producers::directions),
     components(schemas(CreateProject, CreateSong, NewVersion, Project, Song, SongVersion,
-        VersionNode, SetFavorite, SetRating, CreditAccount, CreditLedgerEntry, JobEvent, JobStatus)),
+        VersionNode, SetFavorite, SetRating, SetBlindResult, BlindResult, BlindScore,
+        CreditAccount, CreditLedgerEntry, JobEvent, JobStatus)),
     modifiers(&BearerAuth, &InspirationPatchSchema)
 )]
 pub(super) struct CatalogDoc;

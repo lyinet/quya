@@ -50,7 +50,7 @@ export function VersionComparison({ api, a, b, feedback, ...props }: Props) {
   }))
   return <>
     <ComparisonTable title={copy.comparison} names={names}>
-      {(['source', 'rating', 'favoriteStatus', 'created', 'status', 'mode'] as const).map(key => (
+      {(['source', 'rating', 'favoriteStatus', 'blindScore', 'created', 'status', 'mode'] as const).map(key => (
         <tr key={key} className={values[0][key] !== values[1][key] ? 'different' : undefined}>
           <th scope="row">{copy[key]}</th>
           <td>{values[0][key]}</td>

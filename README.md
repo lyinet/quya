@@ -93,9 +93,21 @@ With V1 open, set V3 as A and V2 as B. **Start fused draft** opens a new directi
 
 打开已保存草稿的「版本树」，点击 1–5 星评分或「清除评分」，用爱心单独收藏或取消收藏。两项设置均随账号保存。可筛选「全部」「已收藏」「评分 ≥ 4」，并按评分从高到低或从低到高排序。即使筛选隐藏了某个版本，A/B 仍同步显示双方的评分和收藏状态。默认英文，可切换简体中文。
 
-**S17 · [A/B blind listening / A/B 盲听选优](docs/development.md#s17)** — Set two versions with saved previews as A and B, then open **Blind listening**. Each round shuffles the clips and hides the version numbers, ratings, favorites and sources. Play both at no extra cost, then choose **I prefer this one** to reveal both versions. Choosing alone saves nothing. Use **Add to favorites** or **Give 5 stars** to save your preference for the winner. **Exit blind listening** or **Esc** stops playback and restores the same pair, filter and sort order. English is the default.
+**S17 · [A/B blind listening / A/B 盲听选优](docs/development.md#s17)** — Set two versions with saved previews as A and B, then open **Blind listening**. Each round shuffles the clips and hides the version numbers, ratings, favorites and sources. Play both at no extra cost, then choose **I prefer this one** to reveal both versions. Revealing the pair records one round in [blind results](docs/development.md#s18). Use **Add to favorites** or **Give 5 stars** to save your preference for the winner. **Exit blind listening** or **Esc** stops playback and restores the same pair, filter and sort order. English is the default.
 
-选择两个已保存试听音频的版本，分别设为 A 和 B，点击「盲听选优」。每轮随机排列两个片段，隐藏版本号、评分、收藏和来源。试听不另扣积分。两段都试听过后，点击「更喜欢这个」揭晓双方身份。选择本身不会保存，只有点击「收藏」或「给 5 星」才会为胜者保存对应设置。点击「退出盲听」或按 **Esc** 停止播放，恢复原有的 A/B 选择、筛选和排序。默认英文，可切换简体中文。
+选择两个已保存试听音频的版本，分别设为 A 和 B，点击「盲听选优」。每轮随机排列两个片段，隐藏版本号、评分、收藏和来源。试听不另扣积分。两段都试听过后，点击「更喜欢这个」揭晓双方身份。揭晓时会记一场[盲听战绩](docs/development.md#s18)。只有点击「收藏」或「给 5 星」才会为胜者保存对应设置。点击「退出盲听」或按 **Esc** 停止播放，恢复原有的 A/B 选择、筛选和排序。默认英文，可切换简体中文。
+
+**S18 · [Blind listening results / 盲听战绩记录](docs/development.md#s18)** — Revealing a pair saves the winner, loser and time to your account once per round, even if you retry. Exiting before a pick saves no result. Ratings and favorites stay unchanged. The tree and A/B comparison show **Blind wins / rounds** for each version across its entire history. **Recent blind results** shows your latest 20 rounds across songs, newest first. **Clear my blind results** asks for confirmation before deleting your full history for all songs.
+
+揭晓后，本账号会保存胜负版本和时间。未选就退出不计战绩，同一轮只记一次，评分和收藏保持不变。版本树和 A/B 对比显示每个版本累计的「盲听胜场 / 总场次」。「最近盲听战绩」按时间从新到旧列出本账号所有歌曲最近 20 场。点击「清空我的盲听战绩」并确认，会删除本账号所有歌曲的全部战绩。
+
+If a save returns incomplete scores, the previous counts stay visible. **Retry saving result** uses the same round ID and remains available if clearing fails.
+
+保存未返回完整的双方统计时，界面保留原战绩。点击「重试保存战绩」会沿用原轮次 ID。清空失败后仍可重试保存。
+
+**S19 · [Blind win rate and recommended winner / 盲听胜率排序与推荐胜者](docs/development.md#s19)** — The version tree opens in **Tree order**. Choose **Sort by** → **Blind win rate** to rank versions by wins divided by rounds, highest first. Unplayed versions come last. **Recommended winner** marks the highest rate among versions of this song with at least 3 rounds, in any sort order. Ties favor the lower version number.
+
+版本树默认按「版本树顺序」显示。选择「排序」→「盲听胜率」，可按胜场数除以总场次从高到低排列，未参赛版本排在最后。所有排序方式下，同曲至少参加 3 场盲听且胜率最高的版本都会标为「推荐胜者」。胜率相同时，版本号较小者优先。
 
 管理员可通过 [S5 渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理) 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。
 

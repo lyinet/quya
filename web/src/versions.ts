@@ -5,7 +5,7 @@ import type { Language } from './language'
 export const stars = [1, 2, 3, 4, 5] as const
 export type Rating = typeof stars[number]
 export const versionFilters = ['all', 'favorites', 'highRated'] as const
-export const versionOrders = ['tree', 'highest', 'lowest'] as const
+export const versionOrders = ['tree', 'highest', 'lowest', 'winRate'] as const
 export type VersionFilter = typeof versionFilters[number]
 export type VersionOrder = typeof versionOrders[number]
 
@@ -19,10 +19,40 @@ export interface VersionNode {
   mock: boolean | null
   favorite: boolean
   rating: Rating | null
+  blind_wins: number
+  blind_total: number
+}
+
+export interface BlindResult {
+  round_id: string
+  song_id: string
+  song_title: string
+  winner_id: string
+  winner_number: number
+  loser_id: string
+  loser_number: number
+  played_at: string
+}
+
+export interface BlindPick {
+  roundId: string
+  winner_id: string
+  loser_id: string
+}
+
+export type BlindScore = Pick<VersionNode, 'blind_wins' | 'blind_total'> & { version_id: string }
+
+export interface BlindFeedback {
+  busy: boolean
+  clearing: boolean
+  error: string
+  record: (pick: BlindPick) => void
+  retry: () => void
 }
 
 export type VersionChange = { rating: Rating | null } | { favorite: boolean }
 export interface VersionFeedback {
+  blind: BlindFeedback
   pending: 'loading' | 'saving' | null
   error: string
   update: (id: string, change: VersionChange) => void
@@ -35,13 +65,23 @@ export const versionCopy = {
     refreshFailed: 'Could not refresh versions. Showing the last saved list. Reload versions to retry.',
     genes: 'Musical genes',
     blind: 'Blind listening', exitBlind: 'Exit blind listening', clip: 'Clip',
+    blindScore: 'Blind wins / rounds', history: 'Recent blind results', hideHistory: 'Hide blind results',
+    historyScope: 'Your 20 most recent rounds across all songs.', historyLoading: 'Loading blind results…',
+    noResults: 'No blind results yet.', won: 'Winner', lost: 'Loser',
+    recording: 'Saving blind result…', recorded: 'Blind result saved.', retryResult: 'Retry saving result',
+    recordFailed: 'Could not confirm this result.', clearHistory: 'Clear my blind results',
+    clearWarning: 'Delete your entire blind history for all songs? This cannot be undone.',
+    confirmClear: 'Delete all my results', cancelClear: 'Cancel', clearing: 'Clearing blind results…',
+    clearFailed: 'Could not clear your blind results.',
     needAudio: 'Blind listening needs two saved previews.',
-    listenBoth: 'The clips are shuffled. Listen to both, then choose the one you prefer.',
+    listenBoth: 'The clips are shuffled. Listen to both, then pick one. Your choice saves this round to your account.',
     heard: 'Heard', prefer: 'I prefer this one', winner: 'Your pick',
     saving: 'Saving…', savedFavorite: 'In favorites', fiveStars: 'Give 5 stars', savedStars: 'Rated 5 stars',
     empty: 'No versions yet.', none: 'No favorites yet.', noHighRated: 'No versions rated 4 stars or higher.',
     filter: 'Filter versions', all: 'All', favorites: 'Favorites', highRated: 'Rating ≥ 4',
     sort: 'Sort by', tree: 'Tree order', highest: 'Highest rating', lowest: 'Lowest rating',
+    winRate: 'Blind win rate', recommended: 'Recommended winner',
+    recommendationHint: 'Highest blind win rate among versions with at least 3 rounds.',
     rating: 'Rating', unrated: 'Unrated', clearRating: 'Clear rating',
     favoriteStatus: 'Favorite', yes: 'Yes', no: 'No',
     favorite: 'Add to favorites', remove: 'Remove from favorites', assign: 'Set as',
@@ -59,13 +99,23 @@ export const versionCopy = {
     refreshFailed: '刷新失败，仍显示上次确认的版本。请点击「重新加载版本」重试。',
     genes: '音乐基因',
     blind: '盲听选优', exitBlind: '退出盲听', clip: '片段',
+    blindScore: '盲听胜场 / 总场次', history: '最近盲听战绩', hideHistory: '收起盲听战绩',
+    historyScope: '显示本账号所有歌曲最近 20 场盲听。', historyLoading: '正在读取盲听战绩…',
+    noResults: '暂无盲听战绩。', won: '胜', lost: '负',
+    recording: '正在保存盲听战绩…', recorded: '盲听战绩已保存。', retryResult: '重试保存战绩',
+    recordFailed: '未能确认本轮战绩。', clearHistory: '清空我的盲听战绩',
+    clearWarning: '确定清空本账号所有歌曲的全部盲听战绩？此操作无法撤销。',
+    confirmClear: '确认清空全部战绩', cancelClear: '取消', clearing: '正在清空盲听战绩…',
+    clearFailed: '无法清空盲听战绩。',
     needAudio: '盲听需要两个版本都有已保存的试听音频。',
-    listenBoth: '顺序已随机打乱。试听两个片段后，选出你更喜欢的一个。',
+    listenBoth: '顺序已随机打乱。试听两个片段后，选出你更喜欢的一个。选定后，本轮战绩会保存到你的账号。',
     heard: '已试听', prefer: '更喜欢这个', winner: '你的选择',
     saving: '正在保存…', savedFavorite: '已收藏', fiveStars: '给 5 星', savedStars: '已评 5 星',
     empty: '暂无版本。', none: '还没有收藏的版本。', noHighRated: '还没有评分达到 4 星的版本。',
     filter: '筛选版本', all: '全部', favorites: '已收藏', highRated: '评分 ≥ 4',
     sort: '排序', tree: '版本树顺序', highest: '评分从高到低', lowest: '评分从低到高',
+    winRate: '盲听胜率', recommended: '推荐胜者',
+    recommendationHint: '在至少参加 3 场盲听的版本中胜率最高。',
     rating: '评分', unrated: '未评分', clearRating: '清除评分',
     favoriteStatus: '收藏状态', yes: '已收藏', no: '未收藏',
     favorite: '收藏', remove: '取消收藏', assign: '设为',
@@ -87,6 +137,7 @@ export function versionMetadata(node: VersionNode, lang: Language = 'en') {
     status,
     mode: node.mock === null ? copy.noMode : node.mock ? copy.mock : copy.live,
     rating: node.rating == null ? copy.unrated : `${node.rating} / 5`,
+    blindScore: `${node.blind_wins ?? 0} / ${node.blind_total ?? 0}`,
     favoriteStatus: node.favorite ? copy.yes : copy.no,
   }
 }
@@ -115,6 +166,26 @@ export function versionRows(nodes: VersionNode[]) {
   return rows
 }
 
+export function blindWinRate({ blind_wins, blind_total }: Pick<VersionNode, 'blind_wins' | 'blind_total'>) {
+  if (!Number.isSafeInteger(blind_total) || blind_total <= 0
+    || !Number.isSafeInteger(blind_wins) || blind_wins < 0 || blind_wins > blind_total) return null
+  return blind_wins / blind_total
+}
+
+// Compare the underlying rates, even when two displayed percentages round to the same value.
+function compareWinRate(a: VersionNode, b: VersionNode) {
+  return (blindWinRate(b) ?? -1) - (blindWinRate(a) ?? -1) || a.version_number - b.version_number
+}
+
+export function recommendedVersionId(nodes: VersionNode[]) {
+  let best: VersionNode | undefined
+  for (const node of nodes) {
+    if (node.blind_total < 3 || blindWinRate(node) === null) continue
+    if (!best || compareWinRate(node, best) < 0) best = node
+  }
+  return best?.id
+}
+
 // Resolve parents and the A/B pair from the full tree before narrowing the list.
 export function visibleVersionRows(rows: ReturnType<typeof versionRows>, filter: VersionFilter, order: VersionOrder) {
   const visible = rows.filter(({ node }) => {
@@ -124,6 +195,7 @@ export function visibleVersionRows(rows: ReturnType<typeof versionRows>, filter:
   })
   if (order === 'tree') return visible
   return visible.sort(({ node: a }, { node: b }) => {
+    if (order === 'winRate') return compareWinRate(a, b)
     const left = a.rating ?? null
     const right = b.rating ?? null
     if (left === right) return a.version_number - b.version_number
@@ -192,4 +264,24 @@ export async function saveRating(api: RequestApi, id: string, rating: Rating | n
   await api<void>(`/api/versions/${id}/rating`, {
     method: 'PUT', signal, body: JSON.stringify({ rating }),
   })
+}
+
+export const blindResultsUrl = '/api/blind-results'
+
+function matchesBlindPick(scores: BlindScore[], { winner_id, loser_id }: BlindPick) {
+  // The server may return either order, but the counts must include this win and this loss.
+  if (!Array.isArray(scores) || scores.length !== 2 || winner_id === loser_id) return false
+  const winner = scores.find(score => score?.version_id === winner_id)
+  const loser = scores.find(score => score?.version_id === loser_id)
+  return winner && loser && blindWinRate(winner) !== null && blindWinRate(loser) !== null
+    && winner.blind_wins > 0 && loser.blind_wins < loser.blind_total
+}
+
+export async function saveBlindResult(api: RequestApi, pick: BlindPick, signal: AbortSignal) {
+  const { roundId, winner_id, loser_id } = pick
+  const scores = await api<BlindScore[]>(`${blindResultsUrl}/${roundId}`, {
+    method: 'PUT', signal, body: JSON.stringify({ winner_id, loser_id }),
+  })
+  if (!matchesBlindPick(scores, pick)) throw new TypeError('Invalid blind result scores')
+  return scores
 }

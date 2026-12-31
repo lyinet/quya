@@ -110,12 +110,20 @@ fn openapi_declares_catalog_security_and_payloads() {
         ("/api/songs/{song_id}/version-tree", "get", "200"),
         ("/api/versions/{version_id}/favorite", "put", "204"),
         ("/api/versions/{version_id}/rating", "put", "204"),
+        ("/api/blind-results/{round_id}", "put", "200"),
+        ("/api/blind-results", "get", "200"),
+        ("/api/blind-results", "delete", "204"),
     ] {
         let operation = &doc["paths"][path][method];
         assert_eq!(operation["security"], json!([{"bearerAuth": []}]));
         assert!(operation["responses"][status].is_object());
     }
     let schemas = &doc["components"]["schemas"];
+    for field in ["blind_wins", "blind_total"] {
+        for schema in ["VersionNode", "BlindScore"] {
+            assert_eq!(schemas[schema]["properties"][field]["type"], "integer");
+        }
+    }
     assert_eq!(schemas["SetRating"]["required"], json!(["rating"]));
     for schema in ["SetRating", "VersionNode"] {
         let rating = &schemas[schema]["properties"]["rating"];
@@ -334,6 +342,169 @@ async fn catalog_create_read_list_validate_and_isolate_users() {
         )
         .await;
         request(&app, &second, &versions, Some(json!({})), S::NOT_FOUND).await;
+    })
+    .await;
+}
+
+async fn preview_pair(db: &sqlx::PgPool, owner: Uuid) -> (Uuid, Uuid, Uuid) {
+    let repo = quya_server::repository::Workspace::new(db.clone(), owner);
+    let project = repo.create_project("Synthetic", "").await.unwrap();
+    let song = repo.create_song(project.id, "Test song").await.unwrap();
+    let ids = [Uuid::new_v4(), Uuid::new_v4()];
+    for (index, id) in ids.iter().enumerate() {
+        sqlx::query(
+            "WITH job AS (
+                INSERT INTO generation_jobs (user_id, song_id, kind, status)
+                VALUES ($1, $2, 'music', 'succeeded') RETURNING id
+             )
+             INSERT INTO song_versions (id, song_id, version_number, generation_job_id, audio_url)
+             SELECT $3, $2, $4, id, '/synthetic.wav' FROM job",
+        )
+        .bind(owner)
+        .bind(song.id)
+        .bind(*id)
+        .bind(index as i32 + 1)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    (song.id, ids[0], ids[1])
+}
+
+#[tokio::test]
+async fn blind_results_are_idempotent_and_private() {
+    use StatusCode as S;
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        let (song, a, b) = preview_pair(&db, owner).await;
+        let (_, c, _) = preview_pair(&db, owner).await;
+        let (_, x, y) = preview_pair(&db, other).await;
+        let state = AppState::new(db, Uuid::new_v4().to_string());
+        let access = issue_token(&state, owner, "access", 60).unwrap();
+        let second = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let history = "/api/blind-results";
+        let tree = format!("/api/songs/{song}/version-tree");
+        let round = Uuid::new_v4();
+        let path = format!("{history}/{round}");
+        let pick = json!({"winner_id": b, "loser_id": a});
+        let reverse = json!({"winner_id": a, "loser_id": b});
+        let manual = request(
+            &app,
+            &access,
+            &format!("/api/songs/{song}/versions"),
+            Some(json!({})),
+            S::CREATED,
+        )
+        .await;
+        request(&app, "", history, None, S::UNAUTHORIZED).await;
+        request_with_method(&app, "", "DELETE", history, None, S::UNAUTHORIZED).await;
+        for (auth, body, status) in [
+            ("", pick.clone(), S::UNAUTHORIZED),
+            (second.as_str(), pick.clone(), S::NOT_FOUND),
+            (
+                access.as_str(),
+                json!({"winner_id": a, "loser_id": a}),
+                S::BAD_REQUEST,
+            ),
+            (
+                access.as_str(),
+                json!({"winner_id": a, "loser_id": b, "user_id": other}),
+                S::BAD_REQUEST,
+            ),
+            (
+                access.as_str(),
+                json!({"winner_id": a, "loser_id": x}),
+                S::NOT_FOUND,
+            ),
+            (
+                access.as_str(),
+                json!({"winner_id": c, "loser_id": b}),
+                S::NOT_FOUND,
+            ),
+            (
+                access.as_str(),
+                json!({"winner_id": a, "loser_id": manual["id"]}),
+                S::NOT_FOUND,
+            ),
+        ] {
+            request_with_method(&app, auth, "PUT", &path, Some(body), status).await;
+        }
+        assert_eq!(
+            request(&app, &access, history, None, S::OK).await,
+            json!([])
+        );
+        for _ in 0..2 {
+            let scores =
+                request_with_method(&app, &access, "PUT", &path, Some(pick.clone()), S::OK).await;
+            let scores = scores.as_array().unwrap();
+            assert_eq!(scores.len(), 2);
+            assert!(scores.contains(&json!({"version_id":b, "blind_wins":1, "blind_total":1})));
+            assert!(scores.contains(&json!({"version_id":a, "blind_wins":0, "blind_total":1})));
+        }
+        request_with_method(
+            &app,
+            &access,
+            "PUT",
+            &path,
+            Some(reverse.clone()),
+            S::NOT_FOUND,
+        )
+        .await;
+        let rows = request(&app, &access, history, None, S::OK).await;
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["round_id"], json!(round));
+        assert_eq!(rows[0]["song_title"], "Test song");
+        assert_eq!(rows[0]["winner_number"], 2);
+        assert_eq!(rows[0]["loser_number"], 1);
+        assert!(rows[0]["played_at"].is_string());
+        assert_eq!(
+            request(&app, &second, history, None, S::OK).await,
+            json!([])
+        );
+        request_with_method(
+            &app,
+            &second,
+            "PUT",
+            &path,
+            Some(json!({"winner_id":x,"loser_id":y})),
+            S::OK,
+        )
+        .await;
+        for _ in 0..20 {
+            let next = format!("{history}/{}", Uuid::new_v4());
+            request_with_method(&app, &access, "PUT", &next, Some(reverse.clone()), S::OK).await;
+        }
+        let recent = request(&app, &access, history, None, S::OK).await;
+        assert_eq!(recent.as_array().unwrap().len(), 20);
+        assert!(
+            recent
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["winner_number"] == 1)
+        );
+        let nodes = request(&app, &access, &tree, None, S::OK).await;
+        assert_eq!(nodes[0]["blind_wins"], 20);
+        assert_eq!(nodes[1]["blind_wins"], 1);
+        assert_eq!(nodes[0]["blind_total"], 21);
+        assert_eq!(nodes[1]["blind_total"], 21);
+        assert_eq!(nodes[2]["blind_total"], 0);
+        assert_eq!(nodes[0]["favorite"], false);
+        assert!(nodes[0]["rating"].is_null());
+        for _ in 0..2 {
+            request_with_method(&app, &access, "DELETE", history, None, S::NO_CONTENT).await;
+        }
+        assert_eq!(
+            request(&app, &access, history, None, S::OK).await,
+            json!([])
+        );
+        let reset = request(&app, &access, &tree, None, S::OK).await;
+        assert_eq!(reset[0]["blind_wins"], 0);
+        assert_eq!(reset[1]["blind_total"], 0);
+        let untouched = request(&app, &second, history, None, S::OK).await;
+        assert_eq!(untouched[0]["winner_id"], json!(x));
     })
     .await;
 }

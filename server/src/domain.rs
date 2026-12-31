@@ -63,9 +63,31 @@ pub struct VersionNode {
     pub favorite: bool,
     #[schema(required = true, minimum = 1, maximum = 5)]
     pub rating: Option<i16>,
+    pub blind_wins: i64,
+    pub blind_total: i64,
     pub is_draft: bool,
     pub status: Option<JobStatus>,
     pub mock: Option<bool>,
+}
+
+#[derive(Debug, FromRow, Serialize, ToSchema)]
+pub struct BlindResult {
+    pub round_id: Uuid,
+    pub song_id: Uuid,
+    pub song_title: String,
+    pub winner_id: Uuid,
+    pub winner_number: i32,
+    pub loser_id: Uuid,
+    pub loser_number: i32,
+    #[serde(with = "time::serde::rfc3339")]
+    pub played_at: OffsetDateTime,
+}
+
+#[derive(Debug, FromRow, Serialize, ToSchema)]
+pub struct BlindScore {
+    pub version_id: Uuid,
+    pub blind_wins: i64,
+    pub blind_total: i64,
 }
 
 fn empty_object() -> Value {

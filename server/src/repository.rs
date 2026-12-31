@@ -4,8 +4,8 @@ use sqlx::{PgPool, Result};
 use uuid::Uuid;
 
 use crate::domain::{
-    ChannelCapability, CreditAccount, CreditLedgerEntry, GenerationJob, Inspiration, JobEvent,
-    Lyrics, MusicGene, NewVersion, Project, Song, SongVersion, VersionNode,
+    BlindResult, BlindScore, ChannelCapability, CreditAccount, CreditLedgerEntry, GenerationJob,
+    Inspiration, JobEvent, Lyrics, MusicGene, NewVersion, Project, Song, SongVersion, VersionNode,
 };
 
 #[derive(Clone, Copy)]
@@ -171,12 +171,16 @@ impl Workspace {
         sqlx::query_as(
             "SELECT v.id, v.version_number, v.parent_version_id, v.created_at, v.favorite,
                     v.satisfaction AS rating,
+                    COALESCE(b.blind_wins, 0) AS blind_wins,
+                    COALESCE(b.blind_total, 0) AS blind_total,
                     EXISTS (SELECT 1 FROM lyrics l WHERE l.version_id = v.id
                             AND l.draft_id IS NOT NULL) AS is_draft,
                     j.status,
                     CASE WHEN j.id IS NOT NULL THEN
                         COALESCE(j.params->>'provider', 'mock') = 'mock' END AS mock
              FROM song_versions v JOIN songs s ON s.id = v.song_id
+             LEFT JOIN blind_scores b ON b.user_id = s.user_id AND b.song_id = s.id
+                AND b.version_id = v.id
              LEFT JOIN generation_jobs j ON j.id = v.generation_job_id
                 AND j.song_id = s.id AND j.user_id = s.user_id
              WHERE s.user_id = $1 AND s.id = $2
@@ -188,6 +192,75 @@ impl Workspace {
         .bind(page.offset)
         .fetch_all(&self.db)
         .await
+    }
+
+    pub async fn record_blind_result(
+        &self,
+        round_id: Uuid,
+        winner: Uuid,
+        loser: Uuid,
+    ) -> Result<Vec<BlindScore>> {
+        let mut tx = self.db.begin().await?;
+        sqlx::query(
+            "INSERT INTO blind_results (user_id, round_id, song_id, winner_id, loser_id)
+             SELECT s.user_id, $2, s.id, w.id, l.id FROM songs s
+             JOIN song_versions w ON w.song_id = s.id AND w.id = $3
+             JOIN song_versions l ON l.song_id = s.id AND l.id = $4
+             WHERE s.user_id = $1 AND w.id <> l.id
+               AND w.audio_url IS NOT NULL AND w.generation_job_id IS NOT NULL
+               AND l.audio_url IS NOT NULL AND l.generation_job_id IS NOT NULL
+             ON CONFLICT (user_id, round_id) DO NOTHING",
+        )
+        .bind(self.user_id)
+        .bind(round_id)
+        .bind(winner)
+        .bind(loser)
+        .execute(&mut *tx)
+        .await?;
+
+        // A retry must match the original pair and outcome. Return authoritative
+        // counts even if the client missed the first response and reloaded.
+        let scores = sqlx::query_as::<_, BlindScore>(
+            "SELECT b.version_id, b.blind_wins, b.blind_total
+             FROM blind_results r JOIN blind_scores b
+               ON b.user_id = r.user_id AND b.song_id = r.song_id
+             WHERE r.user_id = $1 AND r.round_id = $2 AND r.winner_id = $3 AND r.loser_id = $4
+               AND b.version_id IN ($3, $4)",
+        )
+        .bind(self.user_id)
+        .bind(round_id)
+        .bind(winner)
+        .bind(loser)
+        .fetch_all(&mut *tx)
+        .await?;
+        if scores.len() != 2 {
+            return Err(sqlx::Error::RowNotFound);
+        }
+        tx.commit().await?;
+        Ok(scores)
+    }
+
+    pub async fn recent_blind_results(&self) -> Result<Vec<BlindResult>> {
+        sqlx::query_as(
+            "SELECT r.round_id, r.song_id, s.title AS song_title, r.winner_id, r.loser_id,
+                    w.version_number AS winner_number, l.version_number AS loser_number, r.played_at
+             FROM blind_results r
+             JOIN songs s ON s.id = r.song_id AND s.user_id = r.user_id
+             JOIN song_versions w ON w.song_id = s.id AND w.id = r.winner_id
+             JOIN song_versions l ON l.song_id = s.id AND l.id = r.loser_id
+             WHERE r.user_id = $1 ORDER BY r.played_at DESC, r.round_id DESC LIMIT 20",
+        )
+        .bind(self.user_id)
+        .fetch_all(&self.db)
+        .await
+    }
+
+    pub async fn clear_blind_results(&self) -> Result<()> {
+        sqlx::query("DELETE FROM blind_results WHERE user_id = $1")
+            .bind(self.user_id)
+            .execute(&self.db)
+            .await?;
+        Ok(())
     }
 
     pub async fn set_version_favorite(&self, id: Uuid, favorite: bool) -> Result<()> {

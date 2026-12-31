@@ -1,12 +1,14 @@
-import { useContext, useEffect, useEffectEvent, useReducer, useState } from 'react'
+import { useContext, useEffect, useEffectEvent, useReducer, useRef, useState } from 'react'
+import { BlindHistory, RecordStatus } from './BlindHistory'
 import { Locale } from './locale'
 import { useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import {
-  comparisonReducer, emptyComparison, loadVersions, needsVersionRead, saveFavorite, saveRating, sides,
+  blindResultsUrl, blindWinRate, comparisonReducer, emptyComparison, loadVersions, needsVersionRead, recommendedVersionId,
+  saveBlindResult, saveFavorite, saveRating, sides,
   stars, versionCopy, versionFilters, versionMetadata, versionOrders, versionRows, visibleVersionRows,
 } from './versions'
-import type { Rating, VersionChange, VersionFilter, VersionOrder, VersionRead } from './versions'
+import type { BlindPick, BlindScore, Rating, VersionChange, VersionFilter, VersionOrder, VersionRead } from './versions'
 import type { Direction } from './producers'
 import { VersionComparison } from './VersionComparison'
 import { ReusePanel } from './VersionReuse'
@@ -66,12 +68,20 @@ function SongVersions({ api, songId, currentId, base, latest, allowReuse, onReus
   const [order, setOrder] = useState<VersionOrder>('tree')
   const [selection, select] = useReducer(comparisonReducer, emptyComparison)
   const { busy, error, run, clearError } = useAction()
+  // Save results independently from optional stars and hearts, even after closing the dialog.
+  const recording = useAction()
+  const clearing = useAction()
+  const historyPending = useRef(false)
+  const [lastPick, setLastPick] = useState<BlindPick | null>(null)
+  const [historyRevision, setHistoryRevision] = useState(0)
+  const historyBusy = recording.busy || clearing.busy
+  const writing = busy || historyBusy
   const key = `${songId}:${attempt}`
   const loading = needsVersionRead(result, key, latest)
   const read = useEffectEvent((signal: AbortSignal) => loadVersions(api, songId, signal))
   useEffect(() => {
-    // A completed preview can request a reload while a rating or favorite is being saved.
-    if (!loading || busy) return
+    // A background read must not overwrite a confirmed result, rating or favorite.
+    if (!loading || writing) return
     const controller = new AbortController()
     const { signal } = controller
     read(signal).then(nodes => {
@@ -90,7 +100,45 @@ function SongVersions({ api, songId, currentId, base, latest, allowReuse, onReus
       }))
     })
     return () => controller.abort()
-  }, [key, latest, loading, busy, clearError])
+  }, [key, latest, loading, writing, clearError])
+
+  function applyScores(scores: BlindScore[] | null) {
+    setResult(prev => {
+      if (!prev?.nodes) return prev
+      const nodes = prev.nodes.map(node => {
+        if (scores === null) return { ...node, blind_wins: 0, blind_total: 0 }
+        const score = scores.find(row => row.version_id === node.id)
+        return score ? { ...node, blind_wins: score.blind_wins, blind_total: score.blind_total } : node
+      })
+      return { ...prev, nodes }
+    })
+    setHistoryRevision(value => value + 1)
+  }
+
+  async function writeHistory(pick: BlindPick | 'clear') {
+    // Retry and clear have separate errors but must exclude each other before React commits.
+    if (historyPending.current) return
+    historyPending.current = true
+    try {
+      if (pick === 'clear') {
+        await clearing.run(signal => api<void>(blindResultsUrl, { method: 'DELETE', signal }), () => {
+          setLastPick(null)
+          recording.clearError()
+          applyScores(null)
+        })
+      } else {
+        setLastPick(pick)
+        await recording.run(signal => saveBlindResult(api, pick, signal), applyScores)
+      }
+    } finally {
+      historyPending.current = false
+    }
+  }
+
+  const blind = {
+    busy: recording.busy, clearing: clearing.busy, error: recording.error, record: writeHistory,
+    retry: () => { if (lastPick) void writeHistory(lastPick) },
+  }
 
   function update(id: string, change: VersionChange) {
     const save = (signal: AbortSignal) => 'rating' in change
@@ -105,6 +153,7 @@ function SongVersions({ api, songId, currentId, base, latest, allowReuse, onReus
 
   const snapshotKey = result?.snapshotKey
   const nodes = result?.nodes ?? []
+  const recommendedId = recommendedVersionId(nodes)
   const allRows = versionRows(nodes)
   const rows = visibleVersionRows(allRows, filter, order)
   const showBranches = order === 'tree' && filter === 'all'
@@ -127,7 +176,7 @@ function SongVersions({ api, songId, currentId, base, latest, allowReuse, onReus
             {versionOrders.map(value => <option key={value} value={value}>{copy[value]}</option>)}
           </select>
         </label>
-        <button type="button" disabled={busy || loading} onClick={() => setAttempt(attempt + 1)}>
+        <button type="button" disabled={writing || loading} onClick={() => setAttempt(attempt + 1)}>
           {copy.refresh}
         </button>
       </div>
@@ -136,6 +185,11 @@ function SongVersions({ api, songId, currentId, base, latest, allowReuse, onReus
       {!loading && !result?.nodes && <p role="alert" className="form-error">{copy.loadFailed}</p>}
       {!loading && result?.refreshFailed && <p role="alert" className="form-error">{copy.refreshFailed}</p>}
       {error && <p role="alert" className="form-error">{error}</p>}
+      {lastPick && <RecordStatus feedback={blind} />}
+      {clearing.busy && <p role="status">{copy.clearing}</p>}
+      {clearing.error && <p role="alert" className="form-error">{copy.clearFailed} {clearing.error}</p>}
+      <BlindHistory api={api} revision={`${snapshotKey}:${historyRevision}`} busy={historyBusy}
+        clear={() => void writeHistory('clear')} />
       {result?.nodes && <>
         {!rows.length && <p role="status">
           {!nodes.length ? copy.empty : filter === 'favorites' ? copy.none : copy.noHighRated}
@@ -148,11 +202,12 @@ function SongVersions({ api, songId, currentId, base, latest, allowReuse, onReus
         </div>}
         {a && b && <VersionComparison key={`${snapshotKey}:${a.node.id}:${b.node.id}`}
           api={api} a={a} b={b} base={base}
-          feedback={{ pending: busy ? 'saving' : loading ? 'loading' : null, error, update }}
+          feedback={{ blind, pending: busy ? 'saving' : loading ? 'loading' : null, error, update }}
           disabled={!allowReuse || busy || loading} choose={onReuse} />}
         <ol className="version-list">
           {rows.map(({ node, depth, parent }) => {
             const meta = versionMetadata(node, lang)
+            const rate = blindWinRate(node)
             const expanded = allowReuse && reuseId === node.id
             const favoriteLabel = node.favorite ? copy.remove : copy.favorite
             const name = `V${node.version_number}`
@@ -163,6 +218,14 @@ function SongVersions({ api, songId, currentId, base, latest, allowReuse, onReus
                   <strong>{name}</strong> · {parent ? `${copy.parent} V${parent}` : copy.root}
                   {node.id === currentId && <b> · {copy.current}</b>}
                   <p><time dateTime={node.created_at}>{meta.created}</time> · {meta.status} · {meta.mode}</p>
+                  <p className="blind-score">
+                    {copy.blindScore} · {meta.blindScore}
+                    {rate !== null && <> · {rate.toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US',
+                      { style: 'percent', maximumFractionDigits: 1 })}</>}
+                    {node.id === recommendedId && <b className="blind-recommendation" title={copy.recommendationHint}>
+                      {copy.recommended}
+                    </b>}
+                  </p>
                   <VersionRating name={name} rating={node.rating} disabled={busy || loading}
                     onChange={rating => update(node.id, { rating })} />
                 </div>

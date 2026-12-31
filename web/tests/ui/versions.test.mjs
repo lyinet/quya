@@ -7,11 +7,15 @@ function versions(t) {
   const initial = [12, 34].map((number, index) => ({
     id: 'id-' + number, version_number: number, parent_version_id: index ? 'id-12' : null,
     created_at: '2026-02-03T04:05:06Z', is_draft: false, status: 'succeeded',
-    mock: true, favorite: !index, rating: index ? 2 : 4,
+    mock: true, favorite: !index, rating: index ? 2 : 4, blind_wins: 0, blind_total: 0,
   }))
   // Deliberately reuse the same version IDs in otherwise independent test libraries.
   const libraries = new Map()
   const state = { lang: 'en', account: 'one', songId: 'song', latest: null, reads: 0, writes: [] }
+  const results = new Map()
+  state.roundWrites = []
+  state.clearCalls = []
+  state.historyReads = 0
   const bytes = new WeakMap()
   const sources = new Map()
   state.audio = []
@@ -26,6 +30,52 @@ function versions(t) {
     const scope = JSON.stringify([state.account, state.songId])
     if (!libraries.has(scope)) libraries.set(scope, globalThis.structuredClone(initial))
     const nodes = libraries.get(scope)
+    if (url.startsWith('/api/blind-results')) {
+      const { account, songId } = state
+      if (!results.has(account)) results.set(account, new Map())
+      const rounds = results.get(account)
+      if (url === '/api/blind-results' && method === 'DELETE') {
+        state.clearCalls.push(account)
+        if (state.pendingClear) await state.pendingClear
+        if (state.failClear) throw new TypeError()
+        rounds.clear()
+        for (const [key, library] of libraries) {
+          if (JSON.parse(key)[0] !== account) continue
+          for (const node of library) Object.assign(node, { blind_wins: 0, blind_total: 0 })
+        }
+        return
+      }
+      if (url === '/api/blind-results' && !method) {
+        state.historyReads++
+        if (state.failHistory) throw new TypeError()
+        return [...rounds.values()].reverse().slice(0, 20)
+      }
+      const round_id = url.split('/').at(-1)
+      const pick = JSON.parse(body)
+      state.roundWrites.push({ method, url, pick })
+      if (state.pendingRound) {
+        state.roundSignal = signal
+        await state.pendingRound
+        signal.throwIfAborted()
+      }
+      if (state.failRound) throw new TypeError()
+      const winner = nodes.find(node => node.id === pick.winner_id)
+      const loser = nodes.find(node => node.id === pick.loser_id)
+      if (!rounds.has(round_id)) {
+        rounds.set(round_id, {
+          ...pick, round_id, song_id: songId, song_title: 'Synthetic ' + songId,
+          winner_number: winner.version_number, loser_number: loser.version_number,
+          played_at: new Date(Date.UTC(2026, 1, 3, 4, 5, rounds.size)).toISOString(),
+        })
+        winner.blind_wins++
+        winner.blind_total++
+        loser.blind_total++
+      }
+      if (state.loseReply) throw new TypeError()
+      if (state.emptyReply) return
+      return [winner, loser].map(({ id: version_id, blind_wins, blind_total }) =>
+        ({ version_id, blind_wins, blind_total }))
+    }
     if (url.endsWith('/audio') && responseType === 'blob') {
       state.audio.push(url)
       if (state.failAudio === url) throw new TypeError()
@@ -170,7 +220,7 @@ for (const [draw, expected, winner, label] of [
   [0, [first, second], chooseSecond, 'Clip 2 · B · V34'],
   [0.5, [second, first], chooseFirst, 'Clip 1 · B · V34'],
 ]) {
-  test('blind order ' + draw + ' stays anonymous until playback and choice, then writes only the winner', async t => {
+  test('blind order ' + draw + ' stays anonymous until playback and choice, then records the mapped pair without changing feedback', async t => {
     const { state, show, compare, click, button, dialog, source, player, playing, metadata } = versions(t)
     await show()
     await compare()
@@ -195,6 +245,7 @@ for (const [draw, expected, winner, label] of [
     assert.ok(dialog().textContent.includes('Your pick · ' + label))
     assert.match(dialog().textContent, /A · V12/)
     assert.deepEqual(state.writes, [])
+    assert.deepEqual(state.roundWrites.map(row => row.pick), [{ winner_id: 'id-34', loser_id: 'id-12' }])
     state.failSave = true
     await click('Add to favorites')
     assert.match(dialog().textContent, /Save failed/)
@@ -249,6 +300,7 @@ test('a new draw on re-entry, early exit, localized reveal and automatic refresh
   state.latest = 35
   await show()
   anonymous(dialog())
+  assert.match(dialog().textContent, /本轮战绩会保存到你的账号/)
   await click('试听 片段 2')
   await playing()
   assert.equal(source(), second)
@@ -543,4 +595,426 @@ test('a late playback result for the other clip cannot unlock a choice or replac
   await playing()
   assert.equal(button(chooseFirst).getAttribute('disabled'), null)
   anonymous(dialog())
+})
+
+async function hearBoth({ click, playing }) {
+  await click('Blind listening')
+  for (const clip of [1, 2]) {
+    await click('Play Clip ' + clip)
+    await playing()
+  }
+}
+
+const scoreLabel = 'Blind wins / rounds'
+const recent = 'Recent blind results'
+const clearAll = 'Clear my blind results'
+const confirmClear = 'Delete all my results'
+
+test('S18 unchosen exit and Esc never record, even after both previews have played', async t => {
+  const ui = versions(t)
+  const { state, show, compare, dialog, click, container, metadata } = ui
+  await show()
+  await compare()
+  await hearBoth(ui)
+  await click('Exit blind listening')
+  await hearBoth(ui)
+  await act(async () => dialog().emit('cancel'))
+  assert.deepEqual(state.roundWrites, [])
+  assert.deepEqual(state.writes, [])
+  assert.equal(state.historyReads, 0)
+  await click(recent)
+  assert.match(container.textContent, /No blind results yet/)
+  assert.ok(metadata().includes(scoreLabel + '0 / 00 / 0'))
+})
+
+test('S18 locks a double reveal, counts new rounds, and preserves tree and comparison totals across reload', async t => {
+  const ui = versions(t)
+  const { show, compare, dialog, click, button, state, container, metadata } = ui
+  t.mock.method(Math, 'random', () => 0.8)
+  await show()
+  await compare()
+  await click(recent)
+  await hearBoth(ui)
+  assert.match(dialog().textContent, /Your choice saves this round to your account/)
+  const firstPick = button(chooseFirst)
+  const alternate = button(chooseSecond)
+  await act(async () => {
+    firstPick.emit('click')
+    firstPick.emit('click')
+    alternate.emit('click')
+  })
+  assert.match(dialog().textContent, /Your pick · Clip 1 · B · V34.*Blind result saved/)
+  state.lang = 'zh'
+  state.latest = 35
+  await show()
+  assert.match(dialog().textContent, /盲听战绩已保存/)
+  assert.ok(metadata().includes('盲听胜场 / 总场次0 / 11 / 1'))
+  await click('退出盲听')
+  assert.equal(state.roundWrites.length, 1)
+  const [{ method, url, pick }] = state.roundWrites
+  assert.equal(method, 'PUT')
+  assert.match(url, /^\/api\/blind-results\/[\da-f-]{36}$/)
+  assert.deepEqual(pick, { winner_id: 'id-34', loser_id: 'id-12' })
+  assert.match(container.textContent, /Synthetic song胜 · V34 · 负 · V12/)
+  assert.equal(container.findAll('TIME')[0].getAttribute('dateTime'), '2026-02-03T04:05:00.000Z')
+  state.lang = 'en'
+  await show()
+  await hearBoth(ui)
+  anonymous(dialog())
+  await click(chooseSecond)
+  await click('Exit blind listening')
+  assert.equal(state.roundWrites.length, 2)
+  assert.notEqual(state.roundWrites[1].url, url)
+  assert.deepEqual(state.writes, [])
+  await click('Reload versions')
+  assert.ok(metadata().includes(scoreLabel + '1 / 21 / 2'))
+  assert.match(metadata(), /Rating4 \/ 52 \/ 5FavoriteYesNo/)
+  assert.deepEqual(container.findAll('OL')[0].findAll('LI').map(row => row.findAll('SPAN')[0].textContent),
+    ['Winner · V12 · Loser · V34', 'Winner · V34 · Loser · V12'])
+  assert.equal(container.findAll('OL')[1].findAll('LI').filter(row => row.textContent.includes(scoreLabel + ' · 1 / 2')).length, 2)
+})
+
+test('S18 account-wide history and confirmed clear are private across overlapping song and version IDs', async t => {
+  const ui = versions(t)
+  const { show, state, compare, click, container, metadata } = ui
+  t.mock.method(Math, 'random', () => 0)
+  for (const [account, songId, pick] of [
+    ['one', 'song', chooseFirst], ['one', 'second', chooseSecond], ['two', 'song', chooseSecond],
+  ]) {
+    Object.assign(state, { account, songId })
+    await show()
+    await compare()
+    assert.ok(metadata().includes(scoreLabel + '0 / 00 / 0'))
+    await hearBoth(ui)
+    await click(pick)
+    await click('Exit blind listening')
+  }
+  await click(recent)
+  assert.doesNotMatch(container.textContent, /Synthetic second|Winner · V12/)
+  state.account = 'one'
+  await show()
+  await compare()
+  assert.ok(metadata().includes(scoreLabel + '1 / 10 / 1'))
+  await click(recent)
+  assert.match(container.textContent, /Synthetic secondWinner · V34.*Synthetic songWinner · V12/)
+  await click(clearAll)
+  assert.match(container.textContent, /entire blind history for all songs/)
+  await click('Cancel')
+  assert.deepEqual(state.clearCalls, [])
+  await click(clearAll)
+  state.failClear = true
+  await click(confirmClear)
+  assert.match(container.textContent, /Could not clear your blind results/)
+  assert.ok(metadata().includes(scoreLabel + '1 / 10 / 1'))
+  state.lang = 'zh'
+  state.failClear = false
+  await show()
+  await click('确认清空全部战绩')
+  assert.deepEqual(state.clearCalls, ['one', 'one'])
+  assert.match(container.textContent, /暂无盲听战绩/)
+  assert.doesNotMatch(container.textContent, /Synthetic|无法清空/)
+  assert.ok(metadata().includes('盲听胜场 / 总场次0 / 00 / 0'))
+  assert.match(metadata(), /评分4 \/ 52 \/ 5收藏状态已收藏未收藏/)
+  state.lang = 'en'
+  state.songId = 'second'
+  await show()
+  await compare()
+  assert.ok(metadata().includes(scoreLabel + '0 / 00 / 0'))
+  state.account = 'two'
+  state.songId = 'song'
+  await show()
+  await compare()
+  await click(recent)
+  assert.match(container.textContent, /Synthetic songWinner · V34/)
+  assert.ok(metadata().includes(scoreLabel + '0 / 11 / 1'))
+})
+
+test('S18 lost reply can be retried after exit and reload with the same ID and no extra win', async t => {
+  const ui = versions(t)
+  const { state, show, compare, click, dialog, metadata, container } = ui
+  t.mock.method(Math, 'random', () => 0)
+  await show()
+  await compare()
+  await hearBoth(ui)
+  state.loseReply = true
+  await click(chooseSecond)
+  assert.match(dialog().textContent, /Could not confirm this result/)
+  assert.ok(metadata().includes(scoreLabel + '0 / 00 / 0'))
+  await click('Exit blind listening')
+  await click('Reload versions')
+  assert.ok(metadata().includes(scoreLabel + '0 / 11 / 1'))
+  state.loseReply = false
+  await click('Retry saving result')
+  assert.equal(state.roundWrites.length, 2)
+  assert.deepEqual(state.roundWrites[0], state.roundWrites[1])
+  assert.ok(metadata().includes(scoreLabel + '0 / 11 / 1'))
+  assert.doesNotMatch(container.textContent, /Could not confirm/)
+  state.failHistory = true
+  await click(recent)
+  assert.match(container.textContent, /Unable to connect/)
+  state.failHistory = false
+  await click('Retry')
+  assert.equal(container.findAll('OL')[0].findAll('LI').length, 1)
+})
+
+test('S18 builds a fresh UUID v4 from random bytes when randomUUID is unavailable', async t => {
+  const ui = versions(t)
+  const { show, compare, click, state, dialog } = ui
+  let calls = 0
+  t.mock.getter(globalThis, 'crypto', () => ({
+    getRandomValues(bytes) {
+      assert.ok(bytes instanceof Uint8Array)
+      assert.equal(bytes.length, 16)
+      return bytes.fill(calls++ ? 0xff : 0)
+    },
+  }))
+  await show()
+  await compare()
+  for (const id of ['00000000-0000-4000-8000-000000000000', 'ffffffff-ffff-4fff-bfff-ffffffffffff']) {
+    await hearBoth(ui)
+    await click(chooseFirst)
+    assert.equal(state.roundWrites.at(-1).url, '/api/blind-results/' + id)
+    assert.match(dialog().textContent, /Blind result saved/)
+    await click('Exit blind listening')
+  }
+  assert.equal(calls, 2)
+})
+
+test('S18 an empty save reply preserves confirmed scores and history until the same round succeeds', async t => {
+  const ui = versions(t)
+  const { state, show, compare, click, metadata, container, dialog } = ui
+  t.mock.method(Math, 'random', () => 0)
+  await show()
+  await compare()
+  await click(recent)
+  await hearBoth(ui)
+  await click(chooseFirst)
+  await click('Exit blind listening')
+  const reads = state.historyReads
+  state.emptyReply = true
+  await hearBoth(ui)
+  await click(chooseSecond)
+  assert.match(dialog().textContent, /Could not confirm this result/)
+  assert.doesNotMatch(dialog().textContent, /Blind result saved/)
+  assert.equal(state.historyReads, reads)
+  assert.ok(metadata().includes(scoreLabel + '1 / 10 / 1'))
+  assert.ok(container.textContent.includes(scoreLabel + ' · 1 / 1'))
+  state.emptyReply = false
+  await click('Retry saving result')
+  assert.deepEqual(state.roundWrites[1], state.roundWrites[2])
+  assert.match(dialog().textContent, /Blind result saved/)
+  assert.ok(metadata().includes(scoreLabel + '1 / 21 / 2'))
+  const history = container.findAll('OL')[0].findAll('LI')
+  assert.equal(history.length, 2)
+  assert.match(history[0].textContent, /Winner · V34/)
+  assert.match(history[1].textContent, /Winner · V12/)
+})
+
+test('S18 a failed clear keeps the failed round retryable, with independent error messages', async t => {
+  const ui = versions(t)
+  const { state, show, compare, click, button, container, metadata } = ui
+  t.mock.method(Math, 'random', () => 0)
+  await show()
+  await compare()
+  await hearBoth(ui)
+  await click(chooseFirst)
+  await click('Exit blind listening')
+  await click(recent)
+  state.failRound = true
+  await hearBoth(ui)
+  await click(chooseSecond)
+  await click('Exit blind listening')
+  const pending = Promise.withResolvers()
+  state.pendingClear = pending.promise
+  state.failClear = true
+  await click(clearAll)
+  const confirm = button(confirmClear)
+  const retry = button('Retry saving result')
+  await act(async () => {
+    confirm.emit('click')
+    retry.emit('click')
+  })
+  assert.equal(state.roundWrites.length, 2)
+  assert.match(container.textContent, /Clearing blind results/)
+  assert.doesNotMatch(container.textContent, /Saving blind result/)
+  assert.equal(button('Retry saving result').getAttribute('disabled'), '')
+  assert.equal(button('Blind listening').getAttribute('disabled'), '')
+  await act(async () => pending.resolve())
+  assert.match(container.textContent, /Could not confirm this result/)
+  assert.match(container.textContent, /Could not clear your blind results/)
+  assert.ok(metadata().includes(scoreLabel + '1 / 10 / 1'))
+  state.failRound = false
+  assert.equal(button('Retry saving result').getAttribute('disabled'), null)
+  await act(async () => {
+    retry.emit('click')
+    confirm.emit('click')
+  })
+  assert.deepEqual(state.clearCalls, ['one'])
+  assert.deepEqual(state.roundWrites[1], state.roundWrites[2])
+  assert.ok(metadata().includes(scoreLabel + '1 / 21 / 2'))
+  assert.doesNotMatch(container.textContent, /Could not confirm|Retry saving result/)
+  assert.match(container.textContent, /Could not clear your blind results/)
+
+  state.failRound = true
+  await hearBoth(ui)
+  await click(chooseFirst)
+  await click('Exit blind listening')
+  assert.match(container.textContent, /Retry saving result/)
+  state.failClear = false
+  await click(clearAll)
+  await click(confirmClear)
+  assert.doesNotMatch(container.textContent, /Could not confirm|Retry saving result|Could not clear/)
+  assert.match(container.textContent, /No blind results yet/)
+  assert.ok(metadata().includes(scoreLabel + '0 / 00 / 0'))
+  assert.equal(state.roundWrites.length, 4)
+})
+
+test('S18 pending result survives dialog exit, updates a filtered pair and is aborted on account switch', async t => {
+  const ui = versions(t)
+  const { state, show, compare, click, dialog, metadata, container, button } = ui
+  t.mock.method(Math, 'random', () => 0)
+  await show()
+  await compare()
+  await click('Favorites')
+  await hearBoth(ui)
+  const pending = Promise.withResolvers()
+  state.pendingRound = pending.promise
+  await click(chooseSecond)
+  assert.match(dialog().textContent, /Saving blind result/)
+  await click('Exit blind listening')
+  assert.equal(button('Blind listening').getAttribute('disabled'), '')
+  assert.equal(state.roundSignal.aborted, false)
+  await act(async () => pending.resolve())
+  assert.ok(metadata().includes(scoreLabel + '0 / 11 / 1'))
+  assert.equal(container.findAll('LI').length, 1)
+  const late = Promise.withResolvers()
+  state.pendingRound = late.promise
+  await hearBoth(ui)
+  await click(chooseFirst)
+  state.account = 'two'
+  await show()
+  assert.equal(state.roundSignal.aborted, true)
+  await act(async () => late.resolve())
+  await compare()
+  assert.ok(metadata().includes(scoreLabel + '0 / 00 / 0'))
+  assert.doesNotMatch(container.textContent, /Saving blind|Could not confirm/)
+  state.account = 'one'
+  await show()
+  await compare()
+  assert.ok(metadata().includes(scoreLabel + '0 / 11 / 1'))
+})
+
+test('S18 a failed result can be retried in Chinese independently of a successful rating', async t => {
+  const ui = versions(t)
+  const { state, show, compare, click, dialog, metadata, container } = ui
+  t.mock.method(Math, 'random', () => 0.5)
+  await show()
+  await compare()
+  await hearBoth(ui)
+  state.failRound = true
+  await click(chooseFirst)
+  assert.match(dialog().textContent, /Could not confirm this result/)
+  await click('Give 5 stars')
+  assert.match(metadata(), /Rating4 \/ 55 \/ 5FavoriteYesNo/)
+  assert.ok(metadata().includes(scoreLabel + '0 / 00 / 0'))
+  state.lang = 'zh'
+  await show()
+  assert.match(dialog().textContent, /未能确认本轮战绩。.*暂时无法连接服务/)
+  state.failRound = false
+  await click('重试保存战绩')
+  assert.match(dialog().textContent, /盲听战绩已保存/)
+  assert.deepEqual(state.roundWrites[0], state.roundWrites[1])
+  assert.deepEqual(state.writes, [['/api/versions/id-34/rating', { rating: 5 }]])
+  await click('退出盲听')
+  await click('最近盲听战绩')
+  assert.match(container.textContent, /Synthetic song胜 · V34 · 负 · V12/)
+  assert.ok(metadata().includes('盲听胜场 / 总场次0 / 11 / 1'))
+  await click('清空我的盲听战绩')
+  await click('确认清空全部战绩')
+  await click('重新加载版本')
+  assert.match(metadata(), /评分4 \/ 55 \/ 5收藏状态已收藏未收藏/)
+  assert.ok(metadata().includes('盲听胜场 / 总场次0 / 00 / 0'))
+})
+
+test('S19 recommendations follow confirmed scores across sorting, filtering, language and clear', async t => {
+  const ui = versions(t)
+  const { state, show, compare, click, container, metadata } = ui
+  t.mock.method(Math, 'random', () => 0)
+  await show()
+  await compare()
+  const sort = container.findAll('SELECT')[0]
+  const rows = () => container.findAll('OL').at(-1).findAll('LI')
+  const names = () => rows().map(row => row.findAll('STRONG')[0].textContent)
+  const play = async choice => {
+    await hearBoth(ui)
+    await click(choice)
+    await click('Exit blind listening')
+  }
+  assert.match(sort.textContent, /Blind win rate/)
+  assert.deepEqual(names(), ['V12', 'V34'])
+  assert.doesNotMatch(container.textContent, /Recommended winner|%|NaN/)
+  await play(chooseSecond)
+  assert.deepEqual(names(), ['V12', 'V34'])
+  assert.match(rows()[0].textContent, /0 \/ 1 · 0%/)
+  await act(async () => {
+    sort.value = 'winRate'
+    sort.emit('change')
+  })
+  assert.deepEqual(names(), ['V34', 'V12'])
+  assert.match(rows()[0].textContent, /1 \/ 1 · 100%/)
+  await play(chooseSecond)
+  assert.doesNotMatch(container.textContent, /Recommended winner/)
+  await play(chooseFirst)
+  assert.match(rows()[0].textContent, /2 \/ 3 · 66\.7%.*Recommended winner/)
+  assert.doesNotMatch(rows()[1].textContent, /Recommended winner/)
+  await click('Rating ≥ 4')
+  assert.deepEqual(names(), ['V12'])
+  assert.doesNotMatch(container.textContent, /Recommended winner/)
+  assert.ok(metadata().includes(scoreLabel + '1 / 32 / 3'))
+  await click('All')
+  state.lang = 'zh'
+  await show()
+  assert.match(sort.textContent, /盲听胜率/)
+  assert.match(rows()[0].textContent, /V34.*推荐胜者/)
+  state.lang = 'en'
+  await show()
+  await click('Reload versions')
+  assert.match(rows()[0].textContent, /V34.*Recommended winner/)
+  await play(chooseFirst)
+  assert.deepEqual(names(), ['V12', 'V34'])
+  assert.match(rows()[0].textContent, /2 \/ 4 · 50%.*Recommended winner/)
+  await click(recent)
+  await click(clearAll)
+  await click(confirmClear)
+  assert.deepEqual(names(), ['V12', 'V34'])
+  assert.doesNotMatch(container.textContent, /Recommended winner|%|NaN/)
+  assert.ok(metadata().includes(scoreLabel + '0 / 00 / 0'))
+  assert.deepEqual(state.writes, [])
+})
+
+test('S18 scores and clear cover rounds older than the 20 visible results', async t => {
+  const ui = versions(t)
+  const { show, compare, click, metadata, container, state } = ui
+  t.mock.method(Math, 'random', () => 0)
+  await show()
+  await compare()
+  for (let i = 0; i < 21; i++) {
+    await hearBoth(ui)
+    await click(i === 0 ? chooseFirst : chooseSecond)
+    await click('Exit blind listening')
+  }
+  assert.equal(state.historyReads, 0)
+  const tree = container.findAll('OL')[0].findAll('LI')
+  assert.match(tree[0].textContent, /V12.*1 \/ 21 · 4\.8%/)
+  assert.match(tree[1].textContent, /V34.*20 \/ 21 · 95\.2%.*Recommended winner/)
+  await click(recent)
+  const list = container.findAll('OL')[0]
+  assert.equal(list.findAll('LI').length, 20)
+  assert.doesNotMatch(list.textContent, /Winner · V12/)
+  assert.ok(metadata().includes(scoreLabel + '1 / 2120 / 21'))
+  await click(clearAll)
+  await click(confirmClear)
+  await click('Reload versions')
+  assert.match(container.textContent, /No blind results yet/)
+  assert.ok(metadata().includes(scoreLabel + '0 / 00 / 0'))
 })

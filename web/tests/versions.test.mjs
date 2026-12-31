@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { language } from '../src/language.ts'
 import {
-  comparisonReducer, emptyComparison, loadVersions, needsVersionRead, saveFavorite, saveRating,
-  versionCopy, versionMetadata, versionRows, visibleVersionRows,
+  blindWinRate, comparisonReducer, emptyComparison, loadVersions, needsVersionRead, recommendedVersionId,
+  saveBlindResult, saveFavorite, saveRating, versionCopy, versionMetadata, versionOrders, versionRows, visibleVersionRows,
 } from '../src/versions.ts'
 
 function version(number, parent = null) {
@@ -39,7 +39,7 @@ test('version labels align and comparison covers local creation time, every stat
   const child = version(2, 1)
   assert.deepEqual(versionMetadata(child), {
     created: new Date(child.created_at).toLocaleString('en-US'), status: 'Succeeded', mode: 'Simulation',
-    rating: 'Unrated', favoriteStatus: 'No',
+    rating: 'Unrated', favoriteStatus: 'No', blindScore: '0 / 0',
   })
   for (const [lang, copy] of Object.entries(versionCopy)) {
     assert.equal(versionMetadata(root, lang).status, copy.draft)
@@ -120,6 +120,22 @@ test('favorite writes send only the requested boolean and failures propagate for
   assert.deepEqual(writes, [{ favorite: true }, { favorite: true }, { favorite: false }])
 })
 
+test('S18 confirms one complete, plausible score for each side in either order', async () => {
+  const pick = { roundId: 'round', winner_id: 'win', loser_id: 'loss' }
+  const win = { version_id: 'win', blind_wins: 2, blind_total: 3 }
+  const loss = { version_id: 'loss', blind_wins: 0, blind_total: 1 }
+  const save = response => saveBlindResult(async () => response, pick, new AbortController().signal)
+  assert.deepEqual(await save([loss, win]), [loss, win])
+  for (const response of [
+    undefined, null, {}, [], [win], [win, win], [loss, loss], [win, null], [win, loss, win],
+    [win, { ...loss, version_id: 'another' }], [{ ...win, blind_wins: 0 }, loss],
+    [win, { ...loss, blind_total: 0 }], [win, { ...loss, blind_wins: -1 }],
+    [win, { ...loss, blind_wins: 1 }], [{ ...win, blind_wins: 4 }, loss],
+    [{ ...win, blind_total: 3.5 }, loss], [{ ...win, blind_wins: '2' }, loss],
+    [win, { ...loss, blind_total: Number.MAX_SAFE_INTEGER + 1 }],
+  ]) await assert.rejects(save(response), /Invalid blind result scores/)
+})
+
 test('rating writes set all five stars, retry a failed save and clear with an explicit null', async () => {
   const signal = new globalThis.AbortController().signal
   const writes = []
@@ -169,6 +185,44 @@ test('rating sort spans branches, breaks ties by version number and keeps unrate
   assert.deepEqual(numbers(visibleVersionRows(rows, 'favorites', 'lowest')), [5, 3, 6])
   assert.deepEqual(numbers(visibleVersionRows(rows, 'highRated', 'highest')), [4, 2, 3])
   assert.deepEqual(numbers(rows), [1, 3, 4, 5, 2, 6])
+})
+
+function scored(number, wins, rounds, parent = null) {
+  return { ...version(number, parent), blind_wins: wins, blind_total: rounds }
+}
+
+test('S19 descending blind rates span branches, with zero wins ahead of unplayed versions', () => {
+  const rows = versionRows([
+    version(1), scored(2, 4, 8), scored(3, 2, 3, 1), scored(4, 0, 3, 1),
+    scored(5, 0, 0), scored(6, 1, 2, 3), scored(7, 1, 1),
+  ])
+  assert.equal(versionOrders[0], 'tree')
+  assert.deepEqual(numbers(visibleVersionRows(rows, 'all', 'winRate')), [7, 3, 2, 6, 4, 1, 5])
+  assert.deepEqual(numbers(visibleVersionRows(rows, 'all', 'tree')), [1, 3, 6, 4, 2, 5, 7])
+  assert.equal(blindWinRate(scored(1, 0, 3)), 0)
+  assert.equal(blindWinRate(scored(1, 2, 3)), 2 / 3)
+})
+
+test('S19 recommends only at three rounds, breaking exact ties by ascending version number', () => {
+  const early = scored(1, 2, 2)
+  const eligible = scored(4, 2, 3)
+  const tied = scored(3, 4, 6)
+  assert.equal(recommendedVersionId([early]), undefined)
+  assert.equal(recommendedVersionId([early, eligible]), eligible.id)
+  assert.equal(recommendedVersionId([eligible, early, tied]), tied.id)
+  assert.equal(recommendedVersionId([tied, eligible, early]), tied.id)
+  const close = [scored(1, 1, 3), scored(2, 3334, 10000)]
+  assert.equal(recommendedVersionId(close), 'id-2')
+  assert.deepEqual(numbers(visibleVersionRows(versionRows(close), 'all', 'winRate')), [2, 1])
+})
+
+test('S19 empty, legacy and unplayed histories have no rate and no recommendation', () => {
+  const nodes = [scored(2, 0, 0), version(1)]
+  for (const node of nodes) assert.equal(blindWinRate(node), null)
+  assert.equal(recommendedVersionId(nodes), undefined)
+  assert.equal(recommendedVersionId([]), undefined)
+  assert.deepEqual(numbers(visibleVersionRows(versionRows(nodes), 'all', 'winRate')), [1, 2])
+  assert.deepEqual(visibleVersionRows([], 'all', 'winRate'), [])
 })
 
 test('a tree response without ratings keeps existing favorites and treats missing scores as unrated', () => {

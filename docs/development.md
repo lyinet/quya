@@ -639,14 +639,14 @@ QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integra
 
 1. In [A/B comparison](#s15), select two versions with saved audio. **Blind listening** becomes available when both clips have loaded. Use **Reload audio** for a failed download or **Retry** for a failed snapshot. / 在 [A/B 对比](#s15)中选择两个已保存试听音频的版本。两段音频加载成功即可进入「盲听选优」。音频下载失败可「重新加载音频」，快照读取失败可「重试」。
 2. Each entry randomly assigns the previews to **Clip 1** and **Clip 2**. The modal hides the draft and the tree, including version labels, scores, favorites, source details and musical genes. **I prefer this one** unlocks once both clips have started playing in either order. A blocked play request does not count. If decoding fails, **Reload audio** retries just that clip and keeps the same order. / 每次进入时随机分配「片段 1」和「片段 2」。弹窗遮住草稿和版本树，隐藏版本标识、评分、收藏、来源与音乐基因。可按任意顺序试听，两段都实际开始播放后才能点「更喜欢这个」。被浏览器拦截的播放请求不计入试听。解码失败时可「重新加载音频」，只重试该片段，保持本轮顺序。
-3. Choosing a clip reveals both mappings and marks **Your pick**. This choice alone saves nothing. **Add to favorites** and **Give 5 stars** use the existing [S16 endpoints](#s16) for the winner only. Already saved actions are disabled. Failed writes can be retried. / 选中片段后揭晓双方对应的 A/B 身份和版本号，并标注「你的选择」。揭晓本身不写入。可使用「收藏」和「给 5 星」，只对胜者调用已有的 [S16 接口](#s16)。已收藏或已评五星的操作会禁用，写入失败可重试。
+3. Choosing a clip reveals both mappings and marks **Your pick**. A reveal records one [blind result](#s18) and leaves stars and favorites unchanged. **Add to favorites** and **Give 5 stars** use the existing [S16 endpoints](#s16) for the winner only. Already saved actions are disabled. Failed writes can be retried. / 选中片段后揭晓双方对应的 A/B 身份和版本号，并标注「你的选择」。揭晓记录一场[盲听战绩](#s18)，不会更改评分或收藏。可使用「收藏」和「给 5 星」，只对胜者调用已有的 [S16 接口](#s16)。已收藏或已评五星的操作会禁用，写入失败可重试。
 4. Choose **Exit blind listening** or press **Esc** at any time to stop playback and restore the same pair, filter and sort order. If you exit while saving, the tree and A/B table update when the server confirms the change. Switching songs or accounts ends the round and cancels pending requests for the previous tree. / 随时点击「退出盲听」或按 **Esc** 停止播放，恢复原有的 A/B 选择、筛选和排序。保存中退出，版本树和对比表会在服务端确认后同步更新。切歌或切换账号会结束本轮，并取消原版本树中尚未完成的请求。
 
 The mapping lives in the dialog for one round. A background refresh keeps it stable as long as both versions remain available. The two modes share the same authenticated audio blobs and use one comparison player at a time. Listening creates no jobs or charges. English is the default. / 随机顺序仅在本轮弹窗中有效。只要两个版本仍在，后台刷新就会保留本轮顺序。两种模式共用鉴权读取的音频，同一时间只使用一个对比播放器。试听不创建任务或扣积分。默认英文，可切换简体中文。
 
 #### S17 offline regression / S17 离线回归
 
-With Web dependencies available locally, run the full suite or just the React interaction tests from the repository root. Both commands run serially. The interaction tests use an in-memory document, simulated media events and synthetic API responses. They exercise both permutations, anonymous labels, playback failures, reveal, winner-only writes, refresh recovery, exit and account changes. / 本地已有 Web 依赖时，在仓库根目录串行运行全套测试或单独运行 React 交互测试。交互测试使用内存 DOM、模拟媒体事件和合成接口响应，覆盖两种排列、匿名标签、播放失败、揭晓、仅写入胜者、刷新恢复、退出和切换账号。
+With Web dependencies available locally, run the full suite or just the React interaction tests from the repository root. Both commands run serially. The interaction tests use an in-memory document, simulated media events and synthetic API responses. They exercise both permutations, anonymous labels, playback failures, reveal, winner-only ratings and favorites, refresh recovery, exit and account changes. / 本地已有 Web 依赖时，在仓库根目录串行运行全套测试或单独运行 React 交互测试。交互测试使用内存 DOM、模拟媒体事件和合成接口响应，覆盖两种排列、匿名标签、播放失败、揭晓、仅为胜者评分和收藏、刷新恢复、退出和切换账号。
 
 ```sh
 npm --prefix web test
@@ -654,3 +654,45 @@ node --test --test-concurrency=1 --test-isolation=none web/tests/ui/*.test.mjs
 ```
 
 For a browser check, use two synthetic previews. Confirm the backdrop hides the draft, keyboard focus stays inside the dialog, the two clips never overlap, and exiting stops playback. Verify the revealed winner against the original A/B table in both languages. / 浏览器验收时使用两段合成试听，检查背景遮住草稿、键盘焦点留在弹窗内、切换片段不叠播、退出时停止播放。在两种语言下核对揭晓的胜者与原 A/B 表格。
+
+<a id="s18"></a>
+
+### S18 · Blind listening results / 盲听战绩记录
+
+1. Play both previews in [blind listening](#s17). **I prefer this one** reveals the pair and saves the winning version, losing version and time to your account once. Exiting or pressing **Esc** before choosing saves nothing. Each new round gets a fresh ID, even for the same pair. [Ratings and favorites](#s16) require their own buttons. / 在[盲听选优](#s17)中试听两个片段，点击「更喜欢这个」揭晓双方，保存本账号的胜负版本和时间。未选就退出或按 **Esc** 不记录。同一轮只记一次，再次进入即使比较同一对版本也算新一轮。[评分和收藏](#s16)仍需单独点击。
+2. Check **Blind wins / rounds** in the tree and A/B comparison. A first win shows **1 / 1** and a first loss **0 / 1**. Unplayed versions show **0 / 0**. Filters preserve the full counts. If the save fails, **Retry saving result** reuses the round ID in the dialog or in the tree after exit. / 查看版本树和 A/B 对比中的「盲听胜场 / 总场次」。首胜显示 **1 / 1**，首负 **0 / 1**，未参赛 **0 / 0**。筛选不改变累计次数。保存失败可在弹窗内或退出后在版本树中点击「重试保存战绩」，沿用原轮次 ID。
+3. **Recent blind results** shows the newest 20 rounds across songs, with the song title, winner, loser and local time. **Clear my blind results** → **Delete all my results** permanently removes every round in this account, including older entries. Cancel to keep them. Versions, stars, hearts and other accounts are unaffected. English is the default. / 「最近盲听战绩」跨歌曲按时间倒序展示最近 20 场，列出歌名、胜负版本与本地时间。「清空我的盲听战绩」→「确认清空全部战绩」永久清空当前账号所有战绩，包括列表之外的旧记录。点击「取消」可保留。版本、评分、收藏和其他账号不受影响。默认英文，可切换简体中文。
+
+#### Storage and authenticated API / 存储与鉴权接口
+
+- Apply [0011_blind_results.sql](../server/migrations/0011_blind_results.sql) with the existing SQLx migrations. The session supplies the owner and PostgreSQL supplies the timestamp. Composite foreign keys keep both versions in the owner's song. / 随现有 SQLx 迁移应用此脚本。账号来自会话，时间由数据库生成，复合外键保证两个版本属于该账号的同一首歌。
+- `PUT /api/blind-results/{round_id}` takes only `winner_id` and `loser_id` as UUIDs for two different saved previews. The first outcome for this account and round wins. Repeating it returns 200 with both versions’ current `version_id`, `blind_wins` and `blind_total`. Invalid input returns 400. Unavailable pairs and mismatched replays return 404. / 每轮用一个 UUID，仅提交胜负双方已保存试听的版本 UUID。每账号每轮首次结果生效，同结果重试返回 200 和双方当前统计。参数无效返回 400，版本不可用、跨账号、跨歌曲或同轮改选返回 404。
+- `GET /api/songs/{song_id}/version-tree` includes the same counts across all rounds. `GET /api/blind-results` returns the latest 20 by `played_at` and round ID, descending. `DELETE /api/blind-results` clears the signed-in account’s full history and returns 204, including when already empty. / 版本树返回全量累计战绩。最近列表按时间与轮次 ID 降序取 20 条。清空只作用于登录账号的全部战绩，空列表重复清空也返回 204。
+
+The browser uses `crypto.randomUUID()` when available and otherwise builds a UUID v4 with `crypto.getRandomValues()`. A save needs exactly one valid score for each side, in either order. An empty or invalid response leaves confirmed scores intact and offers a retry. A failed clear shows its own error and keeps the pending round. Only a successful clear resets the counts and discards that retry. / 浏览器优先使用 `crypto.randomUUID()`，缺少时通过 `crypto.getRandomValues()` 生成 UUID v4。保存响应必须恰好包含胜负双方各一条有效统计，顺序不限。响应为空或无效时保留已确认的战绩并提示重试。清空失败会单独报错，保留原轮重试入口，清空成功后才归零并移除该入口。
+
+#### S18 offline regression / S18 离线回归
+
+With local dependencies, run each command separately from the project root. The React tests use synthetic accounts, media and API responses to exercise double clicks, lost replies, early exit, reloads, isolation and clearing. The last command requires a disposable PostgreSQL test database. / 本地已有依赖时，在项目根目录逐条串行执行。React 回归使用合成账号、媒体和接口响应，覆盖连点、响应丢失、未选退出、刷新、隔离和清空。最后一条仅在隔离的临时 PostgreSQL 测试库中执行。
+
+```sh
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/versions.test.mjs web/tests/ui/versions.test.mjs
+cargo test --offline --locked -j 1 --bin quya-server integration::catalog::openapi_declares_catalog_security_and_payloads -- --test-threads=1
+QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::catalog::blind_results_are_idempotent_and_private -- --test-threads=1
+```
+
+<a id="s19"></a>
+
+### S19 · Blind win rate and recommended winner / 盲听胜率排序与推荐胜者
+
+1. **Tree order** remains the default. In **Version tree**, choose **Sort by** → **Blind win rate**. The tree uses your [S18](#s18) totals for each version across all rounds. It shows a percentage for played versions and sorts by the unrounded ratio `blind_wins / blind_total`, highest first. Even **0 / 3** ranks ahead of **0 / 0**. / 「版本树顺序」仍是默认选项。打开「版本树」，选择「排序」→「盲听胜率」。使用本账号每个版本的 [S18](#s18) 全量累计战绩计算胜率。参赛版本显示百分比，排序按未舍入的胜场数除以总场次从高到低排列。即使是 **0 / 3** 也排在未参赛的 **0 / 0** 之前。
+2. **Recommended winner** marks one version in any sort order. Only versions with at least 3 rounds in this song qualify. The highest qualifying win rate wins. Both ranking and recommendation break ties by ascending version number. If no version qualifies, no badge appears. / 在所有排序方式下，「推荐胜者」只标记一个版本。先从同曲中选出至少参赛 3 场的版本，再取其中胜率最高者。排序和推荐遇到相同胜率时均优先选择较小的版本号。没有达标版本时不显示标记。
+3. Filters can hide the winner without promoting a replacement. Sorting preserves the A/B pair, ratings and favorites. Confirmed saves update the ranking immediately. Clearing results removes percentages and the recommendation. / 筛选可隐藏胜者，不会把推荐转给其他版本。排序保留 A/B 选择、评分与收藏。保存战绩成功后立即更新排名。清空成功后移除百分比与推荐标记。
+
+#### S19 offline regression / S19 离线回归
+
+Run the synthetic version tests from the project root with local Web dependencies. For example, **1 / 1** sorts ahead of **2 / 3**, but only **2 / 3** qualifies for the badge. The suite also covers ties, missing counts, filters, language switching and clearing. / 使用本地 Web 依赖，在项目根目录运行合成版本测试。例如 **1 / 1** 排在 **2 / 3** 之前，其中只有 **2 / 3** 达到推荐门槛。用例还覆盖同率、缺失统计、筛选、语言切换和清空。
+
+```sh
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/versions.test.mjs web/tests/ui/versions.test.mjs
+```
