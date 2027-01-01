@@ -92,6 +92,10 @@ export function useWorkspaceApi({ session, setSession }: {
       }
       throw new RequestError('Request failed. Check your input and try again.', await apiError(response), response.status)
     }
+    // Only a full song snapshot can establish the history counts, including zero.
+    if (response.status !== 200 && /^\/api\/songs\/[^/]+\/generations$/.test(url)) {
+      throw new TypeError('Incomplete generation history')
+    }
     // Neither an accepted request nor a partial list confirms a profile change.
     if ((url === deleteProfilePath || url === profilesPath || url === defaultProfilePath) && response.status !== 200) {
       throw new TypeError('Incomplete profile response')

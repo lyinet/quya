@@ -114,17 +114,18 @@
 
 .generation { gap: .75rem; }
 .generation h2 { font-size: 1.1rem; }
-.generation-profiles { min-width: 0; margin: 0; padding: 0; border: 0; }
-.generation-profiles legend { padding: 0; font-size: .9rem; font-weight: 650; }
-.generation-profiles div { display: flex; flex-wrap: wrap; gap: .4rem; margin: .45rem 0; }
-.generation-profiles button { max-width: 100%; padding: .45rem .8rem; font-size: .85rem; white-space: normal; }
+.generation-profiles, .generation-history-filters { min-width: 0; margin: 0; padding: 0; border: 0; }
+.generation-profiles legend, .generation-history-filters legend { padding: 0; font-size: .9rem; font-weight: 650; }
+.generation-profiles div, .generation-history-filters div { display: flex; flex-wrap: wrap; gap: .4rem; margin: .45rem 0; }
+.generation-profiles button, .generation-history-filters button { max-width: 100%; padding: .45rem .8rem; font-size: .85rem; white-space: normal; }
+.generation-history-filters button { font-variant-numeric: tabular-nums; }
 .generation-profiles, .generation-task-profile { overflow-wrap: anywhere; }
 .generation-profiles .profile-rename { align-items: end; }
 .generation-profiles .profile-delete { padding: .65rem; border: 1px solid var(--focus-ink); border-radius: .6rem; }
 .generation-profiles .profile-delete p { flex-basis: 100%; color: inherit; }
 .profile-rename label { display: grid; gap: .25rem; flex: 1 1 14rem; min-width: 0; font-size: .85rem; }
 .profile-rename input { width: 100%; min-width: 0; padding: .45rem .65rem; font: inherit; }
-.generation-profiles button[aria-pressed="true"] {
+.generation-profiles button[aria-pressed="true"], .generation-history-filters button[aria-pressed="true"] {
   border-color: var(--focus-ink);
   background: var(--tint);
   color: var(--focus-ink);

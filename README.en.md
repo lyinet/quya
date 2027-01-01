@@ -28,6 +28,8 @@ Save a draft and choose **Generate preview**. The current end-to-end path uses t
 
 The generation history keeps status, timestamps, simulation state, and captured parameters. Completed jobs can replay those parameters. A first submission can exercise the simulated failure path, then retry individually or in a batch. See [S10a · Preview loop](docs/development.md#s10a), [S10b · Provider adapter](docs/development.md#s10b), [S24 · History and replay](docs/development.md#s24), and [S32 · Simulated provider](docs/development.md#s32).
 
+**Generation history** opens with **All** selected. Choose **Queued**, **Generating**, **Completed**, **Failed**, or **Cancelled** to filter the list. Counts cover only your jobs for this song. They update as jobs progress and stay visible at zero. If no jobs match, choose **All** to see the full list again. Filtering leaves jobs and the scope of bulk actions unchanged. See [S41 · Generation history filters](docs/development.md#s41).
+
 ### 5. Compare, refine, and choose a release
 
 The **Version tree** keeps parent and child versions for a song. It supports the following review workflow.
@@ -98,7 +100,7 @@ Useful source checks are `make lint` and `QUYA_RUN_DB_TESTS=1 make test`. The da
 
 ## Status and scope
 
-The working tree includes **S40 default profiles**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
+The working tree includes **S41 generation history filters**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
 
 This is a source repository for a personal open-source project. There is no claim here that the planned multi-device studio, external provider generation, production audio pipeline, hosted storage, or other product-vision items are available in the current slice.
 

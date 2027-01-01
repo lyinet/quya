@@ -10,8 +10,10 @@ export function providerProfile(value: unknown): ProviderProfile {
   return providerProfiles.find(profile => profile === value) ?? 'balanced'
 }
 
+export const generationStatuses = ['queued', 'running', 'succeeded', 'failed', 'cancelled'] as const
+
 type Progress = {
-  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+  status: typeof generationStatuses[number]
   attempts: number
   error_code: string | null
 }
@@ -176,6 +178,8 @@ export function generationLanguage(value: string): GenerationHistoryLanguage {
 const historyTranslations = {
   en: {
     language: 'Queue and history language', name: 'English', title: 'Generation history',
+    filterStatus: 'Filter this song’s jobs by status', allStatuses: 'All',
+    noMatches: 'No jobs match this status. Choose “All” to see every job for this song.',
     empty: 'No saved generations for this song yet.',
     loading: 'Loading generation history…',
     failed: 'Generation history could not be loaded.',
@@ -262,6 +266,8 @@ const historyTranslations = {
   },
   zh: {
     language: '队列与生成历史语言', name: '简体中文', title: '生成历史',
+    filterStatus: '按状态筛选这首歌的任务', allStatuses: '全部',
+    noMatches: '没有符合此状态的任务。选择「全部」可查看这首歌的所有任务。',
     empty: '这首歌还没有保存的生成任务。',
     loading: '正在读取生成历史…',
     failed: '生成历史读取失败。',
@@ -347,6 +353,8 @@ const historyTranslations = {
   },
   'zh-Hant': {
     language: '佇列與生成歷史語言', name: '繁體中文', title: '生成歷史',
+    filterStatus: '依狀態篩選這首歌的任務', allStatuses: '全部',
+    noMatches: '沒有符合此狀態的任務。選取「全部」可查看這首歌的所有任務。',
     empty: '這首歌還沒有保存的生成任務。',
     loading: '正在讀取生成歷史…',
     failed: '生成歷史讀取失敗。',
@@ -602,10 +610,14 @@ export function withKnownProfile<T extends Generation>(snapshot: T, ...known: (G
 
 // Reconnecting replays earlier attempts. A queued retry follows the running
 // event with the same attempt count. Only a new claim increases that count.
-export function applyProgress(current: Generation, event: Progress | Generation): Generation {
-  if (!isActive(current) || !nonNegativeInteger(event.attempts) || event.attempts < current.attempts ||
+export function isStaleAttempt(current: Progress, event: Progress) {
+  return !nonNegativeInteger(event.attempts) || event.attempts < current.attempts ||
     (event.attempts === current.attempts && current.status === 'queued' && current.attempts > 0 &&
-      event.status === 'running')) return current
+      event.status === 'running')
+}
+
+export function applyProgress(current: Generation, event: Progress | Generation): Generation {
+  if (!isActive(current) || isStaleAttempt(current, event)) return current
   if ('id' in event) {
     // A poll that started before a move can arrive after its response.
     if (event.id !== current.id || event.revision !== current.revision ||
@@ -627,7 +639,7 @@ export function isGenerationSnapshot(value: unknown): value is Generation {
     (item.provider_profile_name === undefined ||
       (validCopyNumber(item.provider_profile_copy) && validCustomName(item.provider_profile_name))) &&
     nonNegativeInteger(item.attempts) && nonNegativeInteger(item.queue_version) &&
-    typeof item.status === 'string' && ['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(item.status)
+    generationStatuses.some(status => status === item.status)
 }
 
 export function isGenerationHistory(value: unknown): value is GenerationHistory[] {

@@ -7,9 +7,9 @@ import type { Draft } from './drafts'
 import {
   applyProgress, cancelAllQueuedPath, cancelGenerationPath, createQueueClock, followGeneration, fusionGenerationLabel,
   generationHistoryCopy, generationHistoryLanguages, generationHistoryStatus, generationLanguage, generationPayload,
-  generationQueuePath, hasQueuePosition, isActive, isGenerationHistory, isGenerationQueue, isGenerationSnapshot,
-  isQueueCancellation, isQueuePause, isQueueRetry, localResumeTime, previewNotice, queueHint, queuePausePath,
-  profileName, reorderGenerationPath, replayGenerationPath,
+  generationQueuePath, generationStatuses, hasQueuePosition, isActive, isGenerationHistory, isGenerationQueue,
+  isGenerationSnapshot, isQueueCancellation, isQueuePause, isQueueRetry, isStaleAttempt, localResumeTime,
+  previewNotice, queueHint, queuePausePath, profileName, reorderGenerationPath, replayGenerationPath,
   resumeCountdown, retryFailedPath, savedVersion, withKnownProfile,
 } from './generations'
 import type {
@@ -113,7 +113,7 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
       if (item.status === 'queued' && prior && item.queue_version < prior.queue_version) return true
       // Refresh may clear the counts after a conflict, but an older snapshot
       // cannot finish a preview or reopen a terminal job.
-      if (prior && (item.revision !== prior.revision || item.attempts < prior.attempts ||
+      if (prior && (item.revision !== prior.revision || isStaleAttempt(prior, item) ||
         (!isActive(prior) && item.status !== prior.status))) return true
       const finishing = !isActive(item) && (isActive(prior) || (item.id === job?.id && isActive(job)))
       return item.queue_version < (refreshing && !finishing ? priorityVersion.current : latestVersion.current)
@@ -862,17 +862,38 @@ function QueueHint({ job, lang, paused, ready, showLast }: {
   return <p className="generation-queue-hint" lang={lang}>{hint}</p>
 }
 
+const historyFilters = ['all', ...generationStatuses] as const
+
 function HistoryItems({ history, current, lang, receipt, queueVersion, paused, busy, pending, execute }: {
   history: GenerationHistory[], current?: Generation, lang: GenerationHistoryLanguage, receipt?: QueueRetry,
   queueVersion: number, paused: boolean, busy: boolean, pending?: Command, execute: (action: Command) => void
 }) {
   const copy = generationHistoryCopy[lang]
+  const [filter, setFilter] = useState<typeof historyFilters[number]>('all')
+  const counts = { all: history.length, queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 }
+  const visible: GenerationHistory[] = []
+  for (const row of history) {
+    // Live progress can be ahead of the song snapshot. Count the same status we display.
+    const item = current?.id === row.id ? { ...row, ...current } : row
+    counts[item.status]++
+    if (filter === 'all' || filter === item.status) visible.push(item)
+  }
   return (
     <section className="generation-history" aria-label={copy.title}>
       <h3>{copy.title}</h3>
-      {!history.length && <p>{copy.empty}</p>}
-      {history.map(row => {
-        const item = current?.id === row.id ? { ...row, ...current } : row
+      <fieldset className="generation-history-filters">
+        <legend>{copy.filterStatus}</legend>
+        <div>
+          {historyFilters.map(status => (
+            <button key={status} type="button" className="secondary-button"
+              aria-pressed={filter === status} onClick={() => setFilter(status)}>
+              {status === 'all' ? copy.allStatuses : generationHistoryStatus(status, lang)} ({counts[status]})
+            </button>
+          ))}
+        </div>
+      </fieldset>
+      {!visible.length && <p role="status">{history.length ? copy.noMatches : copy.empty}</p>}
+      {visible.map(item => {
         const ready = positionReady(item, queueVersion)
         const kind = item.status === 'queued' ? 'cancel' : item.status === 'failed' ? 'retry' : 'replay'
         const working = pending?.id === item.id && pending.kind === kind

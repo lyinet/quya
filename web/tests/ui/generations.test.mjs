@@ -113,6 +113,209 @@ function changeLanguage(container, value) {
   })
 }
 
+test('history filters count all five statuses for this song and only change the visible rows', async t => {
+  const rows = [
+    job('newest', 'failed', 6), job('waiting', 'queued', 5), job('active', 'running', 4),
+    job('done', 'succeeded', 3), job('stopped', 'cancelled', 2), job('oldest', 'failed', 1),
+  ]
+  const { render, state, container, button, click } = setup(t, rows, { noPreview: true })
+  state.account = () => ({ paused: true, queued_count: 9, failed_count: 7, retryable_count: 4, queue_version: 1 })
+  await render()
+  const reads = [state.historyReads, state.accountReads]
+  const revisions = () => container.findAll('ARTICLE').map(row => row.findAll('STRONG')[0].textContent)
+  const all = rows.map(row => 'Revision ' + row.revision)
+  assert.deepEqual(revisions(), all)
+  assert.equal(button('All (6)').getAttribute('aria-pressed'), 'true')
+  const filters = [
+    ['Queued (1)', ['Revision 5']], ['Generating (1)', ['Revision 4']], ['Completed (1)', ['Revision 3']],
+    ['Failed (2)', ['Revision 6', 'Revision 1']], ['Cancelled (1)', ['Revision 2']], ['All (6)', all],
+  ]
+  for (const [label, expected] of filters) {
+    await click(label)
+    assert.deepEqual(revisions(), expected)
+    for (const [name] of filters) assert.equal(button(name).getAttribute('aria-pressed'), String(name === label))
+    if (label === 'Queued (1)') assert.match(container.findAll('ARTICLE')[0].textContent, /Queued · Paused/)
+    assert.equal(button('Cancel all my queued jobs').getAttribute('disabled'), null)
+    assert.equal(button('Retry all my failed jobs').getAttribute('disabled'), null)
+  }
+  assert.deepEqual([state.historyReads, state.accountReads], reads)
+  assert.deepEqual(state.posts, [])
+  assert.deepEqual(state.streams, [])
+})
+
+test('history filters distinguish an empty song from no matches and keep the choice across languages', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, container, button, click, language } = setup(t, [], { noPreview: true })
+  state.account = () => ({ queued_count: 3, queue_version: 1 })
+  await render()
+  assert.equal(button('All (0)').getAttribute('aria-pressed'), 'true')
+  assert.match(container.textContent, /No saved generations for this song yet/)
+  await click('Failed (0)')
+  assert.doesNotMatch(container.textContent, /No jobs match/)
+  state.rows = [job('mine', 'queued')]
+  await act(async () => t.mock.timers.tick(2000))
+  assert.doesNotMatch(container.textContent, /No saved generations/)
+  for (const [lang, legend, labels, message] of [
+    ['en', 'Filter this song’s jobs by status', ['All', 'Queued', 'Generating', 'Completed', 'Failed', 'Cancelled'],
+      'No jobs match this status.'],
+    ['zh', '按状态筛选这首歌的任务', ['全部', '排队中', '生成中', '已完成', '失败', '已取消'], '没有符合此状态的任务。'],
+    ['zh-TW', '依狀態篩選這首歌的任務', ['全部', '排隊中', '生成中', '已完成', '失敗', '已取消'], '沒有符合此狀態的任務。'],
+  ]) {
+    await language(lang)
+    const group = container.findAll('LEGEND').find(el => el.textContent === legend).closest('FIELDSET')
+    assert.deepEqual(group.findAll('BUTTON').map(el => el.textContent),
+      labels.map((label, index) => label + (index < 2 ? ' (1)' : ' (0)')))
+    assert.equal(button(labels[4] + ' (0)').getAttribute('aria-pressed'), 'true')
+    assert.equal(container.findAll('ARTICLE').length, 0)
+    assert.ok(container.findAll('P').some(p => p.getAttribute('role') === 'status' && p.textContent.includes(message)))
+  }
+  await click('全部 (1)')
+  assert.equal(container.findAll('ARTICLE').length, 1)
+  assert.doesNotMatch(container.textContent, /沒有符合此狀態的任務/)
+  assert.deepEqual(state.posts, [])
+})
+
+test('history filters follow live preview progress and keep polling jobs hidden by the filter', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, container, click, button } = setup(t, [job('current', 'queued'), job('older', 'running', 1)])
+  await render()
+  const stream = state.streams.at(-1)
+  const reads = state.historyReads
+  await click('Queued (1)')
+  assert.equal(state.historyReads, reads)
+  // The status change triggers a refresh. Hold it open to isolate the live update.
+  const refresh = Promise.withResolvers()
+  state.history = () => refresh.promise
+  await act(async () => stream.send({ job_id: 'current', status: 'running', attempts: 1 }))
+  assert.equal(button('Queued (0)').getAttribute('aria-pressed'), 'true')
+  assert.equal(container.findAll('ARTICLE').length, 0)
+  await click('Generating (2)')
+  assert.equal(container.findAll('ARTICLE').length, 2)
+  await click('Failed (0)')
+  state.history = undefined
+  await act(async () => refresh.resolve([job('current', 'running'), job('older', 'running', 1)]))
+  state.rows = [job('current', 'running'), job('older', 'failed', 1)]
+  await act(async () => t.mock.timers.tick(2000))
+  assert.equal(button('Failed (1)').getAttribute('aria-pressed'), 'true')
+  assert.equal(container.findAll('ARTICLE').length, 1)
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Revision 1/)
+  assert.equal(button('Retry generation · Revision 1').getAttribute('disabled'), null)
+  assert.equal(stream.signal.aborted, false)
+  assert.deepEqual(state.posts, [])
+})
+
+test('history filters reject a late running frame for an already requeued attempt', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const retry = { ...job('retry', 'queued', 1), attempts: 1, error_code: 'provider_timeout' }
+  const { render, container, button, click, state } = setup(t, [retry], { noPreview: true })
+  await render()
+  const delayed = Promise.withResolvers()
+  state.history = () => delayed.promise
+  await act(async () => t.mock.timers.tick(2000))
+  await click('Generating (0)')
+  await act(async () => delayed.resolve([job('retry', 'running', 1)]))
+  assert.equal(container.findAll('ARTICLE').length, 0)
+  assert.equal(button('Generating (0)').getAttribute('aria-pressed'), 'true')
+  assert.ok(button('Queued (1)'))
+  state.history = undefined
+  state.rows = [{ ...job('retry', 'running', 1), attempts: 2, queue_version: 2 }]
+  await click('Retry history')
+  assert.equal(button('Generating (1)').getAttribute('aria-pressed'), 'true')
+  assert.ok(button('Queued (0)'))
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Generating/)
+  assert.deepEqual(state.posts, [])
+})
+
+test('history filters do not count a partial response as an empty or complete song', async t => {
+  const { render, container, click, button } = mount(t)
+  let status = 206
+  let rows = []
+  const methods = []
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    methods.push(options.method ?? 'GET')
+    if (path === historyPath) return Response.json(rows, { status })
+    if (path === providerStatusPath) return Response.json(providerSnapshot)
+    if (path === copiesPath) return Response.json([])
+    assert.equal(path, queuePath)
+    return Response.json({ queued_count: 0, queue_version: 1 })
+  })
+  function Workspace() {
+    const api = useWorkspaceApi({ session: {}, setSession: assert.fail })
+    return h(GenerationPanel, { api, draft: { ...draft, generation_id: null }, dirty: false, onVersion: assert.fail })
+  }
+  await render(h(Workspace))
+  assert.doesNotMatch(container.textContent, /All \(0\)|No saved generations/)
+  status = 200
+  rows = [job('mine', 'failed'), job('other', 'cancelled', 1)]
+  await click('Retry history')
+  await click('Failed (1)')
+  status = 206
+  rows = rows.slice(1)
+  await click('Refresh queue')
+  assert.match(container.textContent, /Generation history could not be loaded/)
+  assert.ok(button('All (2)'))
+  assert.equal(button('Failed (1)').getAttribute('aria-pressed'), 'true')
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Failed/)
+  status = 200
+  rows = []
+  await click('Retry history')
+  assert.ok(button('All (0)'))
+  assert.match(container.textContent, /No saved generations/)
+  assert.doesNotMatch(container.textContent, /No jobs match|Generation history could not be loaded/)
+  assert.ok(methods.every(method => method === 'GET'))
+})
+
+test('history filters handle repeated clicks and rapid changes without refetching or mutating jobs', async t => {
+  const { render, container, button, state } = setup(t, [job('only', 'failed')], { noPreview: true })
+  await render()
+  const reads = [state.historyReads, state.accountReads]
+  await act(async () => {
+    for (const label of ['Failed (1)', 'Failed (1)', 'All (1)', 'Queued (0)', 'Queued (0)']) {
+      button(label).emit('click')
+    }
+  })
+  assert.equal(button('Queued (0)').getAttribute('aria-pressed'), 'true')
+  assert.equal(container.findAll('ARTICLE').length, 0)
+  assert.match(container.textContent, /No jobs match this status/)
+  await act(async () => {
+    button('All (1)').emit('click')
+    button('All (1)').emit('click')
+  })
+  assert.equal(button('All (1)').getAttribute('aria-pressed'), 'true')
+  assert.equal(container.findAll('ARTICLE').length, 1)
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Failed/)
+  assert.deepEqual([state.historyReads, state.accountReads], reads)
+  assert.deepEqual(state.posts, [])
+})
+
+test('history filters discard previous account rows, counts and selection while loading the next account', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const options = { accountId: 'account-a', noPreview: true }
+  const rows = [job('first', 'failed', 9), job('active', 'running', 8)]
+  const { render, state, container, click, button } = setup(t, rows, options)
+  await render()
+  await click('Failed (1)')
+  const stale = Promise.withResolvers()
+  let oldSignal
+  state.history = signal => { oldSignal = signal; return stale.promise }
+  await act(async () => t.mock.timers.tick(2000))
+  assert.equal(oldSignal.aborted, false)
+  const pending = Promise.withResolvers()
+  options.accountId = 'account-b'
+  state.history = () => pending.promise
+  await render()
+  assert.equal(oldSignal.aborted, true)
+  assert.match(container.textContent, /Loading generation history/)
+  assert.doesNotMatch(container.textContent, /Revision 9|Failed \(1\)|All \(0\)|No jobs match/)
+  await act(async () => pending.resolve([job('second', 'cancelled', 3)]))
+  await act(async () => stale.resolve(rows))
+  assert.equal(button('All (1)').getAttribute('aria-pressed'), 'true')
+  assert.equal(button('Failed (0)').getAttribute('aria-pressed'), 'false')
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Revision 3/)
+  assert.doesNotMatch(container.textContent, /Revision 9/)
+  assert.deepEqual(state.posts, [])
+})
+
 test('pause an empty account, submit while paused and resume in all three languages', async t => {
   const { render, container, click, button, state, language } = setup(t, [], { noPreview: true })
   let snapshot = { paused: false, queued_count: 0, failed_count: 0, retryable_count: 0, queue_version: 0 }
@@ -192,7 +395,7 @@ test('pause interrupts a stale poll, serializes clicks and leaves running previe
   await act(async () => receipt.resolve(after))
   await act(async () => poll.resolve(before))
   assert.equal(button('恢復我的佇列').getAttribute('aria-checked'), 'true')
-  assert.match(container.textContent, /生成中/)
+  assert.match(container.findAll('ARTICLE')[0].textContent, /生成中/)
   assert.match(container.textContent, /排隊中 · 已暫停/)
   assert.equal(state.streams.at(-1), stream)
   assert.equal(stream.signal.aborted, false)
@@ -1077,11 +1280,12 @@ test('an aborted account read cannot revive a timer after manual resume and a ne
 
 test('batch retry across songs uses one account snapshot and follows only the mapped failed preview', async t => {
   const failed = job('current', 'failed')
-  const { render, state, language, container, button } = setup(t, [failed, job('old', 'queued', 1)], { dirty: true })
+  const { render, state, language, container, button, click } = setup(t, [failed, job('old', 'queued', 1)], { dirty: true })
   state.account = () => ({ queued_count: 2, failed_count: 4, retryable_count: 3, queue_version: 17 })
   await render()
   assert.match(container.textContent, /4 failed · 3 to retry. Each new job reserves 5 credits/)
   assert.ok(button('Retry all my failed jobs'))
+  await click('Failed (1)')
   await language('zh')
   assert.match(container.textContent, /4 个失败任务，其中 3 个待重试。每个新任务冻结 5 积分/)
   assert.ok(button('重试我的全部失败任务'))
@@ -1111,6 +1315,10 @@ test('batch retry across songs uses one account snapshot and follows only the ma
     retries: { current: 'replacement', another: 'elsewhere' },
   }))
   assert.deepEqual(state.streams.map(s => s.path), ['/api/jobs/replacement/events'])
+  // A hidden replacement still confirms the receipt for the visible failed source.
+  assert.equal(container.findAll('ARTICLE').length, 1)
+  assert.equal(button('重試生成 · 修訂 2').getAttribute('disabled'), null)
+  await click('全部 (4)')
   assert.match(container.findAll('ARTICLE')[2].textContent, /失敗/)
   assert.match(container.textContent, /已排隊 2 個，略過 1 個，排隊失敗 1 個。 請先核對可用積分/)
   await language('zh')
@@ -1599,7 +1807,7 @@ test('bulk cancellation of a newer queue snapshot cannot cancel a stale preview 
   state.historyError = false
   state.rows = [job('current', 'running'), job('old', 'cancelled', 1)].map(row => ({ ...row, queue_version: 3 }))
   await click('Retry history')
-  assert.match(container.textContent, /Generating/)
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Generating/)
   assert.match(container.findAll('ARTICLE')[1].textContent, /Cancelled/)
   assert.doesNotMatch(container.textContent, /Queue position|Cancel queued job|Generate again/)
   assert.equal(state.streams.at(-1), stream)
@@ -1708,7 +1916,7 @@ test('a stale account version refreshes both views and needs another explicit cl
   assert.deepEqual(posts, [{ queue_version: 4 }])
   assert.match(container.textContent, /The queue changed/)
   assert.match(container.textContent, /1 queued/)
-  assert.match(container.textContent, /Generating/)
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Generating/)
   assert.doesNotMatch(container.textContent, /Refunded|Queue position/)
   await click('Cancel all my queued jobs')
   assert.deepEqual(posts, [{ queue_version: 4 }, { queue_version: 5 }])
@@ -2044,17 +2252,23 @@ test('a failed earlier revision retries from its own snapshot even with unsaved 
 })
 
 test('history cancellation does not replace a different running preview or discard its stream', async t => {
-  const { render, click, container, state } = setup(t, [job('current', 'running'), job('old', 'queued', 1)])
+  const { render, click, container, state, button } = setup(t, [job('current', 'running'), job('old', 'queued', 1)])
   await render()
   const stream = state.streams.at(-1)
   state.respond = () => {
     state.rows[1] = job('old', 'cancelled', 1)
     return state.rows[1]
   }
+  await click('Queued (1)')
+  assert.deepEqual(state.posts, [])
   await click('Cancel queued job')
   assert.deepEqual(state.posts, [[base + '/old/cancel', undefined]])
   assert.equal(stream.signal.aborted, false)
-  assert.match(container.textContent, /Generating/)
+  assert.equal(button('Queued (0)').getAttribute('aria-pressed'), 'true')
+  assert.match(container.textContent, /No jobs match this status/)
+  assert.ok(button('Cancelled (1)'))
+  await click('All (2)')
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Generating/)
   assert.match(container.findAll('ARTICLE')[1].textContent, /Cancelled/)
   assert.doesNotMatch(container.textContent, /Generate again|Queue position/)
 })
@@ -2088,7 +2302,7 @@ test('a claim during cancellation refreshes stale controls and never promises a 
   }
   await click('Cancel queued job')
   assert.match(container.textContent, /Could not confirm the change/)
-  assert.match(container.textContent, /Generating/)
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Generating/)
   assert.doesNotMatch(container.textContent, /Queue position|Cancel queued job|credits were returned/)
   assert.deepEqual(state.versions, [])
 })
@@ -2126,7 +2340,7 @@ test('a 409 claim conflict and 402 retry failure use the selected language throu
   await click('取消排隊')
   assert.match(container.textContent, /任務已離開佇列，請查看最新狀態/)
   assert.doesNotMatch(container.textContent, /取消排隊|已退回|排隊位置/)
-  assert.match(container.textContent, /生成中/)
+  assert.match(container.findAll('ARTICLE')[0].textContent, /生成中/)
   await click('重試生成')
   assert.match(container.textContent, /產生試聽需要 5 個可用積分/)
   assert.doesNotMatch(container.textContent, /已離開佇列/)
@@ -4082,18 +4296,21 @@ test('simulated provider rejects unrelated stream details without moving the que
 
 test('simulated provider waits for a committed version number before reporting success', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const { render, state, container } = setup(t, [job('current', 'running')])
+  const { render, state, container, button } = setup(t, [job('current', 'running')])
   await render()
   const stream = state.streams.at(-1)
   state.detail = () => ({ ...job('current', 'succeeded'), version_number: null, queue_version: 2 })
   await act(async () => stream.send({ job_id: 'current', status: 'succeeded', attempts: 1 }))
   assert.deepEqual(state.versions, [])
-  assert.doesNotMatch(container.textContent, /Vnull saved|Completed/)
+  assert.doesNotMatch(container.textContent, /Vnull saved/)
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Generating/)
+  assert.ok(button('Completed (0)'))
   assert.equal(container.findAll('PROGRESS')[0].getAttribute('value'), '2')
   state.rows = [{ ...job('current', 'succeeded'), version_number: 4, queue_version: 2 }]
   await act(async () => t.mock.timers.tick(2000))
   assert.deepEqual(state.versions, [4])
   assert.match(container.textContent, /V4 saved/)
+  assert.ok(button('Completed (1)'))
 })
 
 test('simulated provider rechecks a late retry of an older revision before replacing the preview', async t => {
@@ -4336,7 +4553,7 @@ test('simulated provider ignores an obsolete attempt of a batch retry on a diffe
   state.rows[0] = { ...state.rows[0], status: 'succeeded', version_number: 99, attempts: 1 }
   await act(async () => t.mock.timers.tick(2000))
   assert.deepEqual(state.versions, [])
-  assert.match(container.textContent, /Generating/)
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Generating/)
   state.rows[0] = { ...state.rows[0], version_number: 7, attempts: 2 }
   await click('Retry history')
   assert.deepEqual(state.versions, [7])

@@ -1415,3 +1415,19 @@ Migration `0022_provider_profile_defaults.sql` starts existing accounts without 
 迁移 `0022_provider_profile_defaults.sql` 不为旧账号指定默认项。重命名保留默认引用，复制也不会转移默认标记。新试听在提交时保存所选档位名称。改设或删除默认项不影响已提交任务、重试和复刻。
 
 遷移 `0022_provider_profile_defaults.sql` 不為舊帳號指定預設項目。重新命名保留預設參照，複製也不會轉移預設標記。新試聽在送出時儲存所選檔位名稱。變更或刪除預設項目不影響已送出的任務、重試和復刻。
+
+<a id="s41"></a>
+
+### S41 · Generation history filters / 生成历史筛选 / 生成歷史篩選
+
+**Generation history** opens with **All** selected. Each status shows a count for your current song, including zero. Select a status to see matching jobs in their original order. Jobs waiting in a paused queue still count as **Queued**. If no jobs match, choose **All** to return to the full list.
+
+「生成历史」默认选中「全部」。每种状态都显示你在这首歌中的任务数，包括零。选择状态后，符合条件的任务按原顺序显示。队列暂停时，等待中的任务仍计入「排队中」。没有匹配任务时，选择「全部」可恢复完整列表。
+
+「生成歷史」預設選取「全部」。每種狀態都會顯示你在這首歌中的任務數，包含零。選取狀態後，符合條件的任務會依原順序顯示。佇列暫停時，等待中的任務仍計入「排隊中」。沒有符合條件的任務時，選取「全部」可回到完整清單。
+
+The browser uses the signed-in account’s `GET /api/songs/{song_id}/generations` response and applies live progress to the matching job before counting and filtering. Only a complete HTTP 200 response can replace the list. A job waiting to retry returns to **Generating** when a new attempt starts. Switching filters sends no request. Bulk cancellation and retry still cover eligible jobs across all your songs.
+
+浏览器使用当前账号的 `GET /api/songs/{song_id}/generations` 响应，先按任务 ID 合并实时进度，再计数和筛选。只有完整的 HTTP 200 响应才能替换列表。等待重试的任务在下一次尝试开始后才重新计入「生成中」。切换筛选条件不发请求。批量取消和重试仍覆盖当前账号所有歌曲中符合条件的任务。
+
+瀏覽器使用目前帳號的 `GET /api/songs/{song_id}/generations` 回應，先依任務 ID 合併即時進度，再計數及篩選。只有完整的 HTTP 200 回應才能取代清單。等待重試的任務在下一次嘗試開始後才重新計入「生成中」。切換篩選條件不會傳送請求。批次取消和重試仍涵蓋目前帳號所有歌曲中符合條件的任務。
