@@ -26,6 +26,14 @@ After a move or automatic resume, **Waiting for an updated queue position…** m
 
 調整順序或自動恢復後，「正在等待排隊位置更新…」表示該任務的排位尚未確認。排位更新後才能再次調整順序，網頁不會自動重送調整請求。
 
+**S34 · [Refresh provider status / 手动刷新供应商状态 / 手動重新整理供應商狀態](docs/development.md#s34)**
+
+In **Music preview → Providers**, choose **Refresh status** to check again. The button is disabled during a check. **Last checked** shows the local time of the last successful check. If the service returns 503, a warning appears and the previous badges and time stay visible. You can still choose **Generate preview**.
+
+在「音乐试听 → 供应商」中点击「刷新状态」。检查期间按钮会禁用。「上次检查」显示最近一次成功检查的本地时间。若服务返回 503，面板会提示刷新失败并保留原有徽标和时间，仍可点击「生成试听」。
+
+在「音樂試聽 → 供應商」中點選「重新整理狀態」。檢查期間按鈕會停用。「上次檢查」顯示最近一次成功檢查的本機時間。若服務回傳 503，面板會提示重新整理失敗並保留原有徽章和時間，仍可點選「生成試聽」。
+
 **S33 · [Provider status / 供应商状态 / 供應商狀態](docs/development.md#s33)**
 
 The **Providers** badges in **Music preview** show that the simulated provider is available. The live provider is not configured and is disabled. If the status check fails, you can still choose **Generate preview** on a saved draft.

@@ -163,7 +163,16 @@
 }
 
 .provider-status { display: grid; gap: .45rem; }
+.provider-status-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .4rem;
+}
 .provider-status h3 { font-size: .85rem; margin: 0; }
+.provider-status .secondary-button { font-size: .82rem; padding: .45rem .8rem; }
+.provider-status .secondary-button:disabled { cursor: wait; opacity: .6; }
 .provider-status-list { display: flex; flex-wrap: wrap; gap: .4rem; }
 .provider-status-badge {
   border: 1px solid var(--line);

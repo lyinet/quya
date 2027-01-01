@@ -650,29 +650,49 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
 
 function ProviderStatusBadges({ api, lang }: { api: RequestApi, lang: GenerationHistoryLanguage }) {
   const copy = providerStatusCopy[lang]
-  const [{ snapshot, degraded }, setStatus] = useState<{
-    snapshot?: ProviderStatusResponse, degraded: boolean
+  const [{ snapshot, checkedAt, degraded }, setStatus] = useState<{
+    snapshot?: ProviderStatusResponse, checkedAt?: Date, degraded: boolean
   }>({ degraded: false })
-  useEffect(() => {
+  const [checking, setChecking] = useState(true)
+  const pending = useRef<AbortController | null>(null)
+  const refresh = useCallback(() => {
+    // Two clicks can arrive before React commits the disabled button.
+    if (pending.current) return
     const controller = new AbortController()
+    pending.current = controller
+    setChecking(true)
     const { signal } = controller
     function receive(value: unknown) {
       if (signal.aborted) return
+      pending.current = null
+      setChecking(false)
+      const receivedAt = new Date()
       setStatus(current => {
         const next = acceptProviderStatus(current.snapshot, value)
         if (!next) return { ...current, degraded: true }
         if (next !== value) return current
-        return { snapshot: next, degraded: false }
+        return { snapshot: next, checkedAt: receivedAt, degraded: false }
       })
     }
     api<unknown>(providerStatusPath, { signal }).then(receive, () => receive(null))
-    return () => controller.abort()
   }, [api])
+  useEffect(() => {
+    refresh()
+    return () => {
+      pending.current?.abort()
+      pending.current = null
+    }
+  }, [refresh])
 
   const { providers } = snapshot ?? localProviderStatus
   return (
     <section className="provider-status" aria-label={copy.heading} lang={lang}>
-      <h3>{copy.heading}</h3>
+      <div className="provider-status-header">
+        <h3>{copy.heading}</h3>
+        <button type="button" className="secondary-button" disabled={checking} onClick={refresh}>
+          {copy.refresh}
+        </button>
+      </div>
       <div className="provider-status-list">
         {providers.map(item => (
           <span key={item.id} className={`provider-status-badge provider-status-${item.status}`}>
@@ -680,8 +700,14 @@ function ProviderStatusBadges({ api, lang }: { api: RequestApi, lang: Generation
           </span>
         ))}
       </div>
-      {!snapshot && !degraded && <p role="status">{copy.checking}</p>}
-      {degraded && <p role="alert">{copy.degraded}</p>}
+      <p role="status">
+        {checking && <span>{copy.checking} </span>}
+        {checkedAt && <>{copy.lastChecked} <time dateTime={checkedAt.toISOString()}>
+          {checkedAt.toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'medium' })}
+        </time></>}
+        {!checkedAt && !checking && copy.noCheck}
+      </p>
+      {degraded && !checking && <p role="alert">{snapshot ? copy.stale : copy.degraded}</p>}
     </section>
   )
 }

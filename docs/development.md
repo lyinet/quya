@@ -1204,3 +1204,19 @@ The panel ignores superseded requests and older revisions. A failed request or i
 面板忽略已被替换的请求和旧修订。请求失败或响应无效时，显示本地化提示，保留上次有效徽标或本地默认值。查询不发送凭据，不刷新会话，也不改变生成路由。
 
 面板忽略已被取代的請求和舊修訂。請求失敗或回應無效時，顯示在地化提示，保留上次有效徽章或本機預設值。查詢不傳送憑證，不更新工作階段，也不改變生成路由。
+
+<a id="s34"></a>
+
+### S34 · Refresh provider status / 手动刷新供应商状态 / 手動重新整理供應商狀態
+
+In **Music preview → Providers**, choose **Refresh status** to check again. The button is disabled during a check. **Last checked** shows the local time of the last successful check. If the service returns 503, a warning appears and the previous badges and time stay visible. You can still choose **Generate preview**.
+
+在「音乐试听 → 供应商」中点击「刷新状态」。检查期间按钮会禁用。「上次检查」显示最近一次成功检查的本地时间。若服务返回 503，面板会提示刷新失败并保留原有徽标和时间，仍可点击「生成试听」。
+
+在「音樂試聽 → 供應商」中點選「重新整理狀態」。檢查期間按鈕會停用。「上次檢查」顯示最近一次成功檢查的本機時間。若服務回傳 503，面板會提示重新整理失敗並保留原有徽章和時間，仍可點選「生成試聽」。
+
+The initial check and manual refresh use the same public `GET /api/providers/status`. Before the first success, a failed check leaves the local badges and shows **No successful checks yet**. A valid response with the same or a newer revision updates the time when it arrives and clears the warning. An older revision or a superseded request cannot overwrite the result. Switching languages reformats the time without sending another request.
+
+首次检查和手动刷新共用公开接口 `GET /api/providers/status`。首次成功前，检查失败时保留本地徽标并显示「暂无成功记录」。相同或更高修订的有效响应会按收到的时间更新显示并清除提示。旧修订或已被取代的请求不能覆盖结果。切换语言只会重新格式化时间，不会重新发起请求。
+
+首次檢查和手動重新整理共用公開介面 `GET /api/providers/status`。首次成功前，檢查失敗時保留本機徽章並顯示「尚無成功紀錄」。相同或較新修訂的有效回應會依收到的時間更新顯示並清除提示。舊修訂或已被取代的請求無法覆蓋結果。切換語言只會重新格式化時間，不會重新發出請求。

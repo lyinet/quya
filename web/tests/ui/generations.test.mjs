@@ -96,12 +96,15 @@ function setup(t, initial, options = {}) {
     api, draft: options.noPreview ? { ...draft, generation_id: null } : draft,
     dirty: !!options.dirty, onVersion: version => state.versions.push(version),
   }))
-  const language = value => act(async () => {
-    const select = view.container.findAll('SELECT')[0]
+  return { ...view, render, state, language: value => changeLanguage(view.container, value) }
+}
+
+function changeLanguage(container, value) {
+  return act(async () => {
+    const select = container.findAll('SELECT')[0]
     select.value = value
     select.emit('change')
   })
-  return { ...view, render, state, language }
 }
 
 test('pause an empty account, submit while paused and resume in all three languages', async t => {
@@ -845,7 +848,7 @@ test('a one-hour pause retains rank and hides ETA until a worker reports a newer
     assert.ok(container.textContent.includes(label))
     assert.ok(container.textContent.includes(position))
     assert.ok(!container.textContent.includes(eta))
-    assert.equal(container.findAll('TIME')[0].textContent,
+    assert.equal(overview(container).findAll('TIME')[0].textContent,
       new Date(timed.resume_at).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'long' }))
   }
   await language('en')
@@ -857,7 +860,7 @@ test('a one-hour pause retains rank and hides ETA until a worker reports a newer
   await act(async () => t.mock.timers.tick(2000))
   assert.equal(button('Queue pause').getAttribute('aria-checked'), 'false')
   assert.match(container.textContent, /Queue position 3 · Estimated wait 5 s/)
-  assert.equal(container.findAll('TIME').length, 0)
+  assert.equal(overview(container).findAll('TIME').length, 0)
   assert.equal(state.posts.length, 1)
 })
 
@@ -895,17 +898,17 @@ test('custom local times can replace or clear a timer without resuming or accept
   await click('Set resume time')
   assert.deepEqual(state.posts[2], [pausePath, { paused: true, resume_at: second, queue_version: 9 }])
   assert.doesNotMatch(container.textContent, /Could not confirm/)
-  const time = container.findAll('TIME')[0].textContent
+  const time = overview(container).findAll('TIME')[0].textContent
   for (const stale of [old, { ...old, queue_version: 10 }, { ...snapshot, resume_at: null }]) {
     state.account = () => stale
     await click('Refresh queue')
-    assert.equal(container.findAll('TIME')[0].textContent, time)
+    assert.equal(overview(container).findAll('TIME')[0].textContent, time)
   }
   await chooseResume(container, 'manual')
   state.respond = () => (snapshot = { ...snapshot, resume_at: null, queue_version: 11 })
   await click('Remove timer and stay paused')
   assert.deepEqual(state.posts[3], [pausePath, { paused: true, queue_version: 10 }])
-  assert.equal(container.findAll('TIME').length, 0)
+  assert.equal(overview(container).findAll('TIME').length, 0)
   assert.equal(button('Queue pause').getAttribute('aria-checked'), 'true')
   state.account = () => snapshot
   state.respond = () => (snapshot = { ...snapshot, paused: false, queue_version: 12 })
@@ -936,7 +939,7 @@ test('an empty timed queue rereads on expiry, survives a read failure and ignore
     state.account = () => stale
     await click('Refresh queue')
     assert.equal(button('Queue pause').getAttribute('aria-checked'), 'false')
-    assert.equal(container.findAll('TIME').length, 0)
+    assert.equal(overview(container).findAll('TIME').length, 0)
   }
   assert.deepEqual(state.posts, [])
 })
@@ -961,7 +964,7 @@ test('a confirmed manual resume survives a failed read and stale timer without e
   await click('Refresh queue')
   assert.match(container.textContent, /Cancel all my queued jobs/)
   assert.doesNotMatch(container.textContent, /Could not load your queue/)
-  assert.equal(container.findAll('TIME').length, 0)
+  assert.equal(overview(container).findAll('TIME').length, 0)
   state.respond = state.account = () => ({ ...timed, resume_at: null, queue_version: 9 })
   await click('Pause my queue')
   assert.equal(button('Resume my queue').getAttribute('aria-checked'), 'true')
@@ -977,7 +980,7 @@ test('newer history rejects a stale account resume until a matching snapshot con
     failed_count: 0, retryable_count: 0, queue_version: 10 }
   state.account = () => timed
   await render()
-  const deadline = container.findAll('TIME')[0].textContent
+  const deadline = overview(container).findAll('TIME')[0].textContent
   const delayed = Promise.withResolvers()
   state.rows = [{ ...row, queue_position: 2, queue_version: 12 }]
   state.account = () => delayed.promise
@@ -987,7 +990,7 @@ test('newer history rejects a stale account resume until a matching snapshot con
   assert.doesNotMatch(container.textContent, /Could not load your queue|Cancel all my queued jobs/)
   await act(async () => delayed.resolve({ ...timed, paused: false, resume_at: null, queue_version: 11 }))
   assert.equal(button('Queue pause').getAttribute('aria-checked'), 'true')
-  assert.equal(container.findAll('TIME')[0].textContent, deadline)
+  assert.equal(overview(container).findAll('TIME')[0].textContent, deadline)
   assert.match(container.textContent, /Could not load your queue/)
   assert.notEqual(button('Resume my queue').getAttribute('disabled'), null)
   await act(async () => button('Resume my queue').emit('click'))
@@ -997,7 +1000,7 @@ test('newer history rejects a stale account resume until a matching snapshot con
   const current = { ...timed, queue_version: 12, resume_at: '2030-01-01T02:00:00Z' }
   state.account = () => current
   await act(async () => t.mock.timers.tick(2000))
-  assert.notEqual(container.findAll('TIME')[0].textContent, deadline)
+  assert.notEqual(overview(container).findAll('TIME')[0].textContent, deadline)
   state.respond = () => {
     state.rows = [{ ...row, queue_position: 2, estimated_wait_seconds: 3, queue_version: 13 }]
     state.account = () => ({ ...current, paused: false, resume_at: null, queue_version: 13 })
@@ -1058,7 +1061,7 @@ test('an aborted account read cannot revive a timer after manual resume and a ne
   state.account = () => active
   await act(async () => t.mock.timers.tick(2000))
   assert.equal(button('Queue pause').getAttribute('aria-checked'), 'true')
-  assert.equal(container.findAll('TIME').length, 0)
+  assert.equal(overview(container).findAll('TIME').length, 0)
   assert.deepEqual(state.posts, [[pausePath, { paused: false, queue_version: 8 }],
     [pausePath, { paused: true, queue_version: 9 }]])
 })
@@ -2212,42 +2215,54 @@ test('simulated provider submits a saved draft and publishes the committed child
   assert.equal(state.treeReads, reads + 1)
 })
 
-test('provider status is public and a 401 cannot refresh or clear the workspace session', async t => {
-  const { render, container, click } = mount(t)
-  const requests = []
+async function mountProviderWorkspace(t, statusResponse, receipt) {
+  const view = mount(t)
+  const checks = []
   const posts = []
+  const versions = []
   const sessions = []
   const unexpected = []
   t.mock.method(globalThis, 'fetch', async (path, options) => {
     if (path === providerStatusPath) {
-      requests.push(options)
-      return new Response(null, { status: 401 })
+      checks.push(options)
+      return statusResponse()
     }
     if (path === historyPath) return Response.json([])
     if (path === queuePath) return Response.json(accountQueue([]))
     if (path === base && options.method === 'POST') {
       posts.push(JSON.parse(options.body))
-      return Response.json(job('failed', 'failed'))
+      return Response.json(receipt)
     }
     unexpected.push(path)
     return new Response(null, { status: 404 })
   })
   function Workspace() {
     const api = useWorkspaceApi({ session: {}, setSession: value => sessions.push(value) })
-    return h(GenerationPanel, { api, draft: { ...draft, generation_id: null }, dirty: false, onVersion: assert.fail })
+    return h(GenerationPanel, { api, draft: { ...draft, generation_id: null }, dirty: false, onVersion: v => versions.push(v) })
   }
-  await render(h(Workspace))
+  await view.render(h(Workspace))
+  function verifyPublicChecks() {
+    assert.ok(checks.length)
+    for (const options of checks) {
+      assert.equal(options.method ?? 'GET', 'GET')
+      assert.equal(options.credentials, 'omit')
+      assert.equal(options.cache, 'no-store')
+      assert.equal(new Headers(options.headers).has('authorization'), false)
+    }
+    assert.deepEqual(unexpected, [])
+    assert.deepEqual(sessions, [])
+  }
+  return { ...view, checks, posts, versions, verifyPublicChecks }
+}
+
+test('provider status is public and a 401 cannot refresh or clear the workspace session', async t => {
+  const { container, click, posts, versions, verifyPublicChecks } = await mountProviderWorkspace(
+    t, () => new Response(null, { status: 401 }), job('failed', 'failed'))
   assert.match(container.textContent, /Provider status is unavailable/)
-  assert.ok(requests.length)
-  for (const options of requests) {
-    assert.equal(options.method ?? 'GET', 'GET')
-    assert.equal(options.credentials, 'omit')
-    assert.equal(new Headers(options.headers).has('authorization'), false)
-  }
   await click('Generate preview')
   assert.equal(posts.length, 1)
-  assert.deepEqual(unexpected, [])
-  assert.deepEqual(sessions, [])
+  assert.deepEqual(versions, [])
+  verifyPublicChecks()
 })
 
 test('provider status ignores a superseded success or failure even if the request ignores abort', async t => {
@@ -2278,6 +2293,145 @@ test('provider status ignores a superseded success or failure even if the reques
   }
 })
 
+function providers(container) {
+  return container.findAll('SECTION').find(node => node.getAttribute('class') === 'provider-status')
+}
+
+test('provider status coalesces clicks and dates an unchanged revision at completion in all three languages', async t => {
+  const start = Date.parse('2027-01-01T09:30:00Z')
+  t.mock.timers.enable({ apis: ['Date'], now: start })
+  const { render, container, button, state, language } = setup(t, [], { noPreview: true })
+  const requests = []
+  state.providerStatus = () => {
+    const request = Promise.withResolvers()
+    requests.push(request)
+    return request.promise
+  }
+  await render()
+  const panel = providers(container)
+  const refresh = button('Refresh status')
+  assert.equal(refresh.getAttribute('type'), 'button')
+  assert.notEqual(refresh.getAttribute('disabled'), null)
+  assert.equal(panel.findAll('TIME').length, 0)
+  await act(async () => requests.at(-1).resolve(providerSnapshot))
+  const time = () => panel.findAll('TIME')[0]
+  const localTime = (date, lang) => new Date(date).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'medium' })
+  assert.equal(time().textContent, localTime(start, 'en'))
+  assert.match(panel.textContent, /Last checked/)
+  assert.equal(refresh.getAttribute('disabled'), null)
+  const initial = requests.length
+  const reads = [state.historyReads, state.accountReads]
+  t.mock.timers.tick(1000)
+  await act(async () => {
+    refresh.emit('click')
+    refresh.emit('click')
+  })
+  assert.equal(requests.length, initial + 1)
+  assert.notEqual(refresh.getAttribute('disabled'), null)
+  assert.match(panel.textContent, /Checking provider status/)
+  assert.equal(button('Generate preview').getAttribute('disabled'), null)
+  // StrictMode's abandoned initial request ignores abort and resolves during the manual check.
+  await act(async () => requests[0].resolve({ revision: 99, providers: providerSnapshot.providers.toReversed() }))
+  for (const [lang, label, checking, last] of [
+    ['zh', '刷新状态', '正在检查供应商状态', '上次检查'],
+    ['zh-Hant', '重新整理狀態', '正在檢查供應商狀態', '上次檢查'],
+  ]) {
+    await language(lang)
+    assert.notEqual(button(label).getAttribute('disabled'), null)
+    assert.ok(panel.textContent.includes(checking))
+    assert.ok(panel.textContent.includes(last))
+    assert.equal(time().textContent, localTime(start, lang))
+  }
+  t.mock.timers.tick(4000)
+  await act(async () => requests.at(-1).resolve(structuredClone(providerSnapshot)))
+  assert.equal(button('重新整理狀態').getAttribute('disabled'), null)
+  assert.equal(time().textContent, localTime(start + 5000, 'zh-Hant'))
+  assert.equal(requests.length, initial + 1)
+  assert.deepEqual([state.historyReads, state.accountReads], reads)
+  assert.deepEqual(state.posts, [])
+})
+
+test('provider status ignores a superseded manual check and a lower revision without changing the time', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-01-01T11:30:00Z') })
+  const { render, container, click, button } = mount(t)
+  const reversed = { revision: 5, providers: providerSnapshot.providers.toReversed() }
+  let result = providerSnapshot
+  let signal
+  function show() {
+    // Replace the API while keeping the same panel mounted.
+    async function api(path, options) {
+      if (path === historyPath) return []
+      if (path === queuePath) return accountQueue([])
+      assert.equal(path, providerStatusPath)
+      signal = options.signal
+      return result
+    }
+    return render(h(GenerationPanel, { api, draft: { ...draft, generation_id: null }, dirty: false, onVersion: assert.fail }))
+  }
+  await show()
+  const late = Promise.withResolvers()
+  result = late.promise
+  await click('Refresh status')
+  const obsolete = signal
+  result = reversed
+  await show()
+  assert.equal(obsolete.aborted, true)
+  const panel = providers(container)
+  assert.match(panel.textContent, /Live provider.*Simulated provider/)
+  const confirmed = panel.textContent
+  t.mock.timers.tick(5000)
+  await act(async () => late.resolve({ ...providerSnapshot, revision: 77 }))
+  assert.equal(panel.textContent, confirmed)
+  result = providerSnapshot
+  await click('Refresh status')
+  assert.equal(button('Refresh status').getAttribute('disabled'), null)
+  assert.equal(panel.textContent, confirmed)
+  result = { ...providerSnapshot, providers: [] }
+  await click('Refresh status')
+  assert.match(panel.textContent, /Showing the last known status/)
+  assert.ok(panel.textContent.startsWith(confirmed))
+})
+
+test('provider status refresh keeps the last check on HTTP 503, permits simulation and recovers', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-01-01T14:30:00Z') })
+  let outage = false
+  const statusResponse = () => outage ? new Response(null, { status: 503 })
+    : Response.json({ revision: 7, providers: providerSnapshot.providers.toReversed() })
+  const { container, click, button, checks, posts, versions, verifyPublicChecks } = await mountProviderWorkspace(
+    t, statusResponse, { ...job('synthetic', 'succeeded'), version_number: 2, cost_credits: 5 })
+  const panel = providers(container)
+  const initial = checks.length
+  const last = panel.findAll('TIME')[0].textContent
+  outage = true
+  t.mock.timers.tick(5000)
+  await click('Refresh status')
+  assert.equal(checks.length, initial + 1)
+  assert.match(panel.textContent, /Live provider.*Simulated provider/)
+  assert.equal(panel.findAll('TIME')[0].textContent, last)
+  assert.match(panel.textContent, /Could not refresh provider status.*Simulated generation remains available/)
+  assert.equal(button('Refresh status').getAttribute('disabled'), null)
+  assert.deepEqual(posts, [])
+  await click('Generate preview')
+  assert.deepEqual(posts, [{ draft_id: draft.id, revision: draft.revision }])
+  assert.deepEqual(versions, [2])
+  for (const [lang, warning] of [
+    ['zh', '刷新失败，已保留上次检查的供应商状态'],
+    ['zh-Hant', '重新整理失敗，已保留上次檢查的供應商狀態'],
+  ]) {
+    await changeLanguage(container, lang)
+    assert.ok(panel.textContent.includes(warning))
+  }
+  assert.equal(checks.length, initial + 1)
+  outage = false
+  await click('重新整理狀態')
+  assert.equal(checks.length, initial + 2)
+  assert.doesNotMatch(panel.textContent, /重新整理失敗/)
+  assert.equal(panel.findAll('TIME')[0].textContent,
+    new Date().toLocaleString('zh-Hant', { dateStyle: 'medium', timeStyle: 'medium' }))
+  verifyPublicChecks()
+  assert.equal(posts.length, 1)
+})
+
 test('provider status falls back to local badges on a contradictory successful response', async t => {
   const { render, container, state } = setup(t, [], { noPreview: true })
   state.providerStatus = () => ({ revision: 3, providers: [
@@ -2287,6 +2441,8 @@ test('provider status falls back to local badges on a contradictory successful r
   assert.match(container.textContent, /Provider status is unavailable/)
   assert.match(container.textContent, /Live provider · Not configured · Disabled/)
   assert.doesNotMatch(container.textContent, /Live provider · Available/)
+  assert.match(providers(container).textContent, /No successful checks yet/)
+  assert.equal(providers(container).findAll('TIME').length, 0)
 })
 
 test('provider status badges are localized and a status outage does not block simulated generation', async t => {
@@ -2302,15 +2458,21 @@ test('provider status badges are localized and a status outage does not block si
   await click('Generate preview')
   assert.equal(state.posts[0][0], base)
   assert.ok(container.textContent.includes('Live provider · Not configured · Disabled'))
-  for (const [lang, label, live, degraded] of [
-    ['zh', '模拟供应商 · 可用', '真实供应商 · 未配置 · 未启用', '供应商状态暂时不可用，仍可使用模拟生成。'],
-    ['zh-Hant', '模擬供應商 · 可用', '真實供應商 · 未設定 · 未啟用', '供應商狀態暫時無法使用，仍可使用模擬生成。'],
+  for (const [lang, label, live, degraded, noCheck] of [
+    ['zh', '模拟供应商 · 可用', '真实供应商 · 未配置 · 未启用', '供应商状态暂时不可用，仍可使用模拟生成。', '暂无成功记录'],
+    ['zh-Hant', '模擬供應商 · 可用', '真實供應商 · 未設定 · 未啟用', '供應商狀態暫時無法使用，仍可使用模擬生成。', '尚無成功紀錄'],
   ]) {
     await language(lang)
     assert.ok(container.textContent.includes(label))
     assert.ok(container.textContent.includes(live))
     assert.ok(container.textContent.includes(degraded))
+    assert.ok(providers(container).textContent.includes(noCheck))
   }
+  state.providerStatus = () => providerSnapshot
+  await click('重新整理狀態')
+  assert.equal(providers(container).findAll('TIME').length, 1)
+  assert.doesNotMatch(providers(container).textContent, /尚無成功紀錄|暫時無法使用/)
+  assert.equal(state.posts.length, 1)
 })
 
 test('simulated provider failure is one-shot and batch retry tracks only its replacement', async t => {

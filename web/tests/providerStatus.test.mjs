@@ -10,6 +10,11 @@ test('provider status accepts the safe registry shape in all three languages', (
   assert.equal(isProviderStatusResponse(snapshot), true)
   for (const lang of ['en', 'zh', 'zh-Hant']) {
     assert.ok(providerStatusCopy[lang].heading)
+    assert.ok(providerStatusCopy[lang].refresh)
+    assert.ok(providerStatusCopy[lang].checking)
+    assert.ok(providerStatusCopy[lang].lastChecked)
+    assert.ok(providerStatusCopy[lang].noCheck)
+    assert.ok(providerStatusCopy[lang].stale)
     assert.ok(providerStatusCopy[lang].available)
     assert.ok(providerStatusCopy[lang].unconfigured)
     assert.ok(providerStatusCopy[lang].disabled)
@@ -41,4 +46,6 @@ test('an older provider status response cannot replace a newer snapshot', () => 
   assert.equal(acceptProviderStatus(undefined, old), old)
   assert.equal(acceptProviderStatus(old, current), current)
   assert.equal(acceptProviderStatus(current, old), current)
+  const unchanged = structuredClone(current)
+  assert.equal(acceptProviderStatus(current, unchanged), unchanged)
 })
