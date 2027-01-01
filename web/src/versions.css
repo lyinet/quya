@@ -95,6 +95,27 @@
   text-align: start;
 }
 .version-comparison .different { background: var(--tint); }
+.lyric-diff { min-width: 0; }
+.lyric-diff h3 { font-weight: 700; }
+.lyric-diff button { font-size: .82rem; padding: .35rem .55rem; }
+.lyric-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3rem 1rem;
+  margin-block: .55rem;
+  font-size: .85rem;
+  font-variant-numeric: tabular-nums;
+}
+.lyric-summary b { color: var(--ink); }
+.lyric-lines { max-height: 22rem; overflow: auto; border: 1px solid var(--line); border-radius: 12px; }
+.lyric-lines table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.lyric-lines thead th { position: sticky; top: 0; background: var(--bg); }
+.lyric-lines :is(th, td) { padding: .35rem .5rem; vertical-align: top; }
+.lyric-lines tr > :not(:last-child) { width: 1%; white-space: nowrap; text-align: center; }
+.lyric-lines tr > :last-child { text-align: start; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lyric-lines td:not(:last-child) { color: var(--muted); font-size: .85rem; }
+.lyric-lines .added { background: color-mix(in srgb, #20ad72 14%, transparent); }
+.lyric-lines .removed { background: color-mix(in srgb, #e64f5d 14%, transparent); }
 @media (max-width: 35rem) {
   .version-toolbar > :first-child { flex-basis: 100%; }
   .version-list { --branch-step: .25rem; }

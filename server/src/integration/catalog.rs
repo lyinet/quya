@@ -109,6 +109,11 @@ fn openapi_declares_catalog_security_and_payloads() {
     for (path, method, status) in [
         ("/api/songs/{song_id}/version-tree", "get", "200"),
         ("/api/songs/{song_id}/release-sheet", "get", "200"),
+        (
+            "/api/versions/{version_id}/lyrics-diff/{other_id}",
+            "get",
+            "200",
+        ),
         ("/api/versions/{version_id}/favorite", "put", "204"),
         ("/api/versions/{version_id}/release", "put", "204"),
         ("/api/versions/{version_id}/rating", "put", "204"),
@@ -121,6 +126,21 @@ fn openapi_declares_catalog_security_and_payloads() {
         assert!(operation["responses"][status].is_object());
     }
     let schemas = &doc["components"]["schemas"];
+    let pair =
+        &doc["paths"]["/api/versions/{version_id}/lyrics-diff/{other_id}"]["get"]["responses"];
+    assert_eq!(
+        pair["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/LyricPair"
+    );
+    for side in ["a", "b"] {
+        assert_eq!(
+            schemas["LyricPair"]["properties"][side]["items"]["type"],
+            "string"
+        );
+    }
+    for status in ["400", "401", "404"] {
+        assert!(pair[status].is_object());
+    }
     let sheet = &doc["paths"]["/api/songs/{song_id}/release-sheet"]["get"]["responses"];
     assert_eq!(
         sheet["200"]["content"]["application/json"]["schema"]["$ref"],
@@ -499,6 +519,68 @@ async fn release_is_unique_per_song_idempotent_and_private() {
             err.as_database_error().unwrap().code().as_deref(),
             Some("23505")
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn lyric_pair_is_read_only_and_scoped_to_one_owned_song() {
+    use StatusCode as S;
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        let (_, a, b) = preview_pair(&db, owner).await;
+        let (_, c, _) = preview_pair(&db, owner).await;
+        let (_, foreign, _) = preview_pair(&db, other).await;
+        let repo = quya_server::repository::Workspace::new(db.clone(), owner);
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let access = issue_token(&state, owner, "access", 60).unwrap();
+        let second = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let path = |x: Uuid, y: Uuid| format!("/api/versions/{x}/lyrics-diff/{y}");
+        let url = path(a, b);
+        request(&app, "", &url, None, S::UNAUTHORIZED).await;
+        request(&app, &second, &url, None, S::NOT_FOUND).await;
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            request_with_method(&app, &access, method, &url, None, S::METHOD_NOT_ALLOWED).await;
+        }
+        for outside in [c, foreign, Uuid::new_v4()] {
+            request(&app, &access, &path(a, outside), None, S::NOT_FOUND).await;
+            request(&app, &access, &path(outside, b), None, S::NOT_FOUND).await;
+        }
+        request(
+            &app,
+            &access,
+            &format!("/api/versions/{a}/lyrics-diff/bad"),
+            None,
+            S::BAD_REQUEST,
+        )
+        .await;
+        assert_eq!(
+            request(&app, &access, &url, None, S::OK).await,
+            json!({"a": [], "b": []})
+        );
+        let sections = json!([
+            {"kind":"verse", "text":"one\r\n二", "annotation":"omit"},
+            {"kind":"bridge", "text":"<tag> & 三"},
+            {"kind":"chorus", "text":"four"}
+        ]);
+        repo.create_lyrics(a, &sections, &["omit".to_owned()])
+            .await
+            .unwrap();
+        let text = json!(["one\r\n二", "<tag> & 三", "four"]);
+        assert_eq!(
+            request(&app, &access, &url, None, S::OK).await,
+            json!({"a": text, "b": []})
+        );
+        repo.create_lyrics(b, &json!([{"kind":"intro","text":"new"}]), &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            request(&app, &access, &path(b, a), None, S::OK).await,
+            json!({"a": ["new"], "b": text})
+        );
+        assert_eq!(repo.lyrics(a).await.unwrap().sections, sections);
     })
     .await;
 }

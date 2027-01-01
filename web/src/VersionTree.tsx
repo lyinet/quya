@@ -1,6 +1,7 @@
 import { useContext, useEffect, useEffectEvent, useReducer, useRef, useState } from 'react'
 import { BlindHistory, RecordStatus } from './BlindHistory'
 import { Locale } from './locale'
+import { LyricComparison } from './LyricComparison'
 import { ReleaseSheetActions } from './ReleaseSheetActions'
 import { useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
@@ -21,6 +22,7 @@ interface Props {
   api: RequestApi
   songId: string
   currentId: string
+  revision: number
   base: Direction
   latest: number | null
   allowReuse: boolean
@@ -58,7 +60,7 @@ export function VersionTree(props: Props) {
   return <SongVersions key={props.songId} {...props} />
 }
 
-function SongVersions({ api, songId, currentId, base, latest, allowReuse, onReuse }: Props) {
+function SongVersions({ api, songId, currentId, revision, base, latest, allowReuse, onReuse }: Props) {
   const lang = useContext(Locale)
   const copy = versionCopy[lang]
   const reuse = reuseCopy[lang]
@@ -175,6 +177,8 @@ function SongVersions({ api, songId, currentId, base, latest, allowReuse, onReus
   const showBranches = order === 'tree' && filter === 'all'
   const a = allRows.find(({ node }) => node.id === selection.A)
   const b = allRows.find(({ node }) => node.id === selection.B)
+  const pairKey = `${snapshotKey}:${selection.A}:${selection.B}`
+  const lyricRevision = selection.A === currentId || selection.B === currentId ? revision : 0
   return (
     <section className="draft-target version-tree" aria-label={copy.title}>
       <div className="version-toolbar">
@@ -219,10 +223,12 @@ function SongVersions({ api, songId, currentId, base, latest, allowReuse, onReus
           </p>
           {(a || b) && <button type="button" onClick={() => select('clear')}>{copy.clear}</button>}
         </div>}
-        {a && b && <VersionComparison key={`${snapshotKey}:${a.node.id}:${b.node.id}`}
-          api={api} a={a} b={b} base={base}
-          feedback={{ blind, pending: busy ? 'saving' : loading ? 'loading' : null, error, update }}
-          disabled={!allowReuse || busy || loading} choose={onReuse} />}
+        {a && b && <>
+          <LyricComparison api={api} a={a.node} b={b.node} readKey={`${pairKey}:${lyricRevision}`} />
+          <VersionComparison key={pairKey} api={api} a={a} b={b} base={base}
+            feedback={{ blind, pending: busy ? 'saving' : loading ? 'loading' : null, error, update }}
+            disabled={!allowReuse || busy || loading} choose={onReuse} />
+        </>}
         <ol className="version-list">
           {rows.map(({ node, depth, parent }) => {
             const meta = versionMetadata(node, lang)

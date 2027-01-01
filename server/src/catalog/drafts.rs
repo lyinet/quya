@@ -1,6 +1,8 @@
 //! Authenticated lyric drafts / 登录后可用的歌词草稿。
 use axum::{Json, Router, http::StatusCode, routing::get};
-use quya_server::drafts::{Draft, DraftError, DraftSummary, ReleaseSheet, SaveDraft, VersionReuse};
+use quya_server::drafts::{
+    Draft, DraftError, DraftSummary, LyricPair, ReleaseSheet, SaveDraft, VersionReuse,
+};
 use uuid::Uuid;
 
 use super::Session;
@@ -10,6 +12,10 @@ use crate::{ApiError, AppState, ErrorResponse};
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/songs/{song_id}/release-sheet", get(release_sheet))
+        .route(
+            "/versions/{version_id}/lyrics-diff/{other_id}",
+            get(lyric_pair),
+        )
         .route("/versions/{version_id}/reuse", get(reuse))
         .route("/drafts", get(list))
         .route("/drafts/{id}", get(detail).put(save))
@@ -72,6 +78,20 @@ pub(super) async fn release_sheet(
     path: Id,
 ) -> Result<Json<ReleaseSheet>, ApiError> {
     Ok(Json(repo.release_sheet(id(path)?).await?))
+}
+
+/// Read saved lyrics for a same-song comparison. 只读对比本账号同一首歌的两个版本。
+#[utoipa::path(get, path = "/versions/{version_id}/lyrics-diff/{other_id}",
+    params(("version_id" = Uuid, Path), ("other_id" = Uuid, Path)),
+    responses((status = 200, body = LyricPair), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn lyric_pair(
+    Session(repo): Session,
+    path: Id<(Uuid, Uuid)>,
+) -> Result<Json<LyricPair>, ApiError> {
+    let (a, b) = id(path)?;
+    Ok(Json(repo.lyric_pair(a, b).await?))
 }
 
 /// Musical fields and numbered chorus sections. 可继承的音乐字段及带原段序号的副歌。

@@ -117,6 +117,10 @@ If a save returns incomplete scores, the previous counts stay visible. **Retry s
 
 在「版本树」中设定正式版后，点击「发布单」旁的「下载 Markdown」或「复制 Markdown」。发布单包含歌名、正式版标记和版本号、已保存的歌词，以及可用的音乐基因、评分与盲听胜率。即使筛选隐藏了正式版，导出的仍是该版本。未指定正式版时，两个按钮均禁用。
 
+**S22 · [Compare two versions’ lyrics / 两版歌词对比](docs/development.md#s22)** — In **Version tree**, choose **Set as A** and **Set as B** on any two versions of the same song. **Lyric diff** shows saved lines added to B (`+`), removed from A (`−`) or unchanged (`=`). An edit shows the old line followed by the new one. Identical lyrics show **No differences**. The read-only panel defaults to English and also supports Simplified and Traditional Chinese. If the server returns invalid lyric data, choose **Retry lyric diff** to reload the same pair.
+
+在「版本树」中，任选同一首歌的两个版本，分别点击「设为 A」「设为 B」。「歌词对比」逐行显示 B 新增（`+`）、从 A 删除（`−`）和未变（`=`）的已保存歌词。修改行先显示旧行，再显示新行。歌词相同时明确提示「无差异」。对比只读，面板默认英文，也可切换简体或繁体中文。如果服务器返回的歌词数据格式有误，点击「重试歌词对比」即可重新读取这两个版本。
+
 管理员可通过 [S5 渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理) 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。
 
 后端还提供账户认证、项目与歌曲版本管理、[积分余额和流水查询](docs/development.md#6-s4-积分系统)。管理员充值、冻结、结算和退回通过内部服务调用。后续创作界面与生成链路见 [V1 路线图](docs/roadmap-v1.md)。

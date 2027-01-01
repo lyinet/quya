@@ -34,6 +34,21 @@ pub struct LyricSection {
     pub text: String,
 }
 
+/// Ordered section texts for A → B. 按原顺序返回两个版本的歌词正文。
+#[derive(Serialize, ToSchema)]
+pub struct LyricPair {
+    a: Vec<String>,
+    b: Vec<String>,
+}
+
+fn section_texts(sections: Option<Json<Vec<Value>>>) -> Vec<String> {
+    sections
+        .into_iter()
+        .flat_map(|items| items.0)
+        .filter_map(|section| section["text"].as_str().map(str::to_owned))
+        .collect()
+}
+
 /// Saved lyrics and musical fields of the selected release only. 正式版的已存歌词与音乐字段。
 #[derive(Serialize, ToSchema)]
 pub struct ReleaseSheet {
@@ -176,6 +191,28 @@ const DETAIL: &str =
      WHERE s.user_id = $1 AND l.draft_id = $2";
 
 impl Workspace {
+    pub async fn lyric_pair(&self, a: Uuid, b: Uuid) -> sqlx::Result<LyricPair> {
+        // Both versions must belong to the same owned song. A manual version may lack lyrics.
+        let row = sqlx::query(
+            "SELECT la.sections AS a, lb.sections AS b
+             FROM songs s
+             JOIN song_versions va ON va.song_id = s.id
+             JOIN song_versions vb ON vb.song_id = s.id
+             LEFT JOIN lyrics la ON la.version_id = va.id
+             LEFT JOIN lyrics lb ON lb.version_id = vb.id
+             WHERE s.user_id = $1 AND va.id = $2 AND vb.id = $3",
+        )
+        .bind(self.user_id)
+        .bind(a)
+        .bind(b)
+        .fetch_one(&self.db)
+        .await?;
+        Ok(LyricPair {
+            a: section_texts(row.try_get("a")?),
+            b: section_texts(row.try_get("b")?),
+        })
+    }
+
     pub async fn release_sheet(&self, song_id: Uuid) -> sqlx::Result<ReleaseSheet> {
         // One snapshot, even when the release is switched or its parent draft is edited.
         let row = sqlx::query(

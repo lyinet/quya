@@ -750,3 +750,29 @@ QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integra
 ```
 
 Synthetic tests cover missing fields, escaping, clipboard and download parity, stale reads, account boundaries and release changes. / 合成回归覆盖字段缺失、转义、复制与下载一致性、过期响应、账号隔离及正式版切换。
+
+<a id="s22"></a>
+
+### S22 · Lyric diff / 两版歌词对比
+
+1. In **Version tree**, set any two versions of one song as **A** and **B**. The comparison reads their saved lyrics, including a generated preview’s own snapshot. Neither audio nor a release is required. / 在「版本树」中，任选同曲两个版本设为 A、B。对比读取各版本已保存的歌词，生成的试听版本使用自己的快照。无需音频或正式版。
+2. Read from A to B. The first two columns show original line numbers. Each row is added (`+`), removed (`−`) or unchanged (`=`). An edit appears as a deletion followed by an addition. **No differences** also appears when both versions are empty. If only one is empty, the other’s lines are all additions or deletions. / 从 A 对比到 B。前两列是各自的原行号，逐行标为新增（`+`）、删除（`−`）或未变（`=`）。改写先显示删除行，再显示新增行。两边都为空时也提示「无差异」。只有一边为空时，另一边全部显示为新增或删除。
+3. The panel follows the site language by default (English on first use). Choose **English**, **简体中文** or **繁體中文** inside the panel to change its labels. The lyric text stays intact. Saving a selected draft refreshes the comparison. Use **Reload versions** for changes made elsewhere. / 面板默认跟随站点语言，首次使用为英文。可在面板中切换英文、简体中文或繁体中文，歌词原文保持不变。保存正在对比的草稿会刷新歌词，其他地方的修改可通过「重新加载版本」读取。
+
+#### S22 data and access / S22 数据与权限
+
+- Authenticated `GET /api/versions/{version_id}/lyrics-diff/{other_id}` reads both versions of one owned song in a single query. Invalid UUIDs return `400`, missing authentication returns `401`, and missing, inaccessible or cross-song pairs return `404`. / 接口沿用登录鉴权，一次只读查询校验两版属于本账号同一首歌。UUID 无效返回 `400`，未登录返回 `401`，任一版本不存在、无权访问或跨歌曲均返回 `404`。
+- The response contains `a` and `b`, each an ordered array of section texts, or `[]` for missing lyrics. Annotations, forbidden words and generation parameters stay on the server. / 响应中的 `a`、`b` 分别是按原顺序排列的段落正文数组，无歌词时为 `[]`。批注、禁用词和生成参数留在服务端。
+- Before rendering, the panel checks that both fields are arrays of strings. Even with HTTP `200`, a missing field, `null` or a non-string entry triggers the localized error and **Retry lyric diff**. Double-clicking retry sends one request. A valid response restores the comparison for the selected pair. / 渲染前，面板校验两个字段均为字符串数组。即使 HTTP 状态为 `200`，字段缺失、值为 `null` 或数组含非字符串元素时，面板也会按当前语言提示失败并提供「重试歌词对比」。双击重试只发一次请求，收到有效响应后恢复所选两版的对比。
+- Each section starts on a new line. CRLF, CR and LF are equivalent. Blank lines and spaces count. The browser aligns exact matches and renders text with wrapping. Unsaved edits and section labels are excluded. / 每段从新行开始，CRLF、CR 和 LF 等价。空行与空格参与对比。浏览器逐行精确匹配，以可折行的纯文本展示。未保存修改和段落标签不参与对比。
+
+#### S22 offline regression / S22 离线回归
+
+Run serially with cached dependencies. The last command requires an isolated, disposable PostgreSQL test database. / 在已缓存依赖的环境中串行运行，最后一条仅适用于隔离的临时 PostgreSQL 测试库。
+
+```sh
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-name-pattern=S22 web/tests/lyricDiff.test.mjs web/tests/ui/versions.test.mjs
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/*.test.mjs web/tests/ui/*.test.mjs
+cargo test --offline --locked -j 1 --bin quya-server integration::catalog::openapi_declares_catalog_security_and_payloads -- --test-threads=1
+QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::catalog::lyric_pair_is_read_only_and_scoped_to_one_owned_song -- --test-threads=1
+```

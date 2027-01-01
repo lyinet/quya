@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { act, h, Locale, mount, VersionTree } from './render.mjs'
+import { act, h, Locale, LyricLines, mount, renderToStaticMarkup, VersionTree } from './render.mjs'
 
-function versions(t) {
+function versions(t, numbers = [12, 34]) {
   const ui = mount(t)
-  const initial = [12, 34].map((number, index) => ({
+  const initial = numbers.map((number, index) => ({
     id: 'id-' + number, version_number: number, parent_version_id: index ? 'id-12' : null,
     created_at: '2026-02-03T04:05:06Z', is_draft: false, status: 'succeeded',
     mock: true, favorite: !index, is_release: false, rating: index ? 2 : 4, blind_wins: 0, blind_total: 0,
@@ -19,6 +19,8 @@ function versions(t) {
   const bytes = new WeakMap()
   const sources = new Map()
   state.audio = []
+  state.lyricReads = []
+  state.lyrics = { a: [], b: [] }
   state.sheetReads = []
   state.revoked = []
   t.mock.method(globalThis.URL, 'createObjectURL', blob => {
@@ -106,6 +108,11 @@ function versions(t) {
     }
     const [, , , id, field] = url.split('/')
     const node = nodes.find(item => item.id === id)
+    if (field === 'lyrics-diff') {
+      state.lyricReads.push({ url, method, body, signal })
+      if (state.failLyrics) throw new TypeError()
+      return state.lyrics
+    }
     if (field === 'reuse') {
       if (id === state.missing) throw new Error('Missing snapshot')
       return {
@@ -133,8 +140,9 @@ function versions(t) {
   }
   const show = () => ui.render(h(Locale.Provider, { value: state.lang }, h('form', null,
     h(VersionTree, {
-      key: state.account, api: (...args) => api(...args), songId: state.songId, latest: state.latest, currentId: 'draft',
-      allowReuse: true, base: {}, onReuse: assert.fail,
+      key: state.account, api: (...args) => api(...args), songId: state.songId, latest: state.latest,
+      currentId: state.currentId ?? 'draft', revision: state.revision ?? 1,
+      allowReuse: !state.dirty, base: {}, onReuse: assert.fail,
     }),
     state.draftAudio && h('audio'),
   )))
@@ -142,12 +150,218 @@ function versions(t) {
     await ui.click('Set as A · V12')
     await ui.click('Set as B · V34')
   }
-  const metadata = () => ui.container.findAll('TABLE')[0]?.textContent
+  const metadata = () => ui.container.findAll('TABLE').find(el => el.getAttribute('class') === 'version-comparison')?.textContent
   const dialog = () => ui.container.findAll('DIALOG')[0]
   const player = () => ui.container.findAll('AUDIO')[0]
   const playing = () => act(async () => player().emit('playing'))
   const source = () => sources.get(player().currentSrc)
   return { ...ui, state, show, compare, metadata, dialog, player, playing, source }
+}
+
+function lyricPanel(container) {
+  return container.findAll('SECTION').find(el => el.getAttribute('class') === 'lyric-diff')
+}
+
+test('S22 HTML escapes unchanged, removed and added lyrics in all three languages', () => {
+  const special = `</td><script>"&'</script>`
+  const long = '長'.repeat(3900)
+  const pair = { a: [special, 'A' + special], b: [special, long + special] }
+  for (const lang of ['en', 'zh', 'zh-Hant']) {
+    const html = renderToStaticMarkup(h(LyricLines, { pair, lang }))
+    assert.doesNotMatch(html, /<script>/i)
+    assert.equal(html.split('&lt;/td&gt;&lt;script&gt;&quot;&amp;&#x27;&lt;/script&gt;').length, 4)
+    assert.ok(html.includes(long))
+  }
+})
+
+test('S22 replacing either side and reloading cannot revive a stale pair', async t => {
+  const { state, show, compare, click, container } = versions(t, [12, 34, 56])
+  const pending = Promise.withResolvers()
+  state.lyrics = pending.promise
+  await show()
+  await compare()
+  const { signal } = state.lyricReads.at(-1)
+  await click('繁體中文')
+  state.lyrics = { a: ['second A'], b: ['first B'] }
+  await click('Set as A · V56')
+  assert.equal(signal.aborted, true)
+  assert.equal(state.lyricReads.at(-1).url, '/api/versions/id-56/lyrics-diff/id-34')
+  assert.match(lyricPanel(container).textContent, /歌詞對比 · A · V56 → B · V34.*second A.*first B/)
+  state.lyrics = { a: ['second A'], b: ['second B'] }
+  await click('Set as B · V12')
+  await act(async () => pending.resolve({ a: ['stale pair'], b: [] }))
+  assert.equal(state.lyricReads.at(-1).url, '/api/versions/id-56/lyrics-diff/id-12')
+  assert.match(lyricPanel(container).textContent, /歌詞對比 · A · V56 → B · V12.*second A.*second B/)
+  assert.doesNotMatch(container.textContent, /stale pair|first B/)
+  state.lyrics = { a: ['after reload'], b: ['after reload'] }
+  await click('Reload versions')
+  assert.match(lyricPanel(container).textContent, /無差異。.*after reload/)
+  assert.equal(state.writes.length, 0)
+})
+
+test('S22 reads A → B independently from reuse, renders literal text, and never writes', async t => {
+  const { state, show, click, container } = versions(t)
+  const special = '<script>alert("x")</script> & <img src=x> ' + '詞'.repeat(3900)
+  state.lyrics = { a: ['first\r\nold', 'last'], b: ['first', special, 'last'] }
+  state.dirty = true
+  state.missing = 'id-34'
+  await show()
+  await click('Set as B · V34')
+  assert.equal(state.lyricReads.length, 0)
+  await click('Set as A · V12')
+  const panel = lyricPanel(container)
+  assert.equal(panel.getAttribute('lang'), 'en')
+  assert.match(panel.textContent, /Lyric diff · A · V12 → B · V34/)
+  assert.match(panel.textContent, /Read-only · Saved lyrics only/)
+  assert.match(panel.textContent, /Added 1.*Removed 1.*Unchanged 2/)
+  const rows = panel.findAll('TBODY')[0].findAll('TR')
+  assert.deepEqual(rows.map(row => row.childNodes.map(cell => cell.textContent)), [
+    ['1', '1', '=', 'first'], ['2', '', '−', 'old'], ['', '2', '+', special], ['3', '3', '=', 'last'],
+  ])
+  assert.equal(panel.findAll('SCRIPT').length + panel.findAll('IMG').length, 0)
+  await click('Favorites')
+  assert.equal(lyricPanel(container), panel)
+  await click('Clear comparison')
+  assert.equal(lyricPanel(container), undefined)
+  assert.ok(state.lyricReads.length)
+  for (const { url, method, body } of state.lyricReads) {
+    assert.equal(url, '/api/versions/id-12/lyrics-diff/id-34')
+    assert.equal(method ?? 'GET', 'GET')
+    assert.equal(body, undefined)
+  }
+  assert.deepEqual(state.writes, [])
+  assert.deepEqual(state.roundWrites, [])
+  assert.deepEqual(state.clearCalls, [])
+})
+
+test('S22 identical lyrics follow the interface and support all three panel languages without refetch', async t => {
+  const { state, show, compare, click, container, button } = versions(t)
+  state.lyrics = { a: ['詞\r\nverse'], b: ['詞', 'verse'] }
+  await show()
+  await compare()
+  const panel = lyricPanel(container)
+  const reads = state.lyricReads.length
+  assert.match(panel.textContent, /No differences\..*Unchanged 2/)
+  state.lang = 'zh'
+  await show()
+  assert.match(panel.textContent, /歌词对比.*只读 · 仅对比已保存的歌词.*无差异。.*删除 0.*未变 2/)
+  await click('繁體中文')
+  assert.equal(panel.getAttribute('lang'), 'zh-Hant')
+  assert.equal(button('繁體中文').getAttribute('aria-pressed'), 'true')
+  assert.match(panel.textContent, /歌詞對比.*唯讀 · 僅對比已儲存的歌詞.*無差異。.*刪除 0.*未變 2/)
+  await click('English')
+  assert.match(panel.textContent, /No differences\./)
+  assert.equal(state.lyricReads.length, reads)
+  assert.equal(state.writes.length, 0)
+})
+
+test('S22 a malformed HTTP 200 keeps the comparison visible with a localized lyric error', async t => {
+  const { state, show, compare, container, metadata, click } = versions(t)
+  state.lyrics = { a: ['partial lyric'], b: null }
+  await show()
+  await compare()
+  const panel = lyricPanel(container)
+  const reads = state.lyricReads.length
+  assert.match(metadata(), /A · V12B · V34/)
+  assert.equal(panel.findAll('P').find(p => p.getAttribute('role') === 'alert')?.textContent,
+    'Could not load saved lyrics.')
+  assert.match(panel.textContent, /Retry lyric diff/)
+  assert.equal(panel.findAll('TABLE').length, 0)
+  assert.doesNotMatch(panel.textContent, /partial lyric|No differences|No saved lyrics/)
+  await click('简体中文')
+  assert.match(panel.textContent, /无法读取已保存的歌词。重试歌词对比/)
+  await click('繁體中文')
+  assert.match(panel.textContent, /無法讀取已儲存的歌詞。重試歌詞對比/)
+  assert.equal(state.lyricReads.length, reads)
+  assert.deepEqual(state.writes, [])
+})
+
+test('S22 double-clicking lyric retry sends just one read while the response is pending', async t => {
+  const { state, show, compare, button, container } = versions(t)
+  state.lyrics = { a: 'wrong type', b: [] }
+  await show()
+  await compare()
+  const reads = state.lyricReads.length
+  const retry = button('Retry lyric diff')
+  const pending = Promise.withResolvers()
+  state.lyrics = pending.promise
+  await act(async () => {
+    retry.emit('click')
+    retry.emit('click')
+  })
+  const panel = lyricPanel(container)
+  assert.equal(state.lyricReads.length, reads + 1)
+  assert.match(panel.textContent, /Loading saved lyrics/)
+  assert.doesNotMatch(panel.textContent, /Retry lyric diff/)
+  await act(async () => pending.resolve({ a: [], b: [] }))
+  assert.match(panel.textContent, /Neither version has saved lyrics/)
+  assert.equal(state.lyricReads.length, reads + 1)
+})
+
+test('S22 retry recovers from malformed lyric responses without changing the pair', async t => {
+  const { state, show, compare, click, container } = versions(t)
+  state.lyrics = null
+  await show()
+  await compare()
+  const panel = lyricPanel(container)
+  await click('简体中文')
+  for (const invalid of [{ a: ['old', 42], b: [] }, { a: [], b: [{}] }, { a: [] }]) {
+    state.lyrics = invalid
+    await click('重试歌词对比')
+    assert.match(panel.textContent, /无法读取已保存的歌词。/)
+    assert.equal(panel.findAll('TABLE').length, 0)
+  }
+  state.lyrics = { a: ['before'], b: ['after'] }
+  await click('重试歌词对比')
+  assert.match(panel.textContent, /歌词对比 · A · V12 → B · V34.*新增 1.*删除 1.*before.*after/)
+  assert.doesNotMatch(panel.textContent, /无法读取|重试歌词对比/)
+  assert.deepEqual(state.writes, [])
+})
+
+test('S22 handles missing lyrics, reverse selection, retry, and a saved draft revision', async t => {
+  const { state, show, click, container } = versions(t)
+  state.currentId = 'id-12'
+  state.failLyrics = true
+  await show()
+  await click('Set as A · V34')
+  await click('Set as B · V12')
+  assert.equal(state.lyricReads.at(-1).url, '/api/versions/id-34/lyrics-diff/id-12')
+  const panel = lyricPanel(container)
+  assert.match(panel.textContent, /Could not load saved lyrics/)
+  assert.doesNotMatch(panel.textContent, /No differences/)
+  await click('繁體中文')
+  assert.match(panel.textContent, /無法讀取已儲存的歌詞/)
+  state.failLyrics = false
+  await click('重試歌詞對比')
+  assert.match(panel.textContent, /無差異。.*兩個版本都沒有已儲存的歌詞/)
+  state.lyrics = { a: [], b: ['fresh'] }
+  state.revision = 2
+  await show()
+  assert.match(panel.textContent, /A · 沒有已儲存的歌詞。.*新增 1.*fresh/)
+  await click('简体中文')
+  assert.match(panel.textContent, /A · 没有已保存的歌词。.*新增 1/)
+  assert.equal(state.writes.length, 0)
+})
+
+for (const scope of ['songId', 'account']) {
+  test('S22 discards a late lyric response after changing ' + scope, async t => {
+    const { state, show, compare, container } = versions(t)
+    const pending = Promise.withResolvers()
+    state.lyrics = pending.promise
+    await show()
+    await compare()
+    assert.match(lyricPanel(container).textContent, /Loading saved lyrics/)
+    const { signal } = state.lyricReads.at(-1)
+    state[scope] = 'other'
+    state.lyrics = { a: ['new scope'], b: [] }
+    await show()
+    assert.equal(signal.aborted, true)
+    assert.equal(lyricPanel(container), undefined)
+    await compare()
+    await act(async () => pending.resolve({ a: ['stale lyric'], b: [] }))
+    assert.match(lyricPanel(container).textContent, /B · No saved lyrics\..*Removed 1.*new scope/)
+    assert.doesNotMatch(container.textContent, /stale lyric/)
+  })
 }
 
 test('initial failure, failed automatic and manual refresh, confirmed state and song/account boundaries', async t => {

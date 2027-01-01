@@ -79,7 +79,9 @@ globalThis.window = document.defaultView = {
   document, HTMLIFrameElement: class {}, HTMLElement: Element, addEventListener() {}, removeEventListener() {},
 }
 const { createRoot } = require('react-dom/client')
+export const { renderToStaticMarkup } = require('react-dom/server')
 export const { Locale } = require('../../src/locale')
+export const { LyricLines } = require('../../src/LyricComparison')
 export const { VersionTree } = require('../../src/VersionTree')
 
 export function mount(t) {

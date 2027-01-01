@@ -73,8 +73,10 @@ export function message(reason: unknown, fallback = '暂时无法连接服务，
 }
 
 // Each list query or detail route mounts its own load, so a late result cannot replace a newer one.
-export function Load<T>({ api, url, loading, children }: {
+export function Load<T>({ api, url, loading, errorCopy, validate, children }: {
   loading: string
+  errorCopy?: { failed: string, retry: string }
+  validate?: (value: unknown) => value is T
   api: RequestApi
   url: string
   children: (value: T, replace: (value: T) => void) => ReactNode
@@ -89,17 +91,21 @@ export function Load<T>({ api, url, loading, children }: {
     const controller = new AbortController()
     const { signal } = controller
     load(url, signal).then(result => {
-      if (!signal.aborted) setValue(result)
+      if (signal.aborted) return
+      if (validate && !validate(result)) throw new TypeError('Invalid response shape')
+      setValue(result)
     }).catch(reason => {
       if (!signal.aborted) setError(requestMessages(reason))
     })
     return () => controller.abort()
-  }, [url, attempt])
+  }, [url, attempt, validate])
 
   if (error) return (
     <div className="workspace-state">
-      <p role="alert">{t(...error)}</p>
-      <button type="button" className="secondary-button" onClick={() => { setError(null); setAttempt(attempt + 1) }}>{t('Retry', '重试')}</button>
+      <p role="alert">{errorCopy?.failed ?? t(...error)}</p>
+      <button type="button" className="secondary-button" onClick={() => { setError(null); setAttempt(attempt + 1) }}>
+        {errorCopy?.retry ?? t('Retry', '重试')}
+      </button>
     </div>
   )
   if (value === undefined) return <p className="workspace-state" role="status">{loading}</p>

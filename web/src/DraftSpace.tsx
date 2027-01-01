@@ -230,7 +230,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
           {error && <p role="alert" className="form-error">{error}</p>}
         </section>
       </fieldset>
-      {saved && <VersionTree key={saved.id} api={api} songId={saved.song_id}
+      {saved && <VersionTree key={saved.id} api={api} songId={saved.song_id} revision={saved.revision}
         currentId={saved.version_id} base={saved.direction} latest={latest} allowReuse={!busy && !dirty} onReuse={onReuse} />}
     </form>
   )
