@@ -23,6 +23,7 @@ use crate::{ApiDoc, AppState, OpenApi, app_with_state, issue_token};
 
 const POST: &str = "/api/generations";
 const QUEUE: &str = "/api/generations/queue";
+const PAUSE: &str = "/api/generations/queue/pause";
 const RETRY_FAILED: &str = "/api/generations/queue/retry-failed";
 const CANCEL_ALL: &str = "/api/generations/queue/cancel-all";
 
@@ -697,6 +698,235 @@ async fn queue_new_song(app: &Router, auth: &str) -> Uuid {
 }
 
 #[tokio::test]
+async fn queue_pause_is_scoped_versioned_and_preserves_keyless_jobs() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        fund(&db, owner).await;
+        fund(&db, other).await;
+        keyless_channel(&db).await;
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let a = issue_token(&state, owner, "access", 60).unwrap();
+        let b = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let change =
+            |paused: bool, version: i64| Some(json!({"paused":paused,"queue_version":version}));
+        request(&app, "", PAUSE, change(true, 0), S::UNAUTHORIZED).await;
+        for invalid in [
+            json!({"paused":true}),
+            json!({"queue_version":0}),
+            json!({"paused":"true","queue_version":0}),
+            json!({"paused":false,"queue_version":"0"}),
+            json!({"paused":null,"queue_version":0}),
+            json!({"paused":true,"queue_version":-1}),
+            json!({"paused":true,"queue_version":0,"user_id":other}),
+        ] {
+            request(&app, &a, PAUSE, Some(invalid), S::BAD_REQUEST).await;
+        }
+        let initial = request(&app, &a, QUEUE, None, S::OK).await;
+        assert_eq!(
+            initial,
+            json!({"paused":false,"queued_count":0,"failed_count":0,
+            "retryable_count":0,"queue_version":0})
+        );
+        assert_eq!(
+            request(&app, &a, PAUSE, change(false, 0), S::OK).await,
+            initial
+        );
+        let first = queue_new_song(&app, &a).await;
+        request(&app, &a, PAUSE, change(true, 0), S::CONFLICT).await;
+        let paused = request(&app, &a, PAUSE, change(true, 1), S::OK).await;
+        assert_eq!(
+            paused,
+            json!({"paused":true,"queued_count":1,"failed_count":0,
+            "retryable_count":0,"queue_version":2})
+        );
+        assert_eq!(
+            request(&app, &a, PAUSE, change(true, 2), S::OK).await,
+            paused
+        );
+        assert_eq!(request(&app, &a, QUEUE, None, S::OK).await, paused);
+        assert_eq!(request(&app, &b, QUEUE, None, S::OK).await["paused"], false);
+
+        let second = queue_new_song(&app, &a).await;
+        let foreign = queue_new_song(&app, &b).await;
+        let repo = Workspace::new(db.clone(), owner);
+        let queued = repo.generation_queue().await.unwrap();
+        assert!(queued.paused);
+        assert_eq!((queued.queued_count, queued.queue_version), (2, 4));
+        let other_repo = Workspace::new(db.clone(), other);
+        let ready = other_repo.generation(foreign).await.unwrap();
+        assert_eq!(
+            (ready.queue_position, ready.estimated_wait_seconds),
+            (Some(3), Some(1))
+        );
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target")
+            .join(format!("quya-queue-pause-{}", Uuid::new_v4()));
+        let store = LocalArtifacts::new(&root);
+        let worker = Worker::with_store(db.clone(), MockProvider, store.clone());
+        assert!(worker.run_once().await.unwrap());
+        assert_eq!(
+            other_repo.generation(foreign).await.unwrap().version_number,
+            Some(2)
+        );
+        assert!(!worker.run_once().await.unwrap());
+        request(&app, &a, PAUSE, change(false, 4), S::CONFLICT).await;
+        for (id, position) in [(first, 1), (second, 2)] {
+            let job = repo.generation(id).await.unwrap();
+            assert!(job.mock);
+            assert_eq!(job.mock_reason.as_deref(), Some("missing_key"));
+            assert_eq!(job.queue_position, Some(position));
+            assert_eq!(job.estimated_wait_seconds, None);
+            assert_eq!(job.attempts, 0);
+            assert_eq!(repo.job_events(id, 0).await.unwrap().len(), 1);
+        }
+        assert_eq!(ledger(&db, owner).await, (0, 10, 2, 0, 0));
+        let resumed = request(&app, &a, PAUSE, change(false, 5), S::OK).await;
+        assert_eq!(resumed["paused"], false);
+        assert_eq!(resumed["queue_version"], 6);
+        assert_eq!(
+            repo.generation(first).await.unwrap().estimated_wait_seconds,
+            Some(1)
+        );
+        assert!(worker.run_once().await.unwrap());
+        assert!(repo.generation(first).await.unwrap().version_id.is_some());
+        assert_eq!(repo.generation(second).await.unwrap().attempts, 0);
+        assert!(worker.run_once().await.unwrap());
+        assert!(!worker.run_once().await.unwrap());
+        assert_eq!(ledger(&db, owner).await, (0, 0, 2, 2, 0));
+        for id in [first, second, foreign] {
+            store.discard(id, 1).await.unwrap();
+        }
+        std::fs::remove_dir(root).unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn queue_pause_preserves_batch_retry_receipts_and_priority_on_resume() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        fund(&db, owner).await;
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let auth = issue_token(&state, owner, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let repo = Workspace::new(db.clone(), owner);
+        let at = |version: i64| Some(json!({"queue_version":version}));
+        let top = |version: i64| Some(json!({"action":"top","queue_version":version}));
+
+        // Pausing an empty queue must also cover future submissions and retries.
+        let pause = Some(json!({"paused":true,"queue_version":0}));
+        let empty = request(&app, &auth, PAUSE, pause.clone(), S::OK).await;
+        assert_eq!(empty["queue_version"], 1);
+        assert_eq!(empty["queued_count"], 0);
+        request(&app, &auth, PAUSE, pause, S::CONFLICT).await;
+        let source = failed_song(&db, &app, &auth, owner).await;
+        let first = queue_new_song(&app, &auth).await;
+        let before = request(&app, &auth, QUEUE, None, S::OK).await;
+        assert_eq!(
+            before,
+            json!({"paused":true,"queued_count":1,"failed_count":1,
+            "retryable_count":1,"queue_version":3})
+        );
+        request(&app, &auth, RETRY_FAILED, at(2), S::CONFLICT).await;
+        let receipt = request(&app, &auth, RETRY_FAILED, at(3), S::OK).await;
+        let next: Uuid =
+            serde_json::from_value(receipt["retries"].get(source.to_string()).unwrap().clone())
+                .unwrap();
+        assert_ne!(source, next);
+        assert_eq!(
+            receipt,
+            json!({"retried_count":1,"skipped_count":0,"failed_count":0,
+            "queue_version":4,"retries":{(source.to_string()):next}})
+        );
+        assert_eq!(repo.generation(next).await.unwrap().queue_position, Some(2));
+
+        let priority = format!("{POST}/{next}/priority");
+        let stale = request(&app, &auth, &priority, top(3), S::CONFLICT).await;
+        assert_eq!(stale["error"]["code"], "generation_queue_conflict");
+        let moved = request(&app, &auth, &priority, top(4), S::OK).await;
+        assert_eq!(moved["queue_position"], 1);
+        assert_eq!(moved["estimated_wait_seconds"], Value::Null);
+        assert_eq!(moved["queue_version"], 5);
+        request(&app, &auth, CANCEL_ALL, at(4), S::CONFLICT).await;
+        let after = request(&app, &auth, QUEUE, None, S::OK).await;
+        assert_eq!(
+            after,
+            json!({"paused":true,"queued_count":2,"failed_count":1,
+            "retryable_count":0,"queue_version":5})
+        );
+        assert_eq!(ledger(&db, owner).await, (0, 10, 3, 0, 1));
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target")
+            .join(format!("quya-paused-retry-{}", Uuid::new_v4()));
+        let store = LocalArtifacts::new(&root);
+        let worker = Worker::with_store(db.clone(), MockProvider, store.clone());
+        assert!(!worker.run_once().await.unwrap());
+        let resume = Some(json!({"paused":false,"queue_version":5}));
+        let resumed = request(&app, &auth, PAUSE, resume, S::OK).await;
+        assert_eq!(resumed["queue_version"], 6);
+        assert!(worker.run_once().await.unwrap());
+        assert!(repo.generation(next).await.unwrap().version_id.is_some());
+        assert_eq!(repo.generation(first).await.unwrap().attempts, 0);
+        let cancelled = request(&app, &auth, CANCEL_ALL, at(7), S::OK).await;
+        assert_eq!(cancelled["cancelled_count"], 1);
+        assert_eq!(ledger(&db, owner).await, (5, 0, 3, 1, 2));
+        store.discard(next, 1).await.unwrap();
+        std::fs::remove_dir(root).unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn queue_pause_leaves_running_attempts_and_recovers_expired_leases() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        fund(&db, owner).await;
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let auth = issue_token(&state, owner, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let id = queue_new_song(&app, &auth).await;
+        sqlx::query(
+            "UPDATE generation_jobs SET status='running', attempts=1,
+                     available_at=now()+interval '1 hour' WHERE id=$1",
+        )
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
+        let repo = Workspace::new(db.clone(), owner);
+        let worker = Worker::new(db.clone(), MockProvider);
+        let paused = request(
+            &app,
+            &auth,
+            PAUSE,
+            Some(json!({"paused":true,"queue_version":1})),
+            S::OK,
+        )
+        .await;
+        assert_eq!(paused["queued_count"], 0);
+        assert!(paused["paused"].as_bool().unwrap());
+        assert!(!worker.run_once().await.unwrap());
+        assert_eq!(
+            repo.generation(id).await.unwrap().status,
+            quya_server::domain::JobStatus::Running
+        );
+        expire(&db, id).await;
+        assert!(worker.run_once().await.unwrap());
+        expire(&db, id).await;
+        assert!(!worker.run_once().await.unwrap());
+        let retry = repo.generation(id).await.unwrap();
+        assert_eq!(retry.status, quya_server::domain::JobStatus::Queued);
+        assert_eq!(retry.error_code.as_deref(), Some("lease_expired"));
+        assert_eq!(retry.attempts, 1);
+        assert_eq!(ledger(&db, owner).await, (5, 5, 1, 0, 0));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn cancel_all_is_account_scoped_versioned_and_atomic() {
     with_database(|db| async move {
         let owner = user(&db).await;
@@ -780,7 +1010,7 @@ async fn cancel_all_is_account_scoped_versioned_and_atomic() {
         let version = stale + 1;
         assert_eq!(
             snapshot,
-            json!({"queued_count":2,"failed_count":1,"retryable_count":1,"queue_version":version})
+            json!({"paused":false,"queued_count":2,"failed_count":1,"retryable_count":1,"queue_version":version})
         );
         assert_eq!(
             request(&app, &b, QUEUE, None, S::OK).await["queued_count"],
@@ -823,7 +1053,7 @@ async fn cancel_all_is_account_scoped_versioned_and_atomic() {
         );
         assert_eq!(
             request(&app, &a, QUEUE, None, S::OK).await,
-            json!({"queued_count":0,"failed_count":1,"retryable_count":1,"queue_version":version+1})
+            json!({"paused":false,"queued_count":0,"failed_count":1,"retryable_count":1,"queue_version":version+1})
         );
         for id in [first, second] {
             let job = request_with_method(
@@ -994,7 +1224,7 @@ async fn retry_failed_is_scoped_versioned_and_isolates_each_hold() {
         let originals: Vec<Value> = sqlx::query_scalar(read)
             .bind(&original_ids).fetch_all(&db).await.unwrap();
         let version = stale + 1;
-        let snapshot = json!({"queued_count":1,"failed_count":7,"retryable_count":5,"queue_version":version});
+        let snapshot = json!({"paused":false,"queued_count":1,"failed_count":7,"retryable_count":5,"queue_version":version});
         assert_eq!(request(&app, &a, QUEUE, None, S::OK).await, snapshot);
         assert_eq!(request(&app, &b, QUEUE, None, S::OK).await["failed_count"], 1);
         request(&app, &a, RETRY_FAILED, at(stale), S::CONFLICT).await;
@@ -1109,6 +1339,39 @@ async fn retry_failed_requires_a_full_refund_before_creating_a_new_hold() {
 fn generation_endpoints_document_access_and_media() {
     let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
     let schemas = &doc["components"]["schemas"];
+    let queue_schema = "#/components/schemas/GenerationQueue";
+    assert_eq!(
+        doc["paths"][QUEUE]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        queue_schema
+    );
+    let pause = &doc["paths"][PAUSE]["post"];
+    assert_eq!(pause["requestBody"]["required"], true);
+    assert_eq!(
+        schemas["SetQueuePause"]["properties"]["queue_version"]["minimum"].as_f64(),
+        Some(0.0)
+    );
+    assert_eq!(
+        pause["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/SetQueuePause"
+    );
+    assert_eq!(
+        pause["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        queue_schema
+    );
+    for code in ["400", "401", "409", "500"] {
+        assert!(pause["responses"][code].is_object());
+    }
+    for schema in ["SetQueuePause", "GenerationQueue"] {
+        assert_eq!(schemas[schema]["properties"]["paused"]["type"], "boolean");
+        for field in ["paused", "queue_version"] {
+            assert!(
+                schemas[schema]["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(field))
+            );
+        }
+    }
     let retry = &doc["paths"][RETRY_FAILED]["post"];
     assert_eq!(
         retry["requestBody"]["content"]["application/json"]["schema"]["$ref"],
@@ -1182,6 +1445,7 @@ fn generation_endpoints_document_access_and_media() {
     for (path, method, code, mime) in [
         (POST, "post", "202", "application/json"),
         (QUEUE, "get", "200", "application/json"),
+        (PAUSE, "post", "200", "application/json"),
         (CANCEL_ALL, "post", "200", "application/json"),
         (RETRY_FAILED, "post", "200", "application/json"),
         (

@@ -71,7 +71,9 @@ pub(super) async fn request_with_method(
             StatusCode::CONFLICT
                 if matches!(
                     path,
-                    "/api/generations/queue/cancel-all" | "/api/generations/queue/retry-failed"
+                    "/api/generations/queue/cancel-all"
+                        | "/api/generations/queue/retry-failed"
+                        | "/api/generations/queue/pause"
                 ) =>
             {
                 "generation_queue_conflict"

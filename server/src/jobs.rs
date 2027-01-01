@@ -303,7 +303,8 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
     /// Process one ready job or expired lease. Returns false only when idle.
     pub async fn run_once(&self) -> sqlx::Result<bool> {
         let mut tx = self.db.begin().await?;
-        // Serialize the short claim with reorders, never the provider call.
+        // Serialize claims with reorders and pause changes, never the provider call.
+        // Expired running leases still need recovery. A requeued attempt must wait.
         lock_queue(&mut tx).await?;
         // Decode only the string we use. Legacy JSONB can contain e.g. numeric
         // metadata outside serde_json::Value's range and must not stall polling.
@@ -315,6 +316,10 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
                     END AS prompt
              FROM generation_jobs
              WHERE status IN ('queued', 'running') AND available_at <= now()
+               AND (status = 'running' OR NOT EXISTS (
+                   SELECT 1 FROM generation_queue_pauses p
+                   WHERE p.user_id = generation_jobs.user_id
+               ))
              ORDER BY (status = 'running') DESC,
                       CASE WHEN status = 'queued' THEN queue_priority ELSE 0 END,
                       available_at, created_at, id

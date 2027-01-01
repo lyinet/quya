@@ -12,7 +12,8 @@ use quya_server::{
     domain::JobStatus,
     generations::{
         CancelQueuedGenerations, Generation, GenerationError, GenerationHistory, GenerationQueue,
-        QueueCancellation, QueueRetry, ReorderGeneration, RetryFailedGenerations, SubmitGeneration,
+        QueueCancellation, QueueRetry, ReorderGeneration, RetryFailedGenerations, SetQueuePause,
+        SubmitGeneration,
     },
 };
 use uuid::Uuid;
@@ -25,6 +26,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/generations", post(submit))
         .route("/generations/queue", get(queue))
+        .route("/generations/queue/pause", post(set_pause))
         .route("/generations/queue/cancel-all", post(cancel_all))
         .route("/generations/queue/retry-failed", post(retry_failed))
         .route("/generations/{id}/replay", post(replay))
@@ -89,12 +91,25 @@ pub(super) async fn submit(
     ))
 }
 
-/// Count the caller's queued and failed previews across songs at one shared version.
+/// Read the caller's dispatch state and preview counts across songs at one shared version.
 #[utoipa::path(get, path = "/generations/queue",
     responses((status = 200, body = GenerationQueue), (status = 401, body = ErrorResponse)),
     security(("bearerAuth" = [])))]
 pub(super) async fn queue(Session(repo): Session) -> Result<Json<GenerationQueue>, ApiError> {
     Ok(Json(repo.generation_queue().await?))
+}
+
+/// Pause or resume dispatch for the caller, leaving running attempts alone.
+#[utoipa::path(post, path = "/generations/queue/pause", request_body = SetQueuePause,
+    responses((status = 200, body = GenerationQueue), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 409, body = ErrorResponse),
+        (status = 500, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn set_pause(
+    Session(repo): Session,
+    payload: Payload<SetQueuePause>,
+) -> Result<Json<GenerationQueue>, ApiError> {
+    Ok(Json(repo.set_queue_pause(body(payload)?).await?))
 }
 
 /// Cancel and refund all of the caller's queued previews atomically at the supplied version.

@@ -848,7 +848,7 @@ Open a saved draft. **Music preview** tracks the selected job. **Generation hist
 
 - Apply `0015_generation_queue.sql` before [S26](#s26). It adds the terminal state `cancelled` and the `generation_queue_positions` view. The existing progress trigger records cancellation for `GET /api/jobs/{id}/events`. / 先应用 0015，再应用 [S26](#s26) 迁移。0015 新增终态 `cancelled` 和排位视图，沿用原进度触发器向事件流写入取消事件。
 - Generation detail, song history and submission responses include `queue_position` and `estimated_wait_seconds`. Both are null outside `queued`. Before 0016, positions start at 1 in `(available_at, created_at, id)` order. [S26](#s26) preserves that initial order and adds priority. Only the owner’s rows are returned. / 详情、歌曲历史和提交响应均带排位和预计等待秒数，非排队状态下两者均为空。0016 之前按可用时间、创建时间和 ID 从 1 编号。[S26](#s26) 保留初始顺序并引入优先级。接口只返回本人任务。
-- The estimate allows one second for dispatch and one per queued job ahead or running job. If retry backoff is longer, its remaining delay rounded up to seconds wins. Actual wait times vary with worker availability. The browser refreshes the song every two seconds while work is active and listens to the selected job’s events. / 估算按调度起步 1 秒、每个排在前面的任务和每个运行中任务各加 1 秒计算，与向上取整的剩余重试延迟取较大值。仅作本地模拟参考。存在活跃任务时，页面每两秒刷新该歌曲的历史，同时监听当前任务事件。
+- Under [S29](#s29), paused jobs keep their rank with no estimate. Allow one second for dispatch and one per unpaused queued job ahead or running job. If retry backoff is longer, its remaining delay rounded up to seconds wins. Actual wait times vary with worker availability. The browser refreshes the song every two seconds while work is active and listens to the selected job’s events. / [S29](#s29) 暂停任务保留排位且不估时。估算按调度起步 1 秒、每个排在前面的未暂停任务和每个运行中任务各加 1 秒计算，与向上取整的剩余重试延迟取较大值。仅作本地模拟参考。存在活跃任务时，页面每两秒刷新该歌曲的历史，同时监听当前任务事件。
 - Authenticated `POST /api/generations/{id}/cancel` takes no body. The worker and cancellation lock the same row. A successful cancellation returns `200` with the job and commits the status, event and zero-cost refund together. Repeating it returns the same job without another refund. Running, failed or completed jobs return `409 generation_not_queued`. A missing, unowned or legacy job without a hold returns `404`. / 取消接口需登录，无请求体。与 worker 锁定同一行，状态、事件和全额退款在同一事务中提交。成功和重复取消均返回 `200`，仅退款一次。运行中、失败或已完成返回 `409`，不存在、非本人或未冻结积分的旧任务返回 `404`。
 - A history retry uses `POST /api/generations/{id}/replay` with no body. The server reads its snapshot and reuses an active job for the same draft revision. The current draft can explicitly resubmit its latest failed or cancelled job with `retry_of` on `POST /api/generations`. Both paths return `202` or `402` for insufficient credits. / 历史重试复用无请求体的复刻接口，读取服务端快照，同一草稿修订有活跃任务时复用它。当前草稿可在提交时用 `retry_of` 指定最新失败或取消的任务。两种方式均返回 `202`，积分不足返回 `402`。
 
@@ -857,7 +857,7 @@ Open a saved draft. **Music preview** tracks the selected job. **Generation hist
 Run from the repository root with local dependencies. The Web tests use synthetic data, in-memory streams and a simulated clock. Run database assertions only against a disposable local test database. / 在仓库根目录使用本地依赖串行执行。前端使用合成数据、内存事件流和模拟时钟。数据库断言仅在本地临时测试库中运行。
 
 ```sh
-NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/generations.test.mjs web/tests/ui/generations.test.mjs
+NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/generations.test.mjs web/tests/queueDispatch.test.mjs web/tests/ui/generations.test.mjs
 NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/*.test.mjs web/tests/ui/*.test.mjs
 cargo test --offline --locked -j 1 --bin quya-server integration::generations::generation_endpoints_document_access_and_media -- --test-threads=1
 QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::generations::queue_order_cancel_refund_and_resubmit -- --test-threads=1
@@ -881,11 +881,11 @@ In **Generation history**, only your queued previews have priority controls. Eng
 
 #### Migration and dispatch / 迁移与调度 / 遷移與排程
 
-Apply `server/migrations/0015_generation_queue.sql` then `server/migrations/0016_generation_queue_priority.sql` before starting the updated API and worker. Migration 0016 seeds `generation_queue_state.version` at 0, assigns existing queued jobs their S25 ranks and gives other rows priority 0. New jobs and automatic retries join the tail. The view and worker order queued jobs by `(queue_priority, available_at, created_at, id)`. A move never shortens retry backoff. The worker skips jobs that are not ready, and the remaining delay sets a lower bound on the estimate.
+S26 requires `server/migrations/0015_generation_queue.sql` then `server/migrations/0016_generation_queue_priority.sql`. Current deployments also require [S29](#s29). Migration 0016 seeds `generation_queue_state.version` at 0, assigns existing queued jobs their S25 ranks and gives other rows priority 0. New jobs and automatic retries join the tail. The view and worker order queued jobs by `(queue_priority, available_at, created_at, id)`. A move never shortens retry backoff. The worker skips jobs that are not ready, and the remaining delay sets a lower bound on the estimate.
 
-启动新版 API 和 worker 前，按 0015 → 0016 迁移。队列版本从 0 开始，已有排队任务按 S25 顺序赋值，其余记录的优先级为 0。新任务和自动重试排到队尾。排位视图和 worker 都先按持久化优先级，再按可用时间、创建时间和 ID 排序。置顶不缩短重试延迟，worker 会跳过尚未到期的任务，估时至少包含剩余延迟。
+S26 按 0015 → 0016 迁移，当前版本还需应用 [S29](#s29)。队列版本从 0 开始，已有排队任务按 S25 顺序赋值，其余记录的优先级为 0。新任务和自动重试排到队尾。排位视图和 worker 都先按持久化优先级，再按可用时间、创建时间和 ID 排序。置顶不缩短重试延迟，worker 会跳过尚未到期的任务，估时至少包含剩余延迟。
 
-啟動新版 API 和 worker 前，依 0015 → 0016 遷移。佇列版本從 0 開始，既有排隊任務沿用 S25 順序，其餘紀錄的優先順序值為 0。新任務和自動重試排在隊尾。排位檢視表和 worker 依優先順序、可用時間、建立時間和 ID 排序。置頂不會縮短重試延遲，worker 會略過尚未到期的任務，估時至少包含剩餘延遲。
+S26 依 0015 → 0016 遷移，目前版本還需套用 [S29](#s29)。佇列版本從 0 開始，既有排隊任務沿用 S25 順序，其餘紀錄的優先順序值為 0。新任務和自動重試排在隊尾。排位檢視表和 worker 依優先順序、可用時間、建立時間和 ID 排序。置頂不會縮短重試延遲，worker 會略過尚未到期的任務，估時至少包含剩餘延遲。
 
 <a id="s26-checks"></a>
 
@@ -897,7 +897,7 @@ Send an authenticated `POST /api/generations/{id}/priority` with the latest `que
 {"action":"up","queue_version":7}
 ```
 
-- `200` returns the updated job with `queue_position`, `estimated_wait_seconds` and `queue_version`. Up and down swap adjacent positions. Top moves ahead of the first job. Enqueue, claim, cancellation, requeue and actual moves advance the shared version. At a boundary the move does nothing and preserves the version. / 成功返回新排位、估时和队列版本。上移和下移交换相邻位置，置顶移到队首。入队、领取、取消、重新排队和实际调序递增共享版本，到达边界时保持不变。 / 成功回傳新排位、估時和佇列版本。上移和下移交換相鄰位置，置頂移到隊首。入隊、領取、取消、重新排隊和實際調序會增加共享版本，到達邊界時維持不變。
+- `200` returns the updated job with `queue_position`, `estimated_wait_seconds` and `queue_version`. Up and down swap adjacent positions. Top moves ahead of the first job. Enqueue, claim, cancellation, requeue, a new failed preview, a priority change or a pause state change advances the shared version. At a boundary the move does nothing and preserves the version. / 成功返回新排位、估时和队列版本。上移和下移交换相邻位置，置顶移到队首。入队、领取、取消、重新排队、新增失败试听、实际调序及切换暂停状态均递增共享版本，到达边界时保持不变。 / 成功回傳新排位、估時和佇列版本。上移和下移交換相鄰位置，置頂移到隊首。排隊、領取、取消、重新排隊、新增失敗試聽、實際調整順序及切換暫停狀態皆會增加共用版本，到達邊界時維持不變。
 - `400 invalid_request` covers missing or invalid actions and versions. `401` requires sign-in. `404` covers missing jobs, another owner's jobs and legacy jobs without a credit hold. / 动作或非负整数版本缺失、无效返回 400，未登录返回 401，不存在、非本人或无冻结记录的旧任务返回 404。 / 動作或非負整數版本缺漏、無效回傳 400，未登入回傳 401，不存在、非本人或無凍結紀錄的舊任務回傳 404。
 - `409 generation_not_reorderable` takes precedence for a running, succeeded, failed or cancelled job, even with an old version. Refresh and remove its controls. / 运行中、成功、失败和已取消的任务优先返回此错误，即使版本过期。刷新后隐藏调整按钮。 / 執行中、成功、失敗及已取消的任務優先回傳此錯誤，即使版本過期。重新整理後隱藏調整按鈕。
 - `409 generation_queue_conflict` means a queued job's version is stale. The Web app refreshes the list and leaves the next move to the user. / 仍在排队但版本已过期时返回此错误。页面刷新列表，用户确认位置后再操作，不自动重发。 / 仍在排隊但版本已過期時回傳此錯誤。頁面重新整理列表，使用者確認位置後再操作，不會自動重送。
@@ -905,7 +905,7 @@ Send an authenticated `POST /api/generations/{id}/priority` with the latest `que
 Run serially from the repository root with local dependencies. The strict check uses the existing S25 configuration linked to `web/src`. The final command requires a disposable local PostgreSQL test database. / 在项目根目录使用本地依赖串行运行。严格检查沿用指向 `web/src` 的 S25 配置。最后一条命令仅用于本地临时 PostgreSQL 测试库。 / 在專案根目錄使用本機相依套件依序執行。嚴格檢查沿用指向 `web/src` 的 S25 設定。最後一條指令僅用於本機臨時 PostgreSQL 測試庫。
 
 ```sh
-NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/generations.test.mjs web/tests/ui/generations.test.mjs
+NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/generations.test.mjs web/tests/queueDispatch.test.mjs web/tests/ui/generations.test.mjs
 NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/*.test.mjs web/tests/ui/*.test.mjs
 node target/s25-check-tCIMw8/node_modules/typescript/bin/tsc --noEmit -p target/s25-check-tCIMw8/tsconfig.json
 rustfmt --edition 2024 --config skip_children=true --check server/src/catalog.rs server/src/catalog/generations.rs server/src/generations.rs server/src/jobs.rs server/src/repository.rs server/src/integration/catalog.rs server/src/integration/generations.rs
@@ -932,7 +932,7 @@ During a batch request, a failed preview keeps the **Retry generation** label. T
 
 | Authenticated API / 登录接口 / 登入介面 | Request / 请求 / 請求 | Example response / 响应示例 / 回應範例 |
 | --- | --- | --- |
-| `GET /api/generations/queue` | No body / 无请求体 / 無請求本文 | `{"queued_count":2,"failed_count":0,"retryable_count":0,"queue_version":7}` |
+| `GET /api/generations/queue` | No body / 无请求体 / 無請求本文 | `{"paused":false,"queued_count":2,"failed_count":0,"retryable_count":0,"queue_version":7}` |
 | `POST /api/generations/queue/cancel-all` | `{"queue_version":7}` | `{"cancelled_count":2,"refunded_credits":10,"queue_version":8}` |
 
 The receipt gives the total refund for the batch. Individual previews show **Cancelled** without assigning a refund amount to each job. In this example, once the receipt passes validation, the app immediately marks queued previews and history rows at the **submitted version 7** as cancelled, clears their position, wait and queue controls, and stops tracking the cancelled preview. Version 8 is the result of the cancellation. A preview at version 6 may already be running and keeps its progress stream. If the history refresh fails, use **Retry history** to check older records without repeating the cancellation.
@@ -953,11 +953,11 @@ The session supplies the owner. Only a nonnegative integer version is accepted. 
 
 其他帳號的操作也可能令版本過期。衝突請求不會取消任何任務，頁面會重新整理數量和歌曲歷史，不會自動重送。再次操作前請核對新數量。若回應遺失，請一併核對積分明細。
 
-**Upgrade and checks / 升级与验证 / 升級與驗證** — No new migration. Follow [S26](#s26) in order, `0015` → `0016` → API and worker → Web. The [serial offline checks](#s26-checks) include S27. The PostgreSQL test `cancel_all_is_account_scoped_versioned_and_atomic` requires a disposable local database.
+**Upgrade and checks / 升级与验证 / 升級與驗證** — S27 adds no migration. Follow [S29](#s29) for the latest upgrade order. The [serial offline checks](#s26-checks) include S27. The PostgreSQL test `cancel_all_is_account_scoped_versioned_and_atomic` requires a disposable local database.
 
-无需新增迁移。依次应用 0015、0016，更新 API 与 worker，再更新网页。沿用 S26 离线串行命令，含 S27 测试。数据库用例仅在隔离的本地临时 PostgreSQL 库执行。
+S27 无新增迁移。当前升级顺序见 [S29](#s29)。沿用 S26 离线串行命令，含 S27 测试。数据库用例仅在隔离的本地临时 PostgreSQL 库执行。
 
-無需新增遷移。依序套用 0015、0016，更新 API 與 worker，再更新網頁。沿用 S26 離線循序指令，含 S27 測試。資料庫測試僅在隔離的本機臨時 PostgreSQL 資料庫執行。
+S27 無新增遷移。目前升級順序見 [S29](#s29)。沿用 S26 離線循序指令，含 S27 測試。資料庫測試僅在隔離的本機臨時 PostgreSQL 資料庫執行。
 
 <a id="s28"></a>
 
@@ -971,7 +971,7 @@ Open a saved draft and look above **Generation history**. **Retry all my failed 
 
 | Authenticated API / 登录接口 / 登入介面 | Request / 请求 / 請求 | Example response / 响应示例 / 回應範例 |
 | --- | --- | --- |
-| `GET /api/generations/queue` | No body / 无请求体 / 無請求本文 | `{"queued_count":0,"failed_count":3,"retryable_count":2,"queue_version":12}` |
+| `GET /api/generations/queue` | No body / 无请求体 / 無請求本文 | `{"paused":false,"queued_count":0,"failed_count":3,"retryable_count":2,"queue_version":12}` |
 | `POST /api/generations/queue/retry-failed` | `{"queue_version":12}` | `{"retried_count":1,"skipped_count":1,"failed_count":1,"queue_version":13,"retries":{"00000000-0000-4000-8000-000000000001":"00000000-0000-4000-8000-000000000002"}}` |
 
 - **Selection**. GET counts failed previews with a hold. Only the latest failure per draft revision can be retried. A newer attempt of any status or an active attempt skips that failure. Other accounts, legacy jobs without a hold and all nonfailed jobs stay untouched. Historical attempts keep their status. Each new job uses the saved lyrics and parameters for that revision, including older revisions.
@@ -986,8 +986,60 @@ Open a saved draft and look above **Generation history**. **Retry all my failed 
 - **版本与恢复**。仅提交非负整数 `queue_version`，多余字段返回 400。持有队列锁后先核对版本再写入，新增失败试听也会推进共享版本。版本失配返回 409，零写入。至少一项入队时整批仅推进一次版本，零成功则不变。页面刷新历史和数量，不自动重发。回执丢失或无效时请核对队列与积分流水。读取失败时点击「重试读取历史」。
 - **版本與恢復**。僅送出非負整數 `queue_version`，多餘欄位回傳 400。持有佇列鎖後先核對版本再寫入，新增失敗試聽也會推進共用版本。版本不符回傳 409，零寫入。至少一項排隊時整批僅推進一次版本，零成功則不變。頁面重新整理歷史和數量，不自動重送。回執遺失或無效時請核對佇列與積分明細。讀取失敗時點選「重試讀取歷史」。
 
-No new migration. Update API and worker together before the Web app. Run the [serial offline checks](#s26-checks). Use a disposable local PostgreSQL database for `retry_failed_is_scoped_versioned_and_isolates_each_hold`.
+S28 adds no migration. See [S29](#s29) before upgrading. Run the [serial offline checks](#s26-checks). Use a disposable local PostgreSQL database for `retry_failed_is_scoped_versioned_and_isolates_each_hold`.
 
-无需新增迁移。先同步更新 API 和 worker，再更新网页。沿用 S26 离线串行检查，数据库用例仅在本地隔离临时 PostgreSQL 库执行。
+S28 无新增迁移。当前升级顺序见 [S29](#s29)。沿用 S26 离线串行检查，数据库用例仅在本地隔离临时 PostgreSQL 库执行。
 
-無需新增遷移。先同步更新 API 與 worker，再更新網頁。沿用 S26 離線循序檢查，資料庫案例僅在本機隔離臨時 PostgreSQL 資料庫執行。
+S28 無新增遷移。目前升級順序見 [S29](#s29)。沿用 S26 離線循序檢查，資料庫案例僅在本機隔離臨時 PostgreSQL 資料庫執行。
+
+A failed history read or duplicate job ID disables batch retry. **Retry history** performs a read only. An empty, successfully loaded song still allows retries across songs. During a retry the UI stops polling before the POST, keeps the preview event stream open and validates the receipt against the original IDs. It requires both the failed source and its fresh replacement in the refreshed local history before switching previews.
+
+历史读取失败或任务 ID 重复时禁用批量重试。「重试读取历史」只读，成功读到空历史仍可跨歌曲重试。提交前停止轮询，保留试听事件流，以提交前的 ID 集合核对回执。刷新本曲历史确认原失败项及对应的新任务后才切换试听。
+
+歷史讀取失敗或任務 ID 重複時停用批次重試。「重試讀取歷史」只會讀取紀錄，成功讀到空歷史仍可跨歌曲重試。送出前停止輪詢，保留試聽事件串流，以送出前的 ID 集合核對回執。重新整理本曲歷史並確認原失敗項及對應的新任務後才切換試聽。
+
+<a id="s29"></a>
+
+### S29 · Personal queue pause and resume / 个人生成队列暂停与恢复 / 個人生成佇列暫停與恢復
+
+Open any saved draft and choose **Pause my queue** above **Generation history**, even if the queue is empty. The setting persists across sessions and covers all your songs. Running jobs continue. New previews and manual retries still enter the queue with a 5-credit hold each. Automatic retries keep the existing hold. You can change their priority or cancel them. Positions stay visible while wait estimates are hidden. **Resume my queue** restores dispatch in priority order as jobs become ready. Other accounts keep working throughout.
+
+打开任一已保存草稿，在「生成历史」上方点击「暂停我的队列」，空队列也能暂停。设置按账号保存，重新登录后仍对本人所有歌曲生效。运行中的任务继续，新试听和手动重试仍各冻结 5 积分并入队。自动重试沿用原冻结。暂停时可调序、取消，显示排位，隐藏预计等待时间。点击「恢复我的队列」后，已到可用时间的任务按优先级调度。其他账号照常运行。
+
+開啟任一已儲存的草稿，在「生成歷史」上方點選「暫停我的佇列」，空佇列也能暫停。設定依帳號儲存，重新登入後仍套用至本人的所有歌曲。執行中的任務繼續，新試聽和手動重試仍各凍結 5 積分並排隊。自動重試沿用原凍結。暫停時可調整順序、取消，顯示排位，隱藏預計等待時間。點選「恢復我的佇列」後，已到可用時間的任務依優先順序排程。其他帳號照常執行。
+
+#### API and concurrency / 接口与并发 / 介面與並行控制
+
+| Authenticated API / 登录接口 / 登入介面 | Request / 请求 / 請求 | HTTP 200 |
+| --- | --- | --- |
+| `GET /api/generations/queue` | No body / 无请求体 / 無請求本文 | `{"paused":false,"queued_count":2,"failed_count":1,"retryable_count":1,"queue_version":12}` |
+| `POST /api/generations/queue/pause` | `{"paused":true,"queue_version":12}` | `{"paused":true,"queued_count":2,"failed_count":1,"retryable_count":1,"queue_version":13}` |
+| `POST /api/generations/queue/pause` | `{"paused":false,"queue_version":13}` | `{"paused":false,"queued_count":2,"failed_count":1,"retryable_count":1,"queue_version":14}` |
+
+The session identifies the account. Missing authentication returns 401. Send only a boolean `paused` and a nonnegative integer `queue_version`. Invalid or extra fields return 400. The worker and all queue changes take the same lock. A stale version returns 409 `generation_queue_conflict` without writing, even when the requested state already holds. At the current version, repeating a state preserves the version. Each actual switch advances the shared version once. The three counts, job events, attempts, priorities and credit holds stay unchanged.
+
+账号取自会话，未登录返回 401。仅接受布尔值 `paused` 和非负整数 `queue_version`，字段错误或多余返回 400。领取与队列变更共用同一把锁。版本过期，即使目标状态相同也返回 409 `generation_queue_conflict`，不写入。版本正确时，重复设置同一状态不增版本，实际切换只推进一次共享版本。三个计数、任务事件、尝试次数、优先级与积分冻结均不变。
+
+帳號取自工作階段，未登入回傳 401。僅接受布林值 `paused` 和非負整數 `queue_version`，欄位錯誤或多餘回傳 400。領取與佇列變更共用同一把鎖。版本過期時，即使目標狀態相同也回傳 409 `generation_queue_conflict`，不寫入。版本正確時，重複設定相同狀態不增加版本，實際切換只推進一次共用版本。三項計數、任務事件、嘗試次數、優先順序與積分凍結均不變。
+
+The UI hides the switch on older servers that omit `paused`. A switch receipt must confirm the requested state, unchanged counts and the next version. Only queued rows matching the submitted version inherit it. Older reads cannot roll back a confirmed switch or restore an outdated priority version. A conflict, invalid receipt or lost response triggers a fresh read of both views. Review the result before clicking again. No POST is replayed automatically.
+
+旧服务未返回 `paused` 时隐藏开关。回执需确认目标状态、三个计数不变、版本加一，仅更新与提交版本相符的排队行。过期读取不会覆盖已确认的开关状态或调序版本。冲突、回执异常或响应丢失时重新读取歌曲历史与账号队列，不自动重发，请核对后再操作。
+
+舊服務未回傳 `paused` 時隱藏開關。回執須確認目標狀態、三項計數不變、版本加一，僅更新與送出版本相符的排隊紀錄。過期讀取不會覆蓋已確認的開關狀態或調整順序所用的版本。衝突、回執異常或回應遺失時重新讀取歌曲歷史與帳號佇列，不自動重送，請核對後再操作。
+
+#### Deployment and dispatch / 部署与调度 / 部署與排程
+
+Apply `0015` → `0016` → [`0017_generation_queue_pause.sql`](../server/migrations/0017_generation_queue_pause.sql). Upgrade the API and **all** workers before the Web app. An old worker ignores pauses. A row in `generation_queue_pauses` pauses that account. Existing accounts start active. Paused jobs keep their shared `queue_position` and have null `estimated_wait_seconds`. They add no wait for other accounts. Running jobs still count. The worker recovers expired leases even while paused. Requeued attempts wait for resume and their original backoff. Ready jobs follow `(queue_priority, available_at, created_at, id)`.
+
+按 0015 → 0016 → 0017 迁移，先更新 API 与**全部** worker，再更新网页。旧 worker 会忽略暂停。账号在 `generation_queue_pauses` 有记录即暂停，已有账号默认开启调度。暂停任务保留共享排位，预计等待秒数为空，不增加其他账号的等待估算。运行中任务仍计入估算，过期租约照常回收。重新入队的任务须等恢复且退避期届满。就绪任务按优先级、可用时间、创建时间和 ID 调度。
+
+依 0015 → 0016 → 0017 遷移，先更新 API 與**所有** worker，再更新網頁。舊 worker 會忽略暫停。帳號在 `generation_queue_pauses` 有紀錄即暫停，既有帳號預設啟用排程。暫停任務保留共用排位，預計等待秒數為空，不增加其他帳號的等待估算。執行中任務仍計入估算，過期租約照常回收。重新排隊的任務須等恢復且退避期屆滿。就緒任務依優先順序、可用時間、建立時間和 ID 排程。
+
+#### Verification / 验证 / 驗證
+
+Run the [serial checks](#s26-checks) with cached dependencies. `web/tests/queueDispatch.test.mjs` exercises the view, account counts and worker selection on synthetic rows in SQLite memory with a fixed clock. PostgreSQL locking, migrations and HTTP behavior require a disposable local PostgreSQL database. The Rust cases named `queue_pause_*` also cover lease recovery, keyless simulation, batch retry, priority and settlement.
+
+用本地缓存依赖运行[串行检查](#s26-checks)。离线测试用内存 SQLite 和固定时钟对合成记录验证排位视图、账号计数和领取条件。PostgreSQL 锁、迁移及 HTTP 行为须在本地隔离临时 PostgreSQL 库验证。Rust 的 `queue_pause_*` 用例还覆盖租约回收、无密钥模拟、批量重试、优先级和结算。
+
+使用本機快取相依套件執行[循序檢查](#s26-checks)。離線測試以記憶體 SQLite 和固定時鐘對合成紀錄驗證排位檢視表、帳號計數和領取條件。PostgreSQL 鎖、遷移與 HTTP 行為須在本機隔離臨時 PostgreSQL 資料庫驗證。Rust 的 `queue_pause_*` 案例亦涵蓋租約回收、無金鑰模擬、批次重試、優先順序與結算。

@@ -4,6 +4,7 @@ import { act, GenerationPanel, h, mount, useWorkspaceApi } from './render.mjs'
 
 const base = '/api/generations'
 const queuePath = base + '/queue'
+const pausePath = queuePath + '/pause'
 const cancelAllPath = queuePath + '/cancel-all'
 const retryFailedPath = queuePath + '/retry-failed'
 const historyPath = '/api/songs/song/generations'
@@ -45,12 +46,18 @@ function setup(t, initial, options = {}) {
       return structuredClone(state.rows)
     }
     if (path.endsWith('/events')) {
-      state.streams.push({ path, signal })
+      let close
       return new ReadableStream({
         start(controller) {
+          state.streams.push({ path, signal, send(event) {
+            const frame = 'event: job\ndata: ' + JSON.stringify(event) + '\n\n'
+            controller.enqueue(new globalThis.TextEncoder().encode(frame))
+          } })
           if (options.disconnect) return controller.close()
-          signal.addEventListener('abort', () => controller.close(), { once: true })
+          close = () => controller.close()
+          signal.addEventListener('abort', close, { once: true })
         },
+        cancel() { signal.removeEventListener('abort', close) },
       })
     }
     const detail = state.rows.find(item => path === base + '/' + item.id)
@@ -68,6 +75,304 @@ function setup(t, initial, options = {}) {
   })
   return { ...view, render, state, language }
 }
+
+test('pause an empty account, submit while paused and resume in all three languages', async t => {
+  const { render, container, click, button, state, language } = setup(t, [], { noPreview: true })
+  let snapshot = { paused: false, queued_count: 0, failed_count: 0, retryable_count: 0, queue_version: 0 }
+  state.account = () => snapshot
+  await render()
+  assert.match(container.textContent, /My queue is active/)
+  assert.equal(button('Pause my queue').getAttribute('role'), 'switch')
+  assert.equal(button('Queue pause').getAttribute('aria-checked'), 'false')
+  state.respond = () => (snapshot = { ...snapshot, paused: true, queue_version: 1 })
+  await click('Pause my queue')
+  assert.match(container.textContent, /New jobs will wait. Running jobs will continue/)
+  state.respond = () => {
+    snapshot = { ...snapshot, queued_count: 1, queue_version: 2 }
+    state.rows = [{ ...job('new', 'queued'), estimated_wait_seconds: null, queue_version: 2 }]
+    return state.rows[0]
+  }
+  await click('Generate preview')
+  const stream = state.streams.at(-1)
+  assert.equal(stream.path, '/api/jobs/new/events')
+  for (const [lang, name, resume, status, position] of [
+    ['en', 'Queue pause', 'Resume my queue', 'Queued · Paused', 'Queue position 3'],
+    ['zh', '暂停队列', '恢复我的队列', '排队中 · 已暂停', '排队位置 3'],
+    ['zh-Hant', '暫停佇列', '恢復我的佇列', '排隊中 · 已暫停', '排隊位置 3'],
+  ]) {
+    await language(lang)
+    assert.equal(button(name).textContent, resume)
+    assert.equal(button(name).getAttribute('aria-checked'), 'true')
+    for (const text of [status, position]) assert.equal(container.textContent.split(text).length, 3)
+    assert.doesNotMatch(container.textContent, /Estimated wait|预计等待|預計等待/)
+  }
+  state.respond = () => {
+    state.rows = [{ ...state.rows[0], queue_version: 3, estimated_wait_seconds: 4 }]
+    return (snapshot = { ...snapshot, paused: false, queue_version: 3 })
+  }
+  await click('恢復我的佇列')
+  assert.match(container.textContent, /排隊位置 3 · 預計等待 4 秒/)
+  assert.equal(button('暫停我的佇列').getAttribute('aria-checked'), 'false')
+  assert.deepEqual(state.posts, [[pausePath, { paused: true, queue_version: 0 }],
+    [base, { draft_id: 'draft', revision: 2 }], [pausePath, { paused: false, queue_version: 2 }]])
+  assert.equal(stream.signal.aborted, false)
+  assert.equal(state.streams.at(-1), stream)
+})
+
+test('pause interrupts a stale poll, serializes clicks and leaves running preview progress connected', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, container, state, button, language } = setup(t, [job('current', 'running'), job('other', 'queued')])
+  const before = { paused: false, queued_count: 1, failed_count: 1, retryable_count: 1, queue_version: 1 }
+  state.account = () => before
+  await render()
+  const stream = state.streams.at(-1)
+  const poll = Promise.withResolvers()
+  const receipt = Promise.withResolvers()
+  let signal
+  state.account = s => { signal = s; return poll.promise }
+  await act(async () => t.mock.timers.tick(2000))
+  const reads = state.historyReads
+  state.respond = () => receipt.promise
+  await act(async () => {
+    const toggle = button('Pause my queue')
+    toggle.emit('click')
+    toggle.emit('click')
+  })
+  assert.equal(signal.aborted, true)
+  for (const label of ['Updating queue…', 'Move up', 'Retry all my failed jobs', 'Cancel all my queued jobs']) {
+    assert.notEqual(button(label).getAttribute('disabled'), null)
+  }
+  await language('zh')
+  assert.notEqual(button('正在更新队列…').getAttribute('disabled'), null)
+  await language('zh-Hant')
+  assert.notEqual(button('正在更新佇列…').getAttribute('disabled'), null)
+  await act(async () => t.mock.timers.tick(2000))
+  assert.equal(state.historyReads, reads)
+  const after = { ...before, paused: true, queue_version: 2 }
+  state.account = () => after
+  state.rows = state.rows.map(row => ({ ...row, queue_version: 2, estimated_wait_seconds: null }))
+  await act(async () => receipt.resolve(after))
+  await act(async () => poll.resolve(before))
+  assert.equal(button('恢復我的佇列').getAttribute('aria-checked'), 'true')
+  assert.match(container.textContent, /生成中/)
+  assert.match(container.textContent, /排隊中 · 已暫停/)
+  assert.equal(state.streams.at(-1), stream)
+  assert.equal(stream.signal.aborted, false)
+  assert.deepEqual(state.posts, [[pausePath, { paused: true, queue_version: 1 }]])
+})
+
+test('a running preview finishes over SSE while a pause receipt is pending', async t => {
+  const { render, state, container, click, button } = setup(t, [job('current', 'running')])
+  let snapshot = { paused: false, queued_count: 0, failed_count: 0, retryable_count: 0, queue_version: 1 }
+  state.account = () => snapshot
+  await render()
+  const pending = Promise.withResolvers()
+  state.respond = () => pending.promise
+  const stream = state.streams.at(-1)
+  const reads = state.historyReads
+  await click('Pause my queue')
+  state.rows = [{ ...job('current', 'succeeded'), cost_credits: 5, version_number: 8, queue_version: 2 }]
+  await act(async () => stream.send({ job_id: 'current', status: 'succeeded', attempts: 1 }))
+  assert.deepEqual(state.versions, [8])
+  assert.match(container.textContent, /V8 saved · 5 credits charged/)
+  assert.equal(state.historyReads, reads)
+  assert.notEqual(button('Updating queue…').getAttribute('disabled'), null)
+  snapshot = { ...snapshot, paused: true, queue_version: 2 }
+  await act(async () => pending.resolve(snapshot))
+  assert.deepEqual(state.versions, [8])
+  assert.equal(button('Resume my queue').getAttribute('aria-checked'), 'true')
+  assert.match(container.textContent, /V8 saved/)
+  assert.equal(state.posts.length, 1)
+})
+
+test('an older reread cannot undo a confirmed pause or regress a history priority version', async t => {
+  const { render, state, container, button, click } = setup(t, [job('other', 'queued')], { noPreview: true })
+  const before = { paused: false, queued_count: 1, failed_count: 0, retryable_count: 0, queue_version: 1 }
+  state.account = () => before
+  await render()
+  state.respond = () => ({ ...before, paused: true, queue_version: 2 })
+  await click('Pause my queue')
+  assert.equal(button('Resume my queue').getAttribute('aria-checked'), 'true')
+  assert.doesNotMatch(container.textContent, /Estimated wait/)
+  assert.match(container.textContent, /Queue position 3/)
+  state.account = () => ({ ...before, paused: true, queue_version: 3 })
+  state.respond = () => {
+    state.rows = [{ ...state.rows[0], queue_position: 1, queue_version: 3, estimated_wait_seconds: null }]
+    return state.rows[0]
+  }
+  await click('Move to top')
+  assert.deepEqual(state.posts[1], [base + '/other/priority', { action: 'top', queue_version: 2 }])
+  assert.match(container.textContent, /Queue position 1/)
+})
+
+test('paused batch retries follow the receipt, allow priority changes and resume at the latest version', async t => {
+  const source = job('current', 'failed')
+  const { render, click, state, container } = setup(t, [source])
+  let snapshot = { paused: true, queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 1 }
+  state.account = () => snapshot
+  await render()
+  state.respond = () => {
+    snapshot = { ...snapshot, queued_count: 1, retryable_count: 0, queue_version: 2 }
+    state.rows = [{ ...job('replacement', 'queued'), estimated_wait_seconds: null, queue_version: 2 },
+      { ...source, queue_version: 2 }]
+    return { retried_count: 1, skipped_count: 0, failed_count: 0, queue_version: 2,
+      retries: { current: 'replacement' } }
+  }
+  await click('Retry all my failed jobs')
+  const stream = state.streams.at(-1)
+  assert.equal(stream.path, '/api/jobs/replacement/events')
+  assert.match(container.textContent, /Queued · Paused/)
+  state.respond = () => {
+    snapshot = { ...snapshot, queue_version: 3 }
+    state.rows = state.rows.map(row => ({ ...row, queue_version: 3 }))
+    return (state.rows[0] = { ...state.rows[0], queue_position: 1 })
+  }
+  await click('Move to top')
+  assert.match(container.textContent, /Queue position 1/)
+  assert.doesNotMatch(container.textContent, /Estimated wait/)
+  state.respond = () => {
+    state.rows = [{ ...state.rows[0], queue_version: 4, estimated_wait_seconds: 1 }, { ...source, queue_version: 4 }]
+    return (snapshot = { ...snapshot, paused: false, queue_version: 4 })
+  }
+  await click('Resume my queue')
+  assert.match(container.textContent, /Queue position 1 · Estimated wait 1 s/)
+  assert.deepEqual(state.posts, [[retryFailedPath, { queue_version: 1 }],
+    [base + '/replacement/priority', { action: 'top', queue_version: 2 }],
+    [pausePath, { paused: false, queue_version: 3 }]])
+  assert.equal(stream.signal.aborted, false)
+  assert.deepEqual(state.versions, [])
+})
+
+test('pause conflicts reload both views through the workspace API without resending', async t => {
+  const { render, container, button, click } = mount(t)
+  const posts = []
+  let queue = { paused: false, queued_count: 0, failed_count: 0, retryable_count: 0, queue_version: 4 }
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === historyPath) return Response.json(posts.length ? [job('new', 'queued')] : [])
+    if (path === queuePath) return Response.json(queue)
+    assert.equal(path, pausePath)
+    assert.equal(options.method, 'POST')
+    assert.equal(options.headers['content-type'], 'application/json')
+    posts.push(JSON.parse(options.body))
+    queue = { ...queue, paused: true, queued_count: 1, queue_version: 5 }
+    return Response.json({ error: { code: 'generation_queue_conflict' } }, { status: 409 })
+  })
+  function Workspace() {
+    const api = useWorkspaceApi({ session: {}, setSession: () => {} })
+    return h(GenerationPanel, { api, draft: { ...draft, generation_id: null }, dirty: false, onVersion: assert.fail })
+  }
+  await render(h(Workspace))
+  await click('Pause my queue')
+  assert.deepEqual(posts, [{ paused: true, queue_version: 4 }])
+  assert.match(container.textContent, /The queue changed/)
+  assert.equal(container.findAll('ARTICLE').length, 1)
+  assert.equal(button('Resume my queue').getAttribute('aria-checked'), 'true')
+  assert.doesNotMatch(container.textContent, /Could not confirm the change|Estimated wait/)
+})
+
+test('pause hides legacy controls and reconciles invalid or lost receipts without claiming success', async t => {
+  const { render, click, container, button, state, language } = setup(t, [], { noPreview: true })
+  await render()
+  assert.doesNotMatch(container.textContent, /Pause my queue|Resume my queue/)
+  state.account = () => ({ paused: 'yes', queued_count: 0, queue_version: 5 })
+  await click('Refresh queue')
+  assert.match(container.textContent, /Could not load your queue/)
+  assert.doesNotMatch(container.textContent, /Pause my queue|Resume my queue/)
+  const before = { paused: false, queued_count: 0, failed_count: 0, retryable_count: 0, queue_version: 5 }
+  state.account = () => before
+  await click('Refresh queue')
+  state.respond = () => ({ ...before, paused: true, queued_count: 1, queue_version: 6 })
+  await click('Pause my queue')
+  assert.match(container.textContent, /Could not confirm the change/)
+  assert.equal(button('Pause my queue').getAttribute('aria-checked'), 'false')
+  await language('zh')
+  assert.match(container.textContent, /无法确认更改/)
+  await language('zh-Hant')
+  assert.match(container.textContent, /無法確認變更/)
+  state.respond = () => {
+    state.account = () => ({ ...before, paused: true, queue_version: 6 })
+    throw new TypeError('lost acknowledgement')
+  }
+  await click('暫停我的佇列')
+  assert.match(container.textContent, /無法確認變更/)
+  assert.equal(button('恢復我的佇列').getAttribute('aria-checked'), 'true')
+  assert.deepEqual(state.posts, Array(2).fill([pausePath, { paused: true, queue_version: 5 }]))
+})
+
+test('pause receipt keeps a confirmed rank and current priority version when history reload fails', async t => {
+  const { render, state, click, container } = setup(t, [job('current', 'queued')])
+  let snapshot = { paused: false, queued_count: 1, failed_count: 0, retryable_count: 0, queue_version: 1 }
+  state.account = () => snapshot
+  await render()
+  state.respond = () => {
+    state.historyError = true
+    return (snapshot = { ...snapshot, paused: true, queue_version: 2 })
+  }
+  await click('Pause my queue')
+  assert.match(container.textContent, /Queue position 3/)
+  assert.doesNotMatch(container.textContent, /Estimated wait/)
+  state.respond = () => {
+    state.historyError = false
+    snapshot = { ...snapshot, queue_version: 3 }
+    return (state.rows[0] = { ...state.rows[0], queue_version: 3, queue_position: 1, estimated_wait_seconds: null })
+  }
+  await click('Move to top')
+  assert.deepEqual(state.posts[1], [base + '/current/priority', { action: 'top', queue_version: 2 }])
+})
+
+test('a pause receipt cannot advance an older job into a newer cancellation snapshot', async t => {
+  const { render, state, click, container } = setup(t, [job('current', 'queued')])
+  let snapshot = { paused: false, queued_count: 1, failed_count: 0, retryable_count: 0, queue_version: 5 }
+  state.account = () => snapshot
+  await render()
+  state.respond = () => {
+    state.historyError = true
+    return (snapshot = { ...snapshot, paused: true, queue_version: 6 })
+  }
+  await click('Pause my queue')
+  state.respond = () => {
+    snapshot = { ...snapshot, queued_count: 0, queue_version: 7 }
+    return { cancelled_count: 1, refunded_credits: 5, queue_version: 7 }
+  }
+  await click('Cancel all my queued jobs')
+  assert.match(container.textContent, /Cancelled 1 · Refunded 5 credits/)
+  assert.match(container.textContent, /Queued · Paused/)
+  assert.doesNotMatch(container.textContent, /Generate again/)
+  assert.equal(state.streams.at(-1).signal.aborted, false)
+  assert.deepEqual(state.posts, [[pausePath, { paused: true, queue_version: 5 }], [cancelAllPath, { queue_version: 6 }]])
+})
+
+test('confirmed pause survives repeated manual refreshes with an older queue response', async t => {
+  const { render, state, click, button, container } = setup(t, [], { noPreview: true })
+  const before = { paused: false, queued_count: 0, failed_count: 0, retryable_count: 0, queue_version: 1 }
+  state.account = () => before
+  await render()
+  state.respond = () => ({ ...before, paused: true, queue_version: 2 })
+  await click('Pause my queue')
+  assert.equal(button('Resume my queue').getAttribute('aria-checked'), 'true')
+  state.account = () => before
+  await click('Refresh queue')
+  await click('Refresh queue')
+  assert.equal(button('Resume my queue').getAttribute('aria-checked'), 'true')
+  assert.match(container.textContent, /New jobs will wait\. Running jobs will continue/)
+  assert.doesNotMatch(container.textContent, /Estimated wait/)
+})
+
+test('a confirmed pause remains visible through a failed reread and yields to a newer resume version', async t => {
+  const { render, state, click, button } = setup(t, [], { noPreview: true })
+  const before = { paused: false, queued_count: 0, failed_count: 0, retryable_count: 0, queue_version: 1 }
+  state.account = () => before
+  await render()
+  state.respond = () => ({ ...before, paused: true, queue_version: 2 })
+  await click('Pause my queue')
+  state.account = () => { throw new TypeError('synthetic queue read failure') }
+  await click('Refresh queue')
+  assert.equal(button('Resume my queue').getAttribute('aria-checked'), 'true')
+  state.respond = () => ({ ...before, paused: false, queue_version: 3 })
+  state.account = () => ({ ...before, paused: false, queue_version: 3 })
+  await click('Resume my queue')
+  assert.equal(button('Pause my queue').getAttribute('aria-checked'), 'false')
+})
 
 test('batch retry across songs uses one account snapshot and follows only the mapped failed preview', async t => {
   const failed = job('current', 'failed')
@@ -113,6 +418,102 @@ test('batch retry across songs uses one account snapshot and follows only the ma
   assert.match(container.textContent, /Queued 2 · Skipped 1 · Failed to queue 1\. Check your available credits/)
   assert.equal(state.posts.length, 1)
   assert.deepEqual(state.versions, [])
+})
+
+test('batch retry blocks unavailable history until a read-only recovery confirms empty history', async t => {
+  const { render, state, click, button, container, language } = setup(t, [], { noPreview: true })
+  state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 5 })
+  state.historyError = true
+  await render()
+  for (const [lang, label, hint] of [
+    ['en', 'Retry all my failed jobs', /Retry history.*only reloads records/],
+    ['zh', '重试我的全部失败任务', /重试读取历史.*只会重新读取记录/],
+    ['zh-Hant', '重試我的全部失敗任務', /重試讀取歷史.*只會重新讀取紀錄/],
+  ]) {
+    await language(lang)
+    assert.notEqual(button(label).getAttribute('disabled'), null)
+    await act(async () => button(label).emit('click'))
+    assert.match(container.textContent, hint)
+  }
+  state.historyError = false
+  await click('重試讀取歷史')
+  assert.deepEqual(state.posts, [])
+  assert.equal(button('重試我的全部失敗任務').getAttribute('disabled'), null)
+  state.respond = () => ({ retried_count: 1, skipped_count: 0, failed_count: 0,
+    queue_version: 6, retries: { remote: 'remote-new' } })
+  await click('重試我的全部失敗任務')
+  assert.deepEqual(state.posts, [[retryFailedPath, { queue_version: 5 }]])
+  assert.match(container.textContent, /已排隊 1 個/)
+})
+
+test('batch retry also blocks stale history after a later failed poll', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, button, click } = setup(t, [job('current', 'running'), job('old', 'failed')])
+  state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 1 })
+  await render()
+  state.historyError = true
+  await act(async () => t.mock.timers.tick(2000))
+  assert.notEqual(button('Retry all my failed jobs').getAttribute('disabled'), null)
+  state.historyError = false
+  await click('Retry history')
+  assert.equal(button('Retry all my failed jobs').getAttribute('disabled'), null)
+  assert.deepEqual(state.posts, [])
+})
+
+test('batch retry interrupts an in-flight poll until the receipt confirms an immediate success', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, click } = setup(t, [job('current', 'running'), job('old', 'failed')])
+  state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 1 })
+  await render()
+  const stream = state.streams.at(-1)
+  const poll = Promise.withResolvers()
+  const receipt = Promise.withResolvers()
+  let signal
+  state.history = s => { signal = s; return poll.promise }
+  await act(async () => t.mock.timers.tick(2000))
+  const beforePost = state.historyReads
+  state.respond = () => receipt.promise
+  await click('Retry all my failed jobs')
+  assert.equal(signal.aborted, true)
+  state.rows.unshift({ ...job('instant', 'succeeded'), queue_version: 3, version_number: 12 })
+  state.history = undefined
+  await act(async () => poll.resolve(structuredClone(state.rows)))
+  await act(async () => t.mock.timers.tick(2000))
+  const waitingReads = state.historyReads
+  assert.deepEqual(state.versions, [])
+  state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 0, queue_version: 3 })
+  await act(async () => receipt.resolve({ retried_count: 1, skipped_count: 0, failed_count: 0,
+    queue_version: 2, retries: { old: 'instant' } }))
+  await act(async () => t.mock.timers.tick(2000))
+  assert.deepEqual(state.versions, [12])
+  assert.equal(waitingReads, beforePost)
+  assert.ok(state.historyReads >= beforePost + 2)
+  assert.equal(stream.signal.aborted, false)
+  assert.equal(state.streams.at(-1), stream)
+  assert.equal(state.posts.length, 1)
+})
+
+test('batch retry rejects duplicate replacement IDs and recovers the right version on reread', async t => {
+  const source = job('current', 'failed')
+  const { render, state, click, container } = setup(t, [source])
+  state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 1 })
+  await render()
+  const valid = { ...job('next', 'succeeded'), queue_version: 3, version_number: 13, cost_credits: 5 }
+  state.respond = () => {
+    state.rows = [{ ...valid, revision: 9, version_number: 99 }, valid, source]
+    state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 0, queue_version: 3 })
+    return { retried_count: 1, skipped_count: 0, failed_count: 0, queue_version: 2, retries: { current: 'next' } }
+  }
+  await click('Retry all my failed jobs')
+  assert.deepEqual(state.versions, [])
+  assert.match(container.textContent, /Retry history/)
+  assert.doesNotMatch(container.textContent, /V99 saved/)
+  state.rows = [valid, source]
+  await click('Retry history')
+  assert.deepEqual(state.versions, [13])
+  assert.match(container.textContent, /V13 saved/)
+  assert.deepEqual(state.streams, [])
+  assert.equal(state.posts.length, 1)
 })
 
 test('batch retry is available with no local history and hides fully superseded failures', async t => {

@@ -46,12 +46,22 @@ pub struct ReorderGeneration {
 
 #[derive(FromRow, Serialize, ToSchema)]
 pub struct GenerationQueue {
+    /// Whether the worker skips this account's queued jobs across all songs.
+    pub paused: bool,
     /// Cancellable previews across all songs owned by this account.
     pub queued_count: i64,
     /// All historical failed previews, including superseded attempts.
     pub failed_count: i64,
     /// Latest failures that have no active replacement for their revision.
     pub retryable_count: i64,
+    pub queue_version: i64,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetQueuePause {
+    pub paused: bool,
+    #[schema(minimum = 0)]
     pub queue_version: i64,
 }
 
@@ -101,7 +111,7 @@ pub struct Generation {
     pub mock_reason: Option<String>,
     /// One-based position in the shared queue. Null outside the queued state.
     pub queue_position: Option<i64>,
-    /// Approximate time to dispatch, including automatic retry delay.
+    /// Approximate time to dispatch, including retry delay. Null while paused.
     pub estimated_wait_seconds: Option<i64>,
     /// Version of the shared queue order used for conditional reordering.
     pub queue_version: i64,
@@ -122,7 +132,7 @@ pub struct GenerationHistory {
     pub mock_reason: Option<String>,
     /// One-based position in the shared queue. Null outside the queued state.
     pub queue_position: Option<i64>,
-    /// Approximate time to dispatch, including automatic retry delay.
+    /// Approximate time to dispatch, including retry delay. Null while paused.
     pub estimated_wait_seconds: Option<i64>,
     /// Version of the shared queue order used for conditional reordering.
     pub queue_version: i64,
@@ -324,9 +334,15 @@ impl Workspace {
     }
 
     pub async fn generation_queue(&self) -> sqlx::Result<GenerationQueue> {
-        // One statement gives even an empty account a consistent count and version.
+        let mut conn = self.db.acquire().await?;
+        self.queue_snapshot(&mut conn).await
+    }
+
+    async fn queue_snapshot(&self, conn: &mut PgConnection) -> sqlx::Result<GenerationQueue> {
+        // One statement gives even an empty account a consistent state and version.
         sqlx::query_as(&format!(
-            "SELECT (SELECT count(*) FROM generation_jobs
+            "SELECT EXISTS (SELECT 1 FROM generation_queue_pauses WHERE user_id=$1) AS paused,
+                    (SELECT count(*) FROM generation_jobs
                      WHERE user_id=$1 AND status='queued' AND freeze_id IS NOT NULL) AS queued_count,
                     failed_count, retryable_count, version AS queue_version
              FROM generation_queue_state CROSS JOIN (
@@ -336,8 +352,37 @@ impl Workspace {
              ) AS totals WHERE id=TRUE"
         ))
         .bind(self.user_id)
-        .fetch_one(&self.db)
+        .fetch_one(conn)
         .await
+    }
+
+    pub async fn set_queue_pause(
+        &self,
+        input: SetQueuePause,
+    ) -> Result<GenerationQueue, GenerationError> {
+        if input.queue_version < 0 {
+            return Err(GenerationError::InvalidQueueVersion);
+        }
+        let mut tx = self.db.begin().await?;
+        // Serialize with claims. Never change job state, priority or credit holds.
+        if lock_queue(&mut tx).await? != input.queue_version {
+            return Err(GenerationError::QueueConflict);
+        }
+        let change = if input.paused {
+            "INSERT INTO generation_queue_pauses (user_id) VALUES ($1) ON CONFLICT DO NOTHING"
+        } else {
+            "DELETE FROM generation_queue_pauses WHERE user_id=$1"
+        };
+        let updated = sqlx::query(change)
+            .bind(self.user_id)
+            .execute(&mut *tx)
+            .await?;
+        if updated.rows_affected() > 0 {
+            bump_queue_version(&mut tx).await?;
+        }
+        let snapshot = self.queue_snapshot(&mut tx).await?;
+        tx.commit().await?;
+        Ok(snapshot)
     }
 
     pub async fn retry_failed_generations(

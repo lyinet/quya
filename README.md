@@ -1,5 +1,7 @@
 # 曲芽音乐 · Quya
 
+[English](README.en.md) · 简体中文 · [繁體中文佇列說明](docs/development.md#s29)
+
 > **让每一个灵感，生长成音乐。**
 
 曲芽音乐（**Quya**）是一个开源的 **AI 原生音乐创作工作室**（AI Music Studio）。
@@ -139,7 +141,7 @@ If a save returns incomplete scores, the previous counts stay visible. **Retry s
 
 在「生成歷史」對本人排隊中的試聽任務點選「上移」「下移」或「置頂」。排位和預計等待時間會依共享佇列更新。佇列版本衝突時列表會重新整理，請確認新位置後再試。已離開佇列的任務無法調整。
 
-Apply `0015_generation_queue.sql` → `0016_generation_queue_priority.sql` before starting the server and worker. / 启动服务和 worker 前依次应用这两项迁移。 / 啟動服務和 worker 前請依序套用這兩項遷移。
+Apply `0015_generation_queue.sql` → `0016_generation_queue_priority.sql` → [`0017_generation_queue_pause.sql`](server/migrations/0017_generation_queue_pause.sql) before starting the updated API and workers. / 启动新版 API 和所有 worker 前依次应用这三项迁移。 / 啟動新版 API 和所有 worker 前請依序套用這三項遷移。
 
 | HTTP 409 | English | 简体中文 | 繁體中文 |
 | --- | --- | --- | --- |
@@ -158,7 +160,7 @@ While the batch is pending, **Retry generation** stays disabled on failed previe
 
 批次取消期間，生成失敗的試聽仍顯示「重試生成」，按鈕暫時停用，請求結束後可手動重試。收到確認回執後，與送出時快照版本相符的排隊試聽立即顯示「已取消」，不再顯示排隊位置和佇列操作。若歷史重新整理失敗，可點選「重試讀取歷史」核對較舊紀錄。
 
-S27 needs no new migration. Use the S26 order above, then update the API before the Web app. / S27 无新增迁移。沿用上方 S26 顺序，先更新 API，再更新网页。 / S27 無新增遷移。沿用上方 S26 順序，先更新 API，再更新網頁。
+S27 adds no migration. See [S29](docs/development.md#s29) for the current upgrade order. / S27 无新增迁移。当前升级顺序见 S29。 / S27 無新增遷移。目前升級順序見 S29。
 
 **S28 · [Retry all my failed jobs / 批量重试失败任务 / 批次重試失敗任務](docs/development.md#s28)**
 
@@ -168,10 +170,24 @@ Open any saved draft. Above **Generation history**, check the count across **all
 
 開啟任一已儲存的草稿，在「生成歷史」上方核對本人**所有歌曲**的數量，點選「重試我的全部失敗任務」。每個新試聽凍結 5 積分。依草稿修訂重試最新失敗項，使用原參數，不採用未儲存的修改。較舊或已有後續任務的失敗紀錄會略過。結果分別顯示已排隊、略過和排隊失敗的數量。新任務後續生成失敗時單獨退款。若重新整理後的歷史中找不到原失敗任務，或重試任務沿用已有 ID，頁面不會切換試聽。佇列變更時，請重新整理並核對數量後再試。
 
+If history is unavailable, **Retry history** only reloads records. Batch retry becomes available after a successful read, including an empty history. After a conflict or lost reply, review the refreshed queue before trying again.
+
+历史不可用时，「重试读取历史」只重新读取记录。成功读取后，即使当前歌曲历史为空，也可批量重试其他歌曲的失败项。发生冲突或回执丢失时，请核对刷新后的队列再操作。
+
+歷史無法讀取時，「重試讀取歷史」只重新讀取紀錄。成功讀取後，即使目前歌曲歷史為空，也可批次重試其他歌曲的失敗項。發生衝突或回執遺失時，請先核對重新整理後的佇列再操作。
+
+**S29 · [Pause and resume my queue / 个人生成队列暂停与恢复 / 個人生成佇列暫停與恢復](docs/development.md#s29)**
+
+Open any saved draft and choose **Pause my queue** above **Generation history**, even if the queue is empty. The setting persists across sessions and covers all your songs. Running jobs continue. New previews and manual retries still enter the queue with a 5-credit hold each. Automatic retries keep the existing hold. You can change their priority or cancel them. Positions stay visible while wait estimates are hidden. **Resume my queue** restores dispatch in priority order as jobs become ready. Other accounts keep working throughout.
+
+打开任一已保存草稿，在「生成历史」上方点击「暂停我的队列」，空队列也能暂停。设置按账号保存，重新登录后仍对本人所有歌曲生效。运行中的任务继续，新试听和手动重试仍各冻结 5 积分并入队。自动重试沿用原冻结。暂停时可调序、取消，显示排位，隐藏预计等待时间。点击「恢复我的队列」后，已到可用时间的任务按优先级调度。其他账号照常运行。
+
+開啟任一已儲存的草稿，在「生成歷史」上方點選「暫停我的佇列」，空佇列也能暫停。設定依帳號儲存，重新登入後仍套用至本人的所有歌曲。執行中的任務繼續，新試聽和手動重試仍各凍結 5 積分並排隊。自動重試沿用原凍結。暫停時可調整順序、取消，顯示排位，隱藏預計等待時間。點選「恢復我的佇列」後，已到可用時間的任務依優先順序排程。其他帳號照常執行。
+
 [Offline checks / 离线回归 / 離線回歸](docs/development.md#s26-checks) · Web
 
 ```sh
-NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/generations.test.mjs web/tests/ui/generations.test.mjs
+NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/generations.test.mjs web/tests/queueDispatch.test.mjs web/tests/ui/generations.test.mjs
 ```
 
 管理员可通过 [S5 渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理) 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。

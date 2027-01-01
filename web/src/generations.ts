@@ -30,7 +30,8 @@ export interface GenerationHistory extends Generation {
 
 export type GenerationQueue = {
   queued_count: number, queue_version: number,
-  // An older API may supply cancellation counts only.
+  // Older servers omit pause support or supply cancellation counts only.
+  paused?: boolean,
   failed_count?: number, retryable_count?: number,
 }
 export type QueueRetry = {
@@ -39,6 +40,7 @@ export type QueueRetry = {
 }
 export type QueueCancellation = { cancelled_count: number, refunded_credits: number, queue_version: number }
 export const generationQueuePath = '/api/generations/queue'
+export const queuePausePath = `${generationQueuePath}/pause`
 export const cancelAllQueuedPath = `${generationQueuePath}/cancel-all`
 export const retryFailedPath = `${generationQueuePath}/retry-failed`
 
@@ -49,11 +51,23 @@ function nonNegativeInteger(value: unknown): value is number {
 export function isGenerationQueue(value: unknown): value is GenerationQueue {
   return !!value && typeof value === 'object' &&
     'queued_count' in value && nonNegativeInteger(value.queued_count) &&
+    (!('paused' in value) || typeof value.paused === 'boolean') &&
     'queue_version' in value && nonNegativeInteger(value.queue_version) &&
-    (!('failed_count' in value || 'retryable_count' in value) ||
+    // Only the pre-retry API can omit both counters. A pause receipt must
+    // include them so we can prove the switch did not change eligibility.
+    (!('paused' in value || 'failed_count' in value || 'retryable_count' in value) ||
       ('failed_count' in value && nonNegativeInteger(value.failed_count) &&
        'retryable_count' in value && nonNegativeInteger(value.retryable_count) &&
        value.retryable_count <= value.failed_count))
+}
+
+// A switch changes only the dispatch state. The response is the snapshot
+// taken under the same queue lock, before the worker can claim another job.
+export function isQueuePause(value: unknown, snapshot: GenerationQueue): value is GenerationQueue {
+  return typeof snapshot.paused === 'boolean' && isGenerationQueue(value) &&
+    value.paused === !snapshot.paused && value.queue_version === snapshot.queue_version + 1 &&
+    value.queued_count === snapshot.queued_count && value.failed_count === snapshot.failed_count &&
+    value.retryable_count === snapshot.retryable_count
 }
 
 export function isQueueRetry(value: unknown, snapshot: GenerationQueue): value is QueueRetry {
@@ -98,6 +112,7 @@ export const generationHistoryCopy = {
     failed: 'Generation history could not be loaded.',
     checkOlder: 'Use “Retry history” to check older records.',
     retry: 'Retry history',
+    retryNeedsHistory: 'Batch retry is unavailable. “Retry history” only reloads records and never submits jobs.',
     revision: 'Revision',
     simulation: 'Simulation',
     parameters: 'Captured parameters',
@@ -106,6 +121,11 @@ export const generationHistoryCopy = {
     queuePosition: 'Queue position', estimatedWait: 'Estimated wait', seconds: 's',
     moveUp: 'Move up', moveDown: 'Move down', moveTop: 'Move to top', moving: 'Moving…',
     priorityConflict: 'The queue changed. Refreshing the list before you try again.',
+    pauseSwitch: 'Queue pause', pauseQueue: 'Pause my queue', resumeQueue: 'Resume my queue',
+    queueActive: 'My queue is active across all songs.',
+    queuePaused: 'My queue is paused across all songs. New jobs will wait. Running jobs will continue.',
+    pausedJob: 'Queued · Paused', changingQueue: 'Updating queue…',
+    pauseFailed: 'Could not confirm the change. Check the queue status before trying again.',
     queueScope: 'Across all my songs · {count} queued. Running jobs will continue.',
     cancelAll: 'Cancel all my queued jobs', cancellingAll: 'Cancelling queued jobs…',
     bulkResult: 'Cancelled {count} · Refunded {credits} credits',
@@ -140,6 +160,7 @@ export const generationHistoryCopy = {
     failed: '生成历史读取失败。',
     checkOlder: '可点击「重试读取历史」核对较旧记录。',
     retry: '重试读取历史',
+    retryNeedsHistory: '批量重试暂不可用。「重试读取历史」只会重新读取记录，不会提交任务。',
     revision: '修订',
     simulation: '模拟生成',
     parameters: '已保存参数',
@@ -148,6 +169,11 @@ export const generationHistoryCopy = {
     queuePosition: '排队位置', estimatedWait: '预计等待', seconds: '秒',
     moveUp: '上移', moveDown: '下移', moveTop: '置顶', moving: '正在调整…',
     priorityConflict: '队列已变化，正在刷新列表，请重试。',
+    pauseSwitch: '暂停队列', pauseQueue: '暂停我的队列', resumeQueue: '恢复我的队列',
+    queueActive: '我的所有歌曲均已开启队列调度。',
+    queuePaused: '我的所有歌曲均已暂停调度。新任务仍可入队，运行中的任务会继续。',
+    pausedJob: '排队中 · 已暂停', changingQueue: '正在更新队列…',
+    pauseFailed: '无法确认更改，请先核对队列状态再试。',
     queueScope: '我的所有歌曲共 {count} 个任务排队中。运行中的任务将继续。',
     cancelAll: '取消我的全部排队任务', cancellingAll: '正在批量取消…',
     bulkResult: '已取消 {count} 个任务，已退回 {credits} 积分。',
@@ -182,6 +208,7 @@ export const generationHistoryCopy = {
     failed: '生成歷史讀取失敗。',
     checkOlder: '可點選「重試讀取歷史」核對較舊紀錄。',
     retry: '重試讀取歷史',
+    retryNeedsHistory: '批次重試暫不可用。「重試讀取歷史」只會重新讀取紀錄，不會提交任務。',
     revision: '修訂',
     simulation: '模擬生成',
     parameters: '已保存參數',
@@ -190,6 +217,11 @@ export const generationHistoryCopy = {
     queuePosition: '排隊位置', estimatedWait: '預計等待', seconds: '秒',
     moveUp: '上移', moveDown: '下移', moveTop: '置頂', moving: '正在調整…',
     priorityConflict: '佇列已變更，正在重新整理列表，請重試。',
+    pauseSwitch: '暫停佇列', pauseQueue: '暫停我的佇列', resumeQueue: '恢復我的佇列',
+    queueActive: '我的所有歌曲均已啟用佇列排程。',
+    queuePaused: '我的所有歌曲均已暫停排程。新任務仍可排隊，執行中的任務會繼續。',
+    pausedJob: '排隊中 · 已暫停', changingQueue: '正在更新佇列…',
+    pauseFailed: '無法確認變更，請先核對佇列狀態再試。',
     queueScope: '我的所有歌曲共有 {count} 個任務排隊中。執行中的任務將繼續。',
     cancelAll: '取消我的全部排隊任務', cancellingAll: '正在批次取消…',
     bulkResult: '已取消 {count} 個任務，已退回 {credits} 積分。',
@@ -243,11 +275,13 @@ export function reorderGenerationPath(id: string) {
 export function queueHint(
   job: Pick<Generation, 'status' | 'queue_position' | 'estimated_wait_seconds'>,
   lang: GenerationHistoryLanguage = 'en',
+  paused = false,
 ) {
   const { queue_position: position, estimated_wait_seconds: wait } = job
-  if (job.status !== 'queued' || position == null || !Number.isSafeInteger(position) || position < 1 ||
-    wait == null || !Number.isSafeInteger(wait) || wait < 0) return ''
+  if (job.status !== 'queued' || position == null || !Number.isSafeInteger(position) || position < 1) return ''
   const copy = generationHistoryCopy[lang]
+  if (paused) return `${copy.queuePosition} ${position}`
+  if (wait == null || !Number.isSafeInteger(wait) || wait < 0) return ''
   return `${copy.queuePosition} ${position} · ${copy.estimatedWait} ${wait} ${copy.seconds}`
 }
 
@@ -280,7 +314,8 @@ export function isGenerationHistory(value: unknown): value is GenerationHistory[
     typeof item.created_at === 'string' && Number.isFinite(Date.parse(item.created_at)) &&
     item.params && typeof item.params === 'object' && !Array.isArray(item.params) &&
     !Object.hasOwn(item.params, 'sections') &&
-    ['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(item.status))
+    ['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(item.status)) &&
+    new Set(value.map(item => item.id)).size === value.length
 }
 
 export const providerCopy = {

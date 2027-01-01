@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { URL } from 'node:url'
 import { applyProgress, cancelGenerationPath, followGeneration, fusionGenerationLabel, generationHistoryCopy, generationHistoryStatus,
   generationHistoryText, generationPayload, isGenerationHistory, previewNotice, providerCopy,
-  generationQueuePath, cancelAllQueuedPath, retryFailedPath, isGenerationQueue, isQueueCancellation, isQueueRetry,
+  generationQueuePath, queuePausePath, isQueuePause, cancelAllQueuedPath, retryFailedPath, isGenerationQueue, isQueueCancellation, isQueueRetry,
   queueHint, replayGenerationPath, reorderGenerationPath } from '../src/generations.ts'
 
 const { AbortController, ReadableStream, TextEncoder } = globalThis
@@ -29,6 +29,9 @@ test('generation history preserves a safe parameter snapshot and replays by job 
     created_at: '2026-12-31T20:00:00Z',
   }]
   assert.equal(isGenerationHistory(history), true)
+  assert.equal(isGenerationHistory([]), true)
+  assert.equal(isGenerationHistory([...history, { ...history[0], revision: 3 }]), false)
+  assert.equal(isGenerationHistory([...history, ...history]), false)
   assert.equal(isGenerationHistory([{ ...history[0], status: 'unknown' }]), false)
   assert.equal(generationHistoryStatus('succeeded'), 'Completed')
   assert.equal(generationHistoryStatus('failed', 'zh'), '失败')
@@ -164,6 +167,36 @@ test('automatic retry clears the old error and final detail retains the simulati
   const job = await followGeneration(api, id, new AbortController().signal, event => errors.push(previewNotice(event).error))
   assert.deepEqual(errors, [providerCopy.en.provider_rate_limited, ''])
   assert.equal(previewNotice(job, 'zh').mode, '模拟模式 · 当前未启用真实生成。')
+})
+
+test('queue pause receipts confirm only the requested transition at the next shared version', () => {
+  assert.equal(queuePausePath, '/api/generations/queue/pause')
+  const before = { paused: false, queued_count: 2, failed_count: 3, retryable_count: 1, queue_version: 9 }
+  const after = { ...before, paused: true, queue_version: 10 }
+  assert.ok(isGenerationQueue(before))
+  assert.ok(isQueuePause(after, before))
+  assert.ok(isQueuePause({ ...before, queue_version: 11 }, after))
+  const legacy = { queued_count: 2, queue_version: 9 }
+  assert.ok(isGenerationQueue(legacy))
+  assert.equal(isQueuePause(after, legacy), false)
+  assert.equal(isGenerationQueue({ ...legacy, paused: false }), false)
+  for (const paused of [null, 0, 1, 'false', [], {}]) {
+    assert.equal(isGenerationQueue({ ...before, paused }), false)
+  }
+  for (const bad of [null, {}, before, { ...after, paused: false }, { ...after, queue_version: 9 },
+    { ...after, queue_version: 11 }, { ...after, queued_count: 1 }, { ...after, failed_count: 4 },
+    { ...after, retryable_count: 0 }, { paused: true, queued_count: 2, queue_version: 10 }]) {
+    assert.equal(isQueuePause(bad, before), false)
+  }
+})
+
+test('paused previews retain a valid shared position and never promise a dispatch time', () => {
+  const row = { status: 'queued', queue_position: 3, estimated_wait_seconds: null }
+  assert.equal(queueHint(row, 'en', true), 'Queue position 3')
+  assert.equal(queueHint(row, 'zh', true), '排队位置 3')
+  assert.equal(queueHint({ ...row, estimated_wait_seconds: 9 }, 'zh-Hant', true), '排隊位置 3')
+  assert.equal(queueHint({ ...row, queue_position: 0 }, 'en', true), '')
+  assert.equal(queueHint({ ...row, status: 'running' }, 'en', true), '')
 })
 
 test('account queue snapshots and cancellation totals require safe, matching counts and versions', () => {
