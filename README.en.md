@@ -26,6 +26,14 @@ After a move or automatic resume, **Waiting for an updated queue position…** m
 
 調整順序或自動恢復後，「正在等待排隊位置更新…」表示該任務的排位尚未確認。排位更新後才能再次調整順序，網頁不會自動重送調整請求。
 
+**S33 · [Provider status / 供应商状态 / 供應商狀態](docs/development.md#s33)**
+
+The **Providers** badges in **Music preview** show that the simulated provider is available. The live provider is not configured and is disabled. If the status check fails, you can still choose **Generate preview** on a saved draft.
+
+「音乐试听」的「供应商」徽标显示模拟供应商可用，真实供应商未配置且未启用。即使状态查询失败，仍可在已保存的草稿上点击「生成试听」。
+
+「音樂試聽」的「供應商」徽章顯示模擬供應商可用，真實供應商未設定且未啟用。即使狀態查詢失敗，仍可在已儲存的草稿上點選「生成試聽」。
+
 **S32 · [Simulated provider / 模拟供应商 / 模擬供應商](docs/development.md#s32)**
 
 The **Simulated provider** runs locally without a provider key. Save the draft, then choose **Generate preview**. The job joins your queue, moves from **Queued** to **Generating** and saves a child version in the version list. The preview is a one-second test tone. It costs 5 credits. A paused queue waits for dispatch to resume. If playback fails, **Reload audio** fetches the saved preview again at no extra cost.

@@ -20,6 +20,39 @@ pub trait ImageProvider: Sync {
 #[derive(Clone, Copy, Default)]
 pub struct MockProvider;
 
+/// Public provider metadata is deliberately static and contains no route,
+/// credential, environment or database information.
+#[derive(Debug, Serialize, ToSchema, PartialEq, Eq)]
+pub struct ProviderStatus {
+    pub id: &'static str,
+    pub status: &'static str,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema, PartialEq, Eq)]
+pub struct ProviderStatusResponse {
+    pub revision: u32,
+    pub providers: Vec<ProviderStatus>,
+}
+
+pub fn registered_status() -> ProviderStatusResponse {
+    ProviderStatusResponse {
+        revision: 1,
+        providers: vec![
+            ProviderStatus {
+                id: "mock",
+                status: "available",
+                enabled: true,
+            },
+            ProviderStatus {
+                id: "live",
+                status: "unconfigured",
+                enabled: false,
+            },
+        ],
+    }
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct InspirationAnalysis {
     pub category: String,

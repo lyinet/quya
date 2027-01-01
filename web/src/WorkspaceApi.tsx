@@ -1,4 +1,5 @@
 import { useText } from './locale'
+import { providerStatusPath } from './providerStatus'
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { apiError, clearSession, refreshSession } from './auth'
@@ -36,6 +37,12 @@ export function useWorkspaceApi({ session, setSession }: {
   setSession: (session: AuthSession | null) => void
 }): RequestApi {
   return useCallback(async <T,>(url: string, { responseType, onServerTime, ...options }: ApiOptions = {}) => {
+    // Public metadata must never send credentials or trigger a session refresh on failure.
+    if (url === providerStatusPath) {
+      const response = await fetch(url, { signal: options.signal, cache: 'no-store', credentials: 'omit' })
+      if (!response.ok) throw new TypeError('Provider status unavailable')
+      return await response.json() as T
+    }
     const send = (current: AuthSession) => fetch(url, {
       ...options,
       cache: 'no-store',

@@ -7,6 +7,14 @@ const queuePath = base + '/queue'
 const pausePath = queuePath + '/pause'
 const cancelAllPath = queuePath + '/cancel-all'
 const retryFailedPath = queuePath + '/retry-failed'
+const providerStatusPath = '/api/providers/status'
+const providerSnapshot = {
+  revision: 1,
+  providers: [
+    { id: 'mock', status: 'available', enabled: true },
+    { id: 'live', status: 'unconfigured', enabled: false },
+  ],
+}
 const historyPath = '/api/songs/song/generations'
 const draft = { id: 'draft', revision: 2, song_id: 'song', generation_id: 'current' }
 
@@ -31,6 +39,10 @@ function setup(t, initial, options = {}) {
   const view = mount(t)
   const state = { rows: initial, posts: [], streams: [], versions: [], historyReads: 0, accountReads: 0 }
   async function api(path, { method, signal, body } = {}) {
+    if (path === providerStatusPath) {
+      if (state.providerStatus) return state.providerStatus(signal)
+      return providerSnapshot
+    }
     if (method === 'POST') {
       state.posts.push([path, body && JSON.parse(body)])
       return state.respond(path)
@@ -265,6 +277,7 @@ test('pause conflicts reload both views through the workspace API without resend
   const posts = []
   let queue = { paused: false, queued_count: 0, failed_count: 0, retryable_count: 0, queue_version: 4 }
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === providerStatusPath) return Response.json(providerSnapshot)
     if (path === historyPath) return Response.json(posts.length ? [job('new', 'queued')] : [])
     if (path === queuePath) return Response.json(queue)
     assert.equal(path, pausePath)
@@ -438,6 +451,7 @@ function overview(container) {
 function queueWorkspace(t, respond) {
   const view = mount(t)
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === providerStatusPath) return Response.json(providerSnapshot)
     if (path === historyPath) return Response.json([])
     return respond(path, options)
   })
@@ -766,6 +780,7 @@ test('queue overview uses only accepted HTTP dates and replaces a different tab�
   let serverTime = clockStart
   const reads = []
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === providerStatusPath) return Response.json(providerSnapshot)
     reads.push([path, options.method ?? 'GET'])
     if (path === historyPath) return Response.json([])
     assert.equal(path, queuePath)
@@ -1404,6 +1419,7 @@ test('batch retry on a stale version refreshes both views and never resends auto
   const posts = []
   let queue = { queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 4 }
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === providerStatusPath) return Response.json(providerSnapshot)
     if (path === historyPath) return Response.json(posts.length ? [job('new-failure', 'failed')] : [])
     if (path === queuePath) return Response.json(queue)
     assert.equal(path, retryFailedPath)
@@ -1654,6 +1670,7 @@ test('a stale account version refreshes both views and needs another explicit cl
   const posts = []
   let queue = { queued_count: 2, queue_version: 4 }
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === providerStatusPath) return Response.json(providerSnapshot)
     if (path === historyPath) return Response.json(rows)
     if (path === queuePath) return Response.json(queue)
     assert.equal(path, cancelAllPath)
@@ -1793,6 +1810,7 @@ async function priorityWorkspace(t, rows, account) {
   const view = mount(t)
   const state = { rows, account, posts: [] }
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === providerStatusPath) return Response.json(providerSnapshot)
     if (path === historyPath) return Response.json(state.rows)
     if (path === queuePath) return Response.json(state.account)
     assert.equal(options.method, 'POST')
@@ -1951,6 +1969,7 @@ test('priority conflicts refresh the list without replaying a move or exposing t
     job('done', 'succeeded'), job('failed', 'failed'), job('cancelled', 'cancelled')]
   const posts = []
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === providerStatusPath) return Response.json(providerSnapshot)
     if (path === historyPath) return Response.json(rows)
     if (path === queuePath) return Response.json(accountQueue(rows))
     assert.equal(path, base + '/old/priority')
@@ -2064,6 +2083,7 @@ test('a 409 claim conflict and 402 retry failure use the selected language throu
   const posts = []
   // All fetch calls stay in this test. No session or external service is needed.
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === providerStatusPath) return Response.json(providerSnapshot)
     if (path === historyPath) return Response.json(rows)
     if (path === queuePath) return Response.json(accountQueue(rows))
     assert.equal(options.method, 'POST')
@@ -2192,6 +2212,107 @@ test('simulated provider submits a saved draft and publishes the committed child
   assert.equal(state.treeReads, reads + 1)
 })
 
+test('provider status is public and a 401 cannot refresh or clear the workspace session', async t => {
+  const { render, container, click } = mount(t)
+  const requests = []
+  const posts = []
+  const sessions = []
+  const unexpected = []
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === providerStatusPath) {
+      requests.push(options)
+      return new Response(null, { status: 401 })
+    }
+    if (path === historyPath) return Response.json([])
+    if (path === queuePath) return Response.json(accountQueue([]))
+    if (path === base && options.method === 'POST') {
+      posts.push(JSON.parse(options.body))
+      return Response.json(job('failed', 'failed'))
+    }
+    unexpected.push(path)
+    return new Response(null, { status: 404 })
+  })
+  function Workspace() {
+    const api = useWorkspaceApi({ session: {}, setSession: value => sessions.push(value) })
+    return h(GenerationPanel, { api, draft: { ...draft, generation_id: null }, dirty: false, onVersion: assert.fail })
+  }
+  await render(h(Workspace))
+  assert.match(container.textContent, /Provider status is unavailable/)
+  assert.ok(requests.length)
+  for (const options of requests) {
+    assert.equal(options.method ?? 'GET', 'GET')
+    assert.equal(options.credentials, 'omit')
+    assert.equal(new Headers(options.headers).has('authorization'), false)
+  }
+  await click('Generate preview')
+  assert.equal(posts.length, 1)
+  assert.deepEqual(unexpected, [])
+  assert.deepEqual(sessions, [])
+})
+
+test('provider status ignores a superseded success or failure even if the request ignores abort', async t => {
+  for (const failFirst of [false, true]) {
+    const { render, container, state } = setup(t, [], { noPreview: true })
+    const requests = []
+    state.providerStatus = signal => {
+      const request = Promise.withResolvers()
+      requests.push({ signal, ...request })
+      return request.promise
+    }
+    await render()
+    // StrictMode replays the effect and leaves only its second request active.
+    const [old, current] = requests
+    assert.equal(old.signal.aborted, true)
+    assert.equal(current.signal.aborted, false)
+    await act(async () => {
+      if (failFirst) current.resolve(providerSnapshot)
+      else current.reject(new TypeError())
+    })
+    await act(async () => {
+      if (failFirst) old.reject(new TypeError())
+      else old.resolve({ ...providerSnapshot, revision: 9 })
+    })
+    assert.equal(container.textContent.includes('Provider status is unavailable'), !failFirst)
+    assert.ok(container.textContent.includes('Live provider · Not configured · Disabled'))
+    assert.deepEqual(state.posts, [])
+  }
+})
+
+test('provider status falls back to local badges on a contradictory successful response', async t => {
+  const { render, container, state } = setup(t, [], { noPreview: true })
+  state.providerStatus = () => ({ revision: 3, providers: [
+    providerSnapshot.providers[0], { id: 'live', status: 'available', enabled: true },
+  ] })
+  await render()
+  assert.match(container.textContent, /Provider status is unavailable/)
+  assert.match(container.textContent, /Live provider · Not configured · Disabled/)
+  assert.doesNotMatch(container.textContent, /Live provider · Available/)
+})
+
+test('provider status badges are localized and a status outage does not block simulated generation', async t => {
+  const { render, container, click, state, language } = setup(t, [], { noPreview: true })
+  state.providerStatus = async () => { throw new TypeError('synthetic status outage') }
+  await render()
+  assert.match(container.textContent, /Provider status is unavailable\. Simulated generation remains available\./)
+  assert.ok(container.findAll('SPAN').some(node => node.textContent === 'Simulated provider · Available'))
+  state.respond = () => {
+    state.rows = [job('status-outage', 'queued')]
+    return state.rows[0]
+  }
+  await click('Generate preview')
+  assert.equal(state.posts[0][0], base)
+  assert.ok(container.textContent.includes('Live provider · Not configured · Disabled'))
+  for (const [lang, label, live, degraded] of [
+    ['zh', '模拟供应商 · 可用', '真实供应商 · 未配置 · 未启用', '供应商状态暂时不可用，仍可使用模拟生成。'],
+    ['zh-Hant', '模擬供應商 · 可用', '真實供應商 · 未設定 · 未啟用', '供應商狀態暫時無法使用，仍可使用模擬生成。'],
+  ]) {
+    await language(lang)
+    assert.ok(container.textContent.includes(label))
+    assert.ok(container.textContent.includes(live))
+    assert.ok(container.textContent.includes(degraded))
+  }
+})
+
 test('simulated provider failure is one-shot and batch retry tracks only its replacement', async t => {
   const { render, container, click, state, language, button } = setup(t, [], { noPreview: true })
   let snapshot = { paused: false, queued_count: 0, failed_count: 0, retryable_count: 0, queue_version: 0 }
@@ -2266,7 +2387,8 @@ test('simulated provider cannot submit dirty drafts or describe a non-mock respo
   assert.notEqual(dirty.button('Generate preview').getAttribute('disabled'), null)
   const live = setup(t, [{ ...job('current', 'running'), mock: false, mock_reason: null }])
   await live.render()
-  assert.doesNotMatch(live.container.textContent, /Simulated provider|Simulate one failure|test tone/)
+  assert.equal(live.container.findAll('STRONG').some(node => node.getAttribute('class') === 'generation-mode'), false)
+  assert.doesNotMatch(live.container.textContent, /Simulate one failure|test tone/)
   assert.equal(live.container.findAll('PROGRESS').length, 0)
 })
 

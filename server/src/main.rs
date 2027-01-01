@@ -24,7 +24,11 @@ use axum::{
     routing::{get, post},
 };
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
-use quya_server::{artifacts::LocalArtifacts, jobs::Worker, providers::MockProvider};
+use quya_server::{
+    artifacts::LocalArtifacts,
+    jobs::Worker,
+    providers::{MockProvider, ProviderStatusResponse},
+};
 use serde::{Deserialize, Serialize};
 use sqlx::{
     PgPool, Row,
@@ -309,6 +313,16 @@ async fn health() -> Json<Health> {
     })
 }
 
+/// Reports only static provider capability state. It never reads credentials,
+/// channel configuration or the database.
+#[utoipa::path(
+    get, path = "/api/providers/status",
+    responses((status = 200, description = "Provider status / 供应商状态 / 供應商狀態", body = ProviderStatusResponse))
+)]
+async fn provider_status() -> Json<ProviderStatusResponse> {
+    Json(quya_server::providers::registered_status())
+}
+
 async fn register(
     State(state): State<AppState>,
     payload: Result<ExtractJson<RegisterRequest>, JsonRejection>,
@@ -427,10 +441,12 @@ async fn method_not_allowed() -> ApiError {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(health),
+    paths(health, provider_status),
     nest((path = "/api", api = catalog::CatalogDoc), (path = "/api/admin", api = admin::AdminDoc)),
     components(schemas(
         Health,
+        ProviderStatusResponse,
+        quya_server::providers::ProviderStatus,
         User,
         RegisterRequest,
         LoginRequest,
@@ -444,6 +460,7 @@ struct ApiDoc;
 fn router() -> Router<AppState> {
     Router::new()
         .route("/api/health", get(health))
+        .route("/api/providers/status", get(provider_status))
         .route("/api/openapi.json", get(async || Json(ApiDoc::openapi())))
         .route("/api/auth/register", post(register))
         .route("/api/auth/login", post(login))
@@ -568,6 +585,53 @@ mod tests {
             assert!(required.contains(&json!(field)), "{field} must be required");
             assert_eq!(health["properties"][field]["type"], "string");
         }
+    }
+
+    #[tokio::test]
+    async fn provider_status_lists_only_safe_registered_provider_states() {
+        let response = get_json("/api/providers/status").await;
+        assert_eq!(
+            response,
+            json!({
+                "revision": 1,
+                "providers": [
+                    {"id": "mock", "status": "available", "enabled": true},
+                    {"id": "live", "status": "unconfigured", "enabled": false}
+                ]
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_status_is_read_only_and_openapi_describes_it() {
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            let request = Request::builder()
+                .method(method)
+                .uri("/api/providers/status")
+                .body(Body::empty())
+                .unwrap();
+            let response = app().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        }
+
+        let doc = get_json("/api/openapi.json").await;
+        let path = &doc["paths"]["/api/providers/status"];
+        assert_eq!(path.as_object().unwrap().len(), 1);
+        let ok = &path["get"]["responses"]["200"];
+        assert_eq!(
+            ok["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/ProviderStatusResponse"
+        );
+        let schemas = &doc["components"]["schemas"];
+        let fields = &schemas["ProviderStatusResponse"]["properties"];
+        assert_eq!(
+            fields["providers"]["items"]["$ref"],
+            "#/components/schemas/ProviderStatus"
+        );
+        assert_eq!(
+            schemas["ProviderStatus"]["properties"]["enabled"]["type"],
+            "boolean"
+        );
     }
 
     #[tokio::test]

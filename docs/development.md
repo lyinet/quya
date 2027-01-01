@@ -1172,3 +1172,35 @@ The local server and its database run the existing worker. The preview path alwa
 首次调用 `POST /api/generations` 可传入布尔值 `simulate_failure`，默认为假。worker 通过原有失败与退款事务记录 `simulated_failure`，重试和复刻均移除该标记。`POST /api/generations/queue/retry-failed` 使用已确认的 `queue_version`。歌曲历史核对回执中的新旧任务 ID 和修订号后，面板才跟踪新任务。终态详情必须与事件的任务、状态、尝试次数及当前修订一致，且队列版本不得低于已知最新版本。若提交或复刻回执迟到，面板只补读一次该任务，不重复提交。即使排队数为零，仍在生成的试听也会继续轮询。无需数据库迁移。
 
 首次呼叫 `POST /api/generations` 可傳入布林值 `simulate_failure`，預設為假。worker 透過原有失敗與退款交易記錄 `simulated_failure`，重試和復刻均移除該標記。`POST /api/generations/queue/retry-failed` 使用已確認的 `queue_version`。歌曲歷史核對回執中的新舊任務 ID 和修訂號後，面板才追蹤新任務。終態詳情必須與事件的任務、狀態、嘗試次數及目前修訂一致，且佇列版本不得低於已知最新版本。若提交或復刻回執遲到，面板只補讀一次該任務，不重複提交。即使排隊數為零，仍在生成的試聽也會繼續輪詢。無需資料庫遷移。
+
+<a id="s33"></a>
+
+### S33 · Provider status / 供应商状态 / 供應商狀態
+
+The **Providers** badges in **Music preview** show that the simulated provider is available. The live provider is not configured and is disabled. If the status check fails, you can still choose **Generate preview** on a saved draft.
+
+「音乐试听」的「供应商」徽标显示模拟供应商可用，真实供应商未配置且未启用。即使状态查询失败，仍可在已保存的草稿上点击「生成试听」。
+
+「音樂試聽」的「供應商」徽章顯示模擬供應商可用，真實供應商未設定且未啟用。即使狀態查詢失敗，仍可在已儲存的草稿上點選「生成試聽」。
+
+`GET /api/providers/status` is public and read-only. It returns a static registry without inspecting credentials, environment settings, channels or the database. It does not probe external providers.
+
+`GET /api/providers/status` 是公开只读接口。它返回静态注册信息，不读取凭据、环境配置、渠道或数据库，也不探测外部供应商。
+
+`GET /api/providers/status` 是公開唯讀介面。它回傳靜態註冊資訊，不讀取憑證、環境設定、渠道或資料庫，也不探測外部供應商。
+
+```json
+{
+  "revision": 1,
+  "providers": [
+    { "id": "mock", "status": "available", "enabled": true },
+    { "id": "live", "status": "unconfigured", "enabled": false }
+  ]
+}
+```
+
+The panel ignores superseded requests and older revisions. A failed request or invalid response shows a localized warning and keeps the last valid badges or their local defaults. The check sends no credentials and cannot refresh the session or change generation routing.
+
+面板忽略已被替换的请求和旧修订。请求失败或响应无效时，显示本地化提示，保留上次有效徽标或本地默认值。查询不发送凭据，不刷新会话，也不改变生成路由。
+
+面板忽略已被取代的請求和舊修訂。請求失敗或回應無效時，顯示在地化提示，保留上次有效徽章或本機預設值。查詢不傳送憑證，不更新工作階段，也不改變生成路由。
