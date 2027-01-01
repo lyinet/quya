@@ -18,12 +18,35 @@ use crate::{
     repository::{Channels, Workspace},
 };
 
+/// Simulation timing only. Routing and credit cost are independent of this choice.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderProfile {
+    Fast,
+    #[default]
+    Balanced,
+    HighQuality,
+}
+
+// Read JSONB text projections defensively so old metadata cannot block the queue.
+// Incoming submissions use the strict enum deserializer instead.
+impl From<Option<String>> for ProviderProfile {
+    fn from(saved: Option<String>) -> Self {
+        saved
+            .and_then(|name| serde_json::from_value(Value::String(name)).ok())
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubmitGeneration {
     draft_id: Uuid,
     #[schema(minimum = 1)]
     revision: i32,
+    /// Defaults to balanced. A retry always uses the original job's profile.
+    #[serde(default)]
+    provider_profile: ProviderProfile,
     /// Explicitly resubmit the latest failed or cancelled job for this revision.
     retry_of: Option<Uuid>,
     /// Fail this first simulated preview once. Retries always run normally.
@@ -119,6 +142,8 @@ pub struct Generation {
     pub audio_url: Option<String>,
     pub mock: bool,
     pub mock_reason: Option<String>,
+    #[sqlx(try_from = "Option<String>")]
+    pub provider_profile: ProviderProfile,
     /// One-based position in the shared queue. Null outside the queued state.
     pub queue_position: Option<i64>,
     /// Approximate time to dispatch, including retry delay. Null while paused.
@@ -140,6 +165,8 @@ pub struct GenerationHistory {
     pub audio_url: Option<String>,
     pub mock: bool,
     pub mock_reason: Option<String>,
+    #[sqlx(try_from = "Option<String>")]
+    pub provider_profile: ProviderProfile,
     /// One-based position in the shared queue. Null outside the queued state.
     pub queue_position: Option<i64>,
     /// Approximate time to dispatch, including retry delay. Null while paused.
@@ -192,6 +219,7 @@ const DETAIL: &str =
             j.error_code, v.id AS version_id, v.version_number, v.audio_url,
             COALESCE(j.params->>'provider', 'mock') = 'mock' AS mock,
             j.params->>'mock_reason' AS mock_reason,
+            j.params->>'provider_profile' AS provider_profile,
             q.queue_position, q.estimated_wait_seconds, qs.version AS queue_version
      FROM generation_jobs j LEFT JOIN song_versions v ON v.generation_job_id = j.id
      LEFT JOIN generation_queue_positions q ON q.id = j.id
@@ -249,6 +277,19 @@ pub(crate) async fn bump_queue_version(conn: &mut PgConnection) -> sqlx::Result<
     .await
 }
 
+// Batch retries and replays keep the frozen profile, including the legacy default.
+// Never copy a one-shot failure instruction to a new attempt.
+fn prepare_preview(params: &mut Value, simulate_failure: bool) {
+    if params["provider_profile"].is_null() {
+        params["provider_profile"] = json!(ProviderProfile::default());
+    }
+    if simulate_failure {
+        params["simulate_failure"] = json!(true);
+    } else if let Some(snapshot) = params.as_object_mut() {
+        snapshot.remove("simulate_failure");
+    }
+}
+
 impl Workspace {
     pub async fn generation(&self, id: Uuid) -> sqlx::Result<Generation> {
         sqlx::query_as(DETAIL)
@@ -265,6 +306,7 @@ impl Workspace {
                     v.version_number, v.audio_url,
                     COALESCE(j.params->>'provider', 'mock') = 'mock' AS mock,
                     j.params->>'mock_reason' AS mock_reason,
+                    j.params->>'provider_profile' AS provider_profile,
                     q.queue_position, q.estimated_wait_seconds, qs.version AS queue_version,
                     j.params - 'sections' AS params, j.created_at
              FROM generation_jobs j
@@ -306,8 +348,8 @@ impl Workspace {
         if source.revision != input.revision {
             return Err(GenerationError::Changed);
         }
-        let previous: Option<(Uuid, JobStatus)> = sqlx::query_as(
-            "SELECT id, status FROM generation_jobs
+        let previous: Option<(Uuid, JobStatus, Option<String>)> = sqlx::query_as(
+            "SELECT id, status, params->>'provider_profile' FROM generation_jobs
              WHERE user_id=$1 AND source_draft_id=$2 AND source_revision=$3
              ORDER BY created_at DESC, id DESC LIMIT 1",
         )
@@ -317,14 +359,15 @@ impl Workspace {
         .fetch_optional(&mut *tx)
         .await?;
         let id = match previous {
-            Some((id, status))
+            Some((id, status, _))
                 if !matches!(status, JobStatus::Failed | JobStatus::Cancelled)
                     || input.retry_of != Some(id) =>
             {
                 id
             }
             None if input.retry_of.is_some() => return Err(GenerationError::Changed),
-            _ => {
+            previous => {
+                let profile = previous.map_or(input.provider_profile, |(_, _, saved)| saved.into());
                 let id = self
                     .enqueue_generation(
                         &mut tx,
@@ -334,6 +377,7 @@ impl Workspace {
                         {
                             let mut params = source.params;
                             params["sections"] = source.sections;
+                            params["provider_profile"] = json!(profile);
                             params
                         },
                         input.simulate_failure && input.retry_of.is_none(),
@@ -780,13 +824,7 @@ impl Workspace {
         mut params: Value,
         simulate_failure: bool,
     ) -> Result<Uuid, GenerationError> {
-        // Replays and batch retries copy the source snapshot. Never inherit
-        // the failure instruction, even if the source was cancelled.
-        if simulate_failure {
-            params["simulate_failure"] = json!(true);
-        } else if let Some(snapshot) = params.as_object_mut() {
-            snapshot.remove("simulate_failure");
-        }
+        prepare_preview(&mut params, simulate_failure);
         // Rank enabled music channels, but never contact them in mock mode.
         let route = Channels::music_route(conn).await?;
         let channel = route.as_ref().map(|(r, _)| r.channel_id);
@@ -904,4 +942,46 @@ impl Workspace {
 
 pub(crate) fn audio_url(id: Uuid) -> String {
     format!("/api/generations/{id}/audio")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_profile_defaults_and_rejects_unknown_submissions() {
+        let mut body = json!({"draft_id": Uuid::nil(), "revision": 1});
+        let parse = |value| serde_json::from_value::<SubmitGeneration>(value);
+        assert_eq!(
+            parse(body.clone()).unwrap().provider_profile,
+            ProviderProfile::Balanced
+        );
+        for name in ["fast", "balanced", "high_quality"] {
+            body["provider_profile"] = json!(name);
+            let profile = parse(body.clone()).unwrap().provider_profile;
+            assert_eq!(json!(profile), name);
+            assert_eq!(ProviderProfile::from(Some(name.to_owned())), profile);
+        }
+        for invalid in [json!("live"), json!(null), json!(1)] {
+            body["provider_profile"] = invalid;
+            assert!(parse(body.clone()).is_err());
+        }
+    }
+
+    #[test]
+    fn replay_keeps_the_profile_but_drops_one_shot_failure() {
+        let mut params = json!({"provider_profile": "high_quality"});
+        prepare_preview(&mut params, true);
+        assert_eq!(params["simulate_failure"], true);
+        prepare_preview(&mut params, false);
+        assert_eq!(params, json!({"provider_profile": "high_quality"}));
+        let mut legacy = json!({});
+        prepare_preview(&mut legacy, false);
+        assert_eq!(legacy["provider_profile"], "balanced");
+        assert_eq!(ProviderProfile::from(None), ProviderProfile::Balanced);
+        assert_eq!(
+            ProviderProfile::from(Some("unknown".into())),
+            ProviderProfile::Balanced
+        );
+    }
 }

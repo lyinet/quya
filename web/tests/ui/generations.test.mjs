@@ -146,7 +146,7 @@ test('pause an empty account, submit while paused and resume in all three langua
   assert.match(container.textContent, /排隊位置 3 · 預計等待 4 秒/)
   assert.equal(button('暫停我的佇列').getAttribute('aria-checked'), 'false')
   assert.deepEqual(state.posts, [[pausePath, { paused: true, queue_version: 0 }],
-    [base, { draft_id: 'draft', revision: 2 }], [pausePath, { paused: false, queue_version: 2 }]])
+    [base, { draft_id: 'draft', revision: 2, provider_profile: 'balanced' }], [pausePath, { paused: false, queue_version: 2 }]])
   assert.equal(stream.signal.aborted, false)
   assert.equal(state.streams.at(-1), stream)
 })
@@ -1512,7 +1512,7 @@ test('bulk cancellation leaves a failed preview ready for an explicit retry in a
   state.respond = () => retry.promise
   await click('重試生成')
   assert.ok(button('正在重試…'))
-  assert.deepEqual(state.posts[1], [base, { draft_id: 'draft', revision: 2, retry_of: 'current' }])
+  assert.deepEqual(state.posts[1], [base, { draft_id: 'draft', revision: 2, provider_profile: 'balanced', retry_of: 'current' }])
   state.rows.unshift({ ...job('retry', 'queued'), queue_version: 3 })
   await act(async () => retry.resolve(state.rows[0]))
 })
@@ -1732,7 +1732,7 @@ test('queued preview cancels once, keeps Traditional Chinese, stops SSE and allo
     return state.rows[0]
   }
   await click('重新生成')
-  assert.deepEqual(state.posts[1], [base, { draft_id: draft.id, revision: 2, retry_of: 'current' }])
+  assert.deepEqual(state.posts[1], [base, { draft_id: draft.id, revision: 2, provider_profile: 'balanced', retry_of: 'current' }])
   assert.equal(state.streams.at(-1).path, '/api/jobs/again/events')
   assert.match(container.textContent, /排隊位置 3/)
   assert.equal(container.findAll('ARTICLE').length, 2)
@@ -2173,7 +2173,7 @@ test('simulated provider submits a saved draft and publishes the committed child
     return state.rows[0]
   }
   await click('Generate preview')
-  assert.deepEqual(state.posts, [[base, { draft_id: 'draft', revision: 2 }]])
+  assert.deepEqual(state.posts, [[base, { draft_id: 'draft', revision: 2, provider_profile: 'balanced' }]])
   assert.match(container.textContent, /Simulated provider · No provider key is configured/)
   assert.equal(stage().getAttribute('value'), '1')
   assert.equal(stage().getAttribute('max'), '3')
@@ -2215,6 +2215,170 @@ test('simulated provider submits a saved draft and publishes the committed child
   assert.equal(state.treeReads, reads + 1)
 })
 
+function profileStorage(t, initial) {
+  const values = new Map([['quya.providerProfile', initial]])
+  globalThis.window.localStorage = {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+  }
+  t.after(() => { delete globalThis.window.localStorage })
+  return values
+}
+
+test('provider profile defaults to Balanced, persists on reload and follows all three languages', async t => {
+  const storage = profileStorage(t, 'unknown')
+  const first = setup(t, [], { noPreview: true })
+  await first.render()
+  assert.equal(first.button('Balanced').getAttribute('aria-pressed'), 'true')
+  assert.match(first.container.textContent, /Simulated processing takes 1 s/)
+  await first.click('Fast')
+  assert.match(first.container.textContent, /Simulated processing takes 0.5 s/)
+  assert.equal(storage.get('quya.providerProfile'), 'fast')
+  const reopened = setup(t, [], { noPreview: true })
+  await reopened.render()
+  assert.equal(reopened.button('Fast').getAttribute('aria-pressed'), 'true')
+  for (const [lang, heading, high] of [
+    ['zh', '新试听的供应商档位', '高质量'], ['zh-Hant', '新試聽的供應商檔位', '高品質'],
+  ]) {
+    await reopened.language(lang)
+    assert.ok(reopened.container.textContent.includes(heading))
+    assert.equal(reopened.button('快速').getAttribute('aria-pressed'), 'true')
+    assert.equal(reopened.button(high).getAttribute('aria-pressed'), 'false')
+  }
+  await reopened.click('高品質')
+  assert.equal(storage.get('quya.providerProfile'), 'high_quality')
+  assert.match(reopened.container.textContent, /模擬處理耗時 2 秒/)
+  assert.deepEqual(reopened.state.posts, [])
+})
+
+test('provider profile stays frozen in the queue and history while the next preference changes', async t => {
+  const { render, state, click, container, language, button } = setup(t, [], { noPreview: true })
+  await render()
+  await click('High quality')
+  const pending = Promise.withResolvers()
+  state.respond = () => pending.promise
+  await click('Generate preview')
+  await click('Fast')
+  assert.deepEqual(state.posts, [[base, { draft_id: draft.id, revision: 2, provider_profile: 'high_quality' }]])
+  state.rows = [
+    { ...job('frozen', 'queued'), provider_profile: 'high_quality' },
+    { ...job('older', 'succeeded', 1), provider_profile: 'fast', version_number: 2 },
+    job('legacy', 'cancelled', 1),
+  ]
+  await act(async () => pending.resolve(state.rows[0]))
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  assert.match(container.textContent, /Task profile · High quality/)
+  const rows = container.findAll('ARTICLE')
+  assert.equal(rows.length, 3)
+  for (const [index, name] of ['High quality', 'Fast', 'Balanced'].entries()) {
+    assert.ok(rows[index].textContent.includes('Simulated provider · ' + name))
+  }
+  await language('zh-Hant')
+  assert.match(container.textContent, /任務檔位 · 高品質/)
+  assert.match(rows[0].textContent, /模擬供應商 · 高品質/)
+  assert.match(rows[2].textContent, /模擬供應商 · 均衡/)
+  await act(async () => state.streams.at(-1).send({ job_id: 'frozen', status: 'running', attempts: 1 }))
+  assert.equal(container.findAll('PROGRESS')[0].getAttribute('value'), '2')
+  assert.match(container.textContent, /任務檔位 · 高品質/)
+})
+
+test('provider profile survives a stale receipt recheck when the newer detail omits the field', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, container, click, button } = setup(t, [], { noPreview: true })
+  let version = 1
+  state.account = () => ({ queued_count: 1, queue_version: version })
+  const pending = Promise.withResolvers()
+  state.respond = () => pending.promise
+  await render()
+  await click('High quality')
+  await click('Generate preview')
+  await click('Fast')
+  version = 5
+  await act(async () => t.mock.timers.tick(2000))
+  state.rows = [{ ...job('new', 'running'), queue_version: version }]
+  await act(async () => pending.resolve({ ...job('new', 'queued'), provider_profile: 'high_quality', queue_version: 2 }))
+  assert.equal(container.findAll('PROGRESS')[0].getAttribute('value'), '2')
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  assert.equal(state.posts.length, 1)
+  assert.match(container.textContent, /Task profile · High quality/)
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Simulated provider · High quality/)
+})
+
+test('provider profile of a history row survives a legacy poll without leaking to another job on the same revision', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, container, click } = setup(t, [
+    { ...job('other', 'running'), provider_profile: 'fast' },
+  ], { noPreview: true })
+  await render()
+  await click('High quality')
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Simulated provider · Fast/)
+  state.rows = [
+    { ...job('different', 'queued'), queue_version: 2 },
+    { ...job('other', 'succeeded'), version_number: 3, queue_version: 2 },
+  ]
+  await act(async () => t.mock.timers.tick(2000))
+  const [fresh, old] = container.findAll('ARTICLE')
+  assert.match(fresh.textContent, /Simulated provider · Balanced/)
+  assert.match(old.textContent, /Simulated provider · Fast/)
+  assert.deepEqual(state.versions, [3])
+})
+
+test('provider profile on a delayed duplicate receipt fills a legacy terminal row without rolling back progress', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, container, click, button } = setup(t, [], { noPreview: true })
+  state.account = () => ({ queued_count: 1, queue_version: 1 })
+  const pending = Promise.withResolvers()
+  state.respond = () => pending.promise
+  await render()
+  await click('Fast')
+  await click('Generate preview')
+  state.rows = [{ ...job('shared', 'succeeded'), version_number: 8, queue_version: 2, cost_credits: 5 }]
+  state.account = () => ({ queued_count: 0, queue_version: 2 })
+  await act(async () => t.mock.timers.tick(2000))
+  // Another tab submitted this revision first, so the server returned its existing job.
+  await act(async () => pending.resolve({ ...job('shared', 'running'), provider_profile: 'high_quality', queue_version: 2 }))
+  assert.deepEqual(state.versions, [8])
+  assert.equal(state.streams.length, 0)
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  assert.equal(container.findAll('PROGRESS')[0].getAttribute('value'), '3')
+  assert.match(container.textContent, /Task profile · High quality/)
+})
+
+test('provider profile from history fills a reopened failed detail and is used by the retry', async t => {
+  const failed = job('current', 'failed')
+  const { render, state, container, click } = setup(t, [{ ...failed, provider_profile: 'fast' }])
+  state.detail = () => failed
+  await render()
+  await click('High quality')
+  assert.match(container.textContent, /Task profile · Fast/)
+  state.respond = () => {
+    state.rows = [{ ...job('retry', 'queued'), provider_profile: 'fast' }, ...state.rows]
+      .map(row => ({ ...row, queue_version: 2 }))
+    return state.rows[0]
+  }
+  await click('Retry generation')
+  assert.equal(state.streams.at(-1).path, '/api/jobs/retry/events')
+  assert.match(container.textContent, /Task profile · Fast/)
+  assert.deepEqual(state.posts, [[base, { draft_id: draft.id, revision: 2, retry_of: 'current', provider_profile: 'fast' }]])
+})
+
+test('provider profile of an old queued job defaults to Balanced despite a saved Fast preference', async t => {
+  profileStorage(t, 'fast')
+  const { render, container, button, click, state } = setup(t, [job('current', 'queued')])
+  await render()
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  assert.match(container.textContent, /Task profile · Balanced/)
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Simulated provider · Balanced/)
+  state.respond = () => {
+    state.rows = [{ ...job('current', 'cancelled'), queue_version: 2 }]
+    return state.rows[0]
+  }
+  await click('Cancel queued job')
+  assert.match(container.textContent, /Cancelled. Your 5 credits were returned./)
+  assert.match(container.textContent, /Task profile · Balanced/)
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+})
+
 async function mountProviderWorkspace(t, statusResponse, receipt) {
   const view = mount(t)
   const checks = []
@@ -2231,7 +2395,7 @@ async function mountProviderWorkspace(t, statusResponse, receipt) {
     if (path === queuePath) return Response.json(accountQueue([]))
     if (path === base && options.method === 'POST') {
       posts.push(JSON.parse(options.body))
-      return Response.json(receipt)
+      return typeof receipt === 'function' ? receipt() : Response.json(receipt)
     }
     unexpected.push(path)
     return new Response(null, { status: 404 })
@@ -2254,6 +2418,29 @@ async function mountProviderWorkspace(t, statusResponse, receipt) {
   }
   return { ...view, checks, posts, versions, verifyPublicChecks }
 }
+
+test('provider profile survives HTTP 503 on submission and manual resubmission without fallback', async t => {
+  const storage = profileStorage(t)
+  let unavailable = true
+  const { click, button, container, posts, versions, verifyPublicChecks } = await mountProviderWorkspace(
+    t, () => new Response(null, { status: 503 }),
+    () => unavailable ? new Response(null, { status: 503 })
+      : Response.json({ ...job('restored', 'succeeded'), version_number: 3, cost_credits: 5, provider_profile: 'high_quality' }))
+  await click('High quality')
+  await click('Generate preview')
+  const body = { draft_id: draft.id, revision: draft.revision, provider_profile: 'high_quality' }
+  assert.deepEqual(posts, [body])
+  assert.equal(button('High quality').getAttribute('aria-pressed'), 'true')
+  assert.equal(storage.get('quya.providerProfile'), 'high_quality')
+  assert.ok(container.findAll('P').some(node => node.getAttribute('role') === 'alert'))
+  assert.deepEqual(versions, [])
+  unavailable = false
+  await click('Generate preview')
+  assert.deepEqual(posts, [body, body])
+  assert.deepEqual(versions, [3])
+  assert.match(container.textContent, /Task profile · High quality/)
+  verifyPublicChecks()
+})
 
 test('provider status is public and a 401 cannot refresh or clear the workspace session', async t => {
   const { container, click, posts, versions, verifyPublicChecks } = await mountProviderWorkspace(
@@ -2398,10 +2585,11 @@ test('provider status refresh keeps the last check on HTTP 503, permits simulati
   const statusResponse = () => outage ? new Response(null, { status: 503 })
     : Response.json({ revision: 7, providers: providerSnapshot.providers.toReversed() })
   const { container, click, button, checks, posts, versions, verifyPublicChecks } = await mountProviderWorkspace(
-    t, statusResponse, { ...job('synthetic', 'succeeded'), version_number: 2, cost_credits: 5 })
+    t, statusResponse, { ...job('synthetic', 'succeeded'), version_number: 2, cost_credits: 5, provider_profile: 'fast' })
   const panel = providers(container)
   const initial = checks.length
   const last = panel.findAll('TIME')[0].textContent
+  await click('Fast')
   outage = true
   t.mock.timers.tick(5000)
   await click('Refresh status')
@@ -2411,9 +2599,11 @@ test('provider status refresh keeps the last check on HTTP 503, permits simulati
   assert.match(panel.textContent, /Could not refresh provider status.*Simulated generation remains available/)
   assert.equal(button('Refresh status').getAttribute('disabled'), null)
   assert.deepEqual(posts, [])
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
   await click('Generate preview')
-  assert.deepEqual(posts, [{ draft_id: draft.id, revision: draft.revision }])
+  assert.deepEqual(posts, [{ draft_id: draft.id, revision: draft.revision, provider_profile: 'fast' }])
   assert.deepEqual(versions, [2])
+  assert.match(container.textContent, /Task profile · Fast/)
   for (const [lang, warning] of [
     ['zh', '刷新失败，已保留上次检查的供应商状态'],
     ['zh-Hant', '重新整理失敗，已保留上次檢查的供應商狀態'],
@@ -2491,7 +2681,7 @@ test('simulated provider failure is one-shot and batch retry tracks only its rep
     return state.rows[0]
   }
   await click('Simulate one failure')
-  assert.deepEqual(state.posts, [[base, { draft_id: 'draft', revision: 2, simulate_failure: true }]])
+  assert.deepEqual(state.posts, [[base, { draft_id: 'draft', revision: 2, provider_profile: 'balanced', simulate_failure: true }]])
   const first = state.streams.at(-1)
   snapshot = { ...snapshot, queued_count: 0, queue_version: 2 }
   state.rows = [{ ...job('first', 'running'), queue_version: 2 }]
@@ -2728,24 +2918,28 @@ test('simulated provider lets a saved draft switch language, fail once and retry
   assert.notEqual(button('Save draft').getAttribute('disabled'), null)
   assert.equal(button('生成試聽').getAttribute('disabled'), null)
   state.respond = () => {
-    state.rows = [{ ...job('once', 'queued'), mock_reason: 'missing_key' }]
+    state.rows = [{ ...job('once', 'queued'), provider_profile: 'high_quality', mock_reason: 'missing_key' }]
     return state.rows[0]
   }
+  await click('高品質')
   await click('模擬失敗一次')
+  await click('快速')
   const first = state.streams.at(-1)
-  state.rows = [{ ...job('once', 'failed'), error_code: 'simulated_failure', queue_version: 3 }]
+  state.rows = [{ ...job('once', 'failed'), provider_profile: 'high_quality', error_code: 'simulated_failure', queue_version: 3 }]
   await act(async () => first.send({ job_id: 'once', status: 'failed', attempts: 1 }))
   assert.match(container.textContent, /模擬失敗.*積分已退回/)
   await language('zh')
   state.respond = () => {
-    state.rows = [job('single', 'queued'), ...state.rows].map(row => ({ ...row, queue_version: 4 }))
+    state.rows = [{ ...job('single', 'queued'), provider_profile: 'high_quality' }, ...state.rows].map(row => ({ ...row, queue_version: 4 }))
     return state.rows[0]
   }
   await click('重试生成')
   assert.deepEqual(state.posts, [
-    [base, { draft_id: draft.id, revision: 2, simulate_failure: true }],
-    [base, { draft_id: draft.id, revision: 2, retry_of: 'once' }],
+    [base, { draft_id: draft.id, revision: 2, provider_profile: 'high_quality', simulate_failure: true }],
+    [base, { draft_id: draft.id, revision: 2, provider_profile: 'high_quality', retry_of: 'once' }],
   ])
+  assert.equal(button('快速').getAttribute('aria-pressed'), 'true')
+  assert.match(container.textContent, /任务档位 · 高质量/)
   assert.equal(state.streams.at(-1).path, '/api/jobs/single/events')
   assert.equal(first.signal.aborted, true)
   assert.doesNotMatch(container.textContent, /Unsaved changes|模拟失败一次/)
@@ -2795,7 +2989,7 @@ test('simulated provider reloads an undecodable preview without resubmitting or 
   assert.equal(state.audioReads, beforeRetry + 1)
   assert.equal(state.audio, base + '/saved/audio')
   assert.equal(state.treeReads, reads)
-  assert.deepEqual(state.posts, [[base, { draft_id: 'draft', revision: 2 }]])
+  assert.deepEqual(state.posts, [[base, { draft_id: 'draft', revision: 2, provider_profile: 'balanced' }]])
   assert.match(container.textContent, /已儲存 V2 · 已扣 5 點積分/)
 })
 

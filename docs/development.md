@@ -1161,11 +1161,11 @@ To test recovery, choose **Simulate one failure** on a saved revision with no pr
 
 要驗證失敗恢復，在尚未提交過任務的已儲存修訂上點選「模擬失敗一次」。任務失敗後退回凍結的 5 點積分，不建立版本。點選「重試生成」單獨重試，或點選「重試我的全部失敗任務」批次重試帳號下所有歌曲中符合條件的失敗任務。每次重試重新凍結 5 點積分，按正常流程生成。
 
-The local server and its database run the existing worker. The preview path always uses `MockProvider`, even with a configured channel. English is the default. The queue language menu also offers Simplified and Traditional Chinese. To see each stage, pause your queue before submitting and then resume it. After the claim commits, the interactive worker waits one second outside the queue lock. The UI follows job events and song history. Only a committed success with a version number triggers a version list refresh. Changing the queue language or resume time leaves the draft unchanged. If history confirms success before a running receipt arrives at the same queue version, the panel keeps the saved result.
+The local server and its database run the existing worker. The preview path always uses `MockProvider`, even with a configured channel. English is the default. The queue language menu also offers Simplified and Traditional Chinese. To see each stage, pause your queue before submitting and then resume it. After the claim commits, the interactive worker waits outside the queue lock for the [selected profile](#s35) duration. The UI follows job events and song history. Only a committed success with a version number triggers a version list refresh. Changing the queue language or resume time leaves the draft unchanged. If history confirms success before a running receipt arrives at the same queue version, the panel keeps the saved result.
 
-本地服务端通过现有数据库队列和 worker 执行任务。即使配置了渠道，试听也始终走 `MockProvider`。界面默认英文，队列语言菜单可切换简体和繁体中文。可先暂停队列，提交后再恢复，以观察各阶段。交互服务的 worker 提交领取事务后在队列锁外等待一秒。界面根据任务事件和歌曲历史显示进度，只有已提交且带版本号的成功结果才触发版本列表刷新。 切换队列语言或设置恢复时间不会修改草稿。若历史已确认成功，同一队列版本下迟到的「生成中」回执不会覆盖已保存的结果。
+本地服务端通过现有数据库队列和 worker 执行任务。即使配置了渠道，试听也始终走 `MockProvider`。界面默认英文，队列语言菜单可切换简体和繁体中文。可先暂停队列，提交后再恢复，以观察各阶段。交互服务的 worker 提交领取事务后在队列锁外按[所选档位](#s35)等待。界面根据任务事件和歌曲历史显示进度，只有已提交且带版本号的成功结果才触发版本列表刷新。 切换队列语言或设置恢复时间不会修改草稿。若历史已确认成功，同一队列版本下迟到的「生成中」回执不会覆盖已保存的结果。
 
-本機伺服器透過現有資料庫佇列和 worker 執行任務。即使設定了渠道，試聽也一律使用 `MockProvider`。介面預設英文，佇列語言選單可切換簡體和繁體中文。可先暫停佇列，提交後再恢復，以觀察各階段。互動服務的 worker 提交領取交易後在佇列鎖外等待一秒。介面根據任務事件和歌曲歷史顯示進度，只有已提交且帶版本號的成功結果才觸發版本清單重新整理。 切換佇列語言或設定恢復時間不會修改草稿。若歷史已確認成功，同一佇列版本下遲到的「生成中」回執不會覆蓋已儲存的結果。
+本機伺服器透過現有資料庫佇列和 worker 執行任務。即使設定了渠道，試聽也一律使用 `MockProvider`。介面預設英文，佇列語言選單可切換簡體和繁體中文。可先暫停佇列，提交後再恢復，以觀察各階段。互動服務的 worker 提交領取交易後在佇列鎖外按[所選檔位](#s35)等待。介面根據任務事件和歌曲歷史顯示進度，只有已提交且帶版本號的成功結果才觸發版本清單重新整理。 切換佇列語言或設定恢復時間不會修改草稿。若歷史已確認成功，同一佇列版本下遲到的「生成中」回執不會覆蓋已儲存的結果。
 
 `POST /api/generations` accepts the optional boolean `simulate_failure` on a first submission. Its default is false. The worker reports `simulated_failure` through the normal failure and refund transaction. Retries and replays drop the flag. `POST /api/generations/queue/retry-failed` uses the confirmed `queue_version`. The panel follows a replacement only after history confirms the receipt’s job IDs and revision. Terminal details must match the event’s job, status and attempt, the current revision and the latest known queue version or a newer one. If a submit or replay receipt arrives late, the panel reads that job once without repeating the POST. Active previews keep polling even when the waiting count is zero. No migration is required.
 
@@ -1220,3 +1220,25 @@ The initial check and manual refresh use the same public `GET /api/providers/sta
 首次检查和手动刷新共用公开接口 `GET /api/providers/status`。首次成功前，检查失败时保留本地徽标并显示「暂无成功记录」。相同或更高修订的有效响应会按收到的时间更新显示并清除提示。旧修订或已被取代的请求不能覆盖结果。切换语言只会重新格式化时间，不会重新发起请求。
 
 首次檢查和手動重新整理共用公開介面 `GET /api/providers/status`。首次成功前，檢查失敗時保留本機徽章並顯示「尚無成功紀錄」。相同或較新修訂的有效回應會依收到的時間更新顯示並清除提示。舊修訂或已被取代的請求無法覆蓋結果。切換語言只會重新格式化時間，不會重新發出請求。
+
+<a id="s35"></a>
+
+### S35 · Provider profiles for simulated generation / 模拟生成供应商档位 / 模擬生成供應商檔位
+
+In **Music preview**, choose **Fast**, **Balanced** (default) or **High quality** before generating. Simulated processing takes 0.5, 1 or 2 seconds respectively. Each preview still produces a one-second test tone for 5 credits. Your browser remembers the choice. The queue and history show each job’s original profile, including after a retry or replay. If the provider status check returns 503, you can still generate with your chosen profile.
+
+在「音乐试听」中，生成前可选「快速」「均衡」（默认）或「高质量」，模拟处理分别耗时 0.5、1 或 2 秒。每次试听仍为一秒测试音，成功扣 5 积分。浏览器会记住选择。队列和历史显示各任务提交时的档位，重试或复刻也沿用原档位。供应商状态检查返回 503 时，仍可按所选档位生成。
+
+在「音樂試聽」中，生成前可選「快速」「均衡」（預設）或「高品質」，模擬處理分別耗時 0.5、1 或 2 秒。每次試聽仍為一秒測試音，成功扣 5 點積分。瀏覽器會記住選擇。佇列和歷史顯示各任務送出時的檔位，重試或復刻也沿用原檔位。供應商狀態檢查回傳 503 時，仍可依所選檔位生成。
+
+The Web client saves the preference under `quya.providerProfile` in local storage. For a new job, `POST /api/generations` accepts `provider_profile` with values `fast`, `balanced` or `high_quality`. Omission and older jobs default to `balanced`. An unknown value in a request is rejected. The server records the choice in the job’s `params` and returns it on the receipt, job detail and song history. A duplicate submission returns the existing job. The original profile also applies to `retry_of`, batch retries and parameter replay.
+
+网页把偏好保存在本地存储的 `quya.providerProfile`。新任务通过 `POST /api/generations` 提交 `provider_profile`，可选 `fast`、`balanced` 或 `high_quality`。请求省略该字段或旧任务缺少该字段时默认 `balanced`，请求传入未知值会被拒绝。服务端将选择写入任务的 `params`，并在回执、详情和歌曲生成历史中返回档位。重复提交返回已有任务。显式重试（`retry_of`）、批量重试和按参数复刻都沿用原档位。
+
+網頁將偏好儲存在本機儲存空間的 `quya.providerProfile`。新任務透過 `POST /api/generations` 送出 `provider_profile`，可選 `fast`、`balanced` 或 `high_quality`。請求省略該欄位或舊任務缺少該欄位時預設為 `balanced`，請求傳入未知值會被拒絕。伺服器將選擇寫入任務的 `params`，並在回執、詳細資料和歌曲生成歷史中回傳檔位。重複送出會傳回既有任務。個別重試（`retry_of`）、批次重試和按參數復刻都沿用原檔位。
+
+Only the interactive mock worker’s delay changes. The wait estimate still refers to queue dispatch. No provider key is needed. The progress stages, one-shot failure, cancellation and refund rules stay the same. If submission itself fails, the panel retains the selection for a manual retry.
+
+档位只影响交互式模拟 worker 的处理延时。预计等待时间仍指排队到调度的时间。无需供应商密钥。进度阶段、单次模拟失败、取消和退款规则不变。若提交本身失败，面板会保留选择，方便手动重提。
+
+檔位只影響互動式模擬 worker 的處理延遲。預計等候時間仍指排隊到排程執行的時間。無需供應商金鑰。進度階段、單次模擬失敗、取消和退款規則維持不變。若送出失敗，面板會保留選擇，方便手動重送。

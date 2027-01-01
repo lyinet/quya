@@ -1547,6 +1547,23 @@ fn generation_endpoints_document_access_and_media() {
     for code in ["400", "401", "404"] {
         assert!(priority["responses"][code].is_object());
     }
+    assert_eq!(
+        schemas["ProviderProfile"]["enum"],
+        json!(["fast", "balanced", "high_quality"])
+    );
+    for schema in ["SubmitGeneration", "Generation", "GenerationHistory"] {
+        assert_eq!(
+            schemas[schema]["properties"]["provider_profile"]["$ref"],
+            "#/components/schemas/ProviderProfile"
+        );
+        assert_eq!(
+            schemas[schema]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("provider_profile")),
+            schema != "SubmitGeneration"
+        );
+    }
     for schema in ["Generation", "GenerationHistory"] {
         for field in ["queue_position", "estimated_wait_seconds", "queue_version"] {
             assert!(schemas[schema]["properties"][field].is_object());

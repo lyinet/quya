@@ -3,7 +3,7 @@ import test from 'node:test'
 import { existsSync, readFileSync } from 'node:fs'
 import { URL } from 'node:url'
 import { applyProgress, cancelGenerationPath, followGeneration, fusionGenerationLabel, generationHistoryCopy, generationHistoryStatus,
-  generationHistoryText, generationPayload, isGenerationHistory, previewNotice, providerCopy,
+  generationHistoryText, generationPayload, providerProfile, profileSeconds, withKnownProfile, isGenerationHistory, previewNotice, providerCopy,
   generationQueuePath, queuePausePath, isQueuePause, cancelAllQueuedPath, retryFailedPath, isGenerationQueue, isQueueCancellation, isQueueRetry,
   createQueueClock, localResumeTime, queueHint, replayGenerationPath, reorderGenerationPath,
   resumeCountdown } from '../src/generations.ts'
@@ -14,12 +14,44 @@ const id = '00000000-0000-4000-8000-000000000010'
 const draft = { id: '00000000-0000-4000-8000-000000000011', revision: 2, sections: ['private sample'] }
 
 test('generation targets only the saved revision, with explicit retries for failed jobs', () => {
-  const body = { draft_id: draft.id, revision: 2 }
+  const body = { draft_id: draft.id, revision: 2, provider_profile: 'balanced' }
   assert.deepEqual(generationPayload(draft), body)
   for (const status of ['queued', 'running', 'succeeded']) {
     assert.deepEqual(generationPayload(draft, { id, status }), body)
   }
   assert.deepEqual(generationPayload(draft, { id, status: 'failed' }), { ...body, retry_of: id })
+})
+
+test('provider profiles snapshot fresh submissions and survive progress, retries and old receipts', () => {
+  for (const [profile, seconds] of [['fast', 0.5], ['balanced', 1], ['high_quality', 2]]) {
+    assert.equal(profileSeconds[profile], seconds)
+    const payload = generationPayload(draft, undefined, true, profile)
+    assert.deepEqual(payload, { draft_id: draft.id, revision: 2, provider_profile: profile, simulate_failure: true })
+    const queued = { id, revision: 2, status: 'queued', attempts: 0, queue_version: 1, provider_profile: profile }
+    const running = applyProgress(queued, { status: 'running', attempts: 1 })
+    assert.equal(running.provider_profile, profile)
+    const failed = applyProgress(running, { id, revision: 2, status: 'failed', attempts: 1, queue_version: 2 })
+    assert.equal(failed.provider_profile, profile)
+    for (const status of ['failed', 'cancelled']) {
+      const next = profile === 'fast' ? 'high_quality' : 'fast'
+      assert.deepEqual(generationPayload(draft, { ...failed, status }, true, next),
+        { draft_id: draft.id, revision: 2, retry_of: id, provider_profile: profile })
+      assert.equal(generationPayload(draft, undefined, false, next).provider_profile, next)
+    }
+  }
+  for (const invalid of [undefined, null, 'live', 'constructor', 1]) assert.equal(providerProfile(invalid), 'balanced')
+  assert.equal(generationPayload(draft, { id, status: 'failed' }, false, 'fast').provider_profile, 'balanced')
+})
+
+test('provider profile reconciliation only copies a valid profile for the same job and revision', () => {
+  const latest = Object.freeze({ id, revision: 2, queue_version: 5, attempts: 2, status: 'running' })
+  const known = Object.freeze({ id, revision: 2, queue_version: 1, attempts: 0, status: 'queued', provider_profile: 'fast' })
+  const unrelated = [{ ...known, revision: 1 }, { ...known, id: 'other' }, { ...known, provider_profile: 'unknown' }]
+  assert.equal(withKnownProfile(latest, ...unrelated), latest)
+  assert.deepEqual(withKnownProfile(latest, ...unrelated, known), { ...latest, provider_profile: 'fast' })
+  const progress = applyProgress(known, { ...latest, provider_profile: 'high_quality' })
+  assert.deepEqual(progress, { ...latest, provider_profile: 'fast' })
+  assert.equal(applyProgress(progress, known), progress)
 })
 
 test('generation history preserves a safe parameter snapshot and replays by job ID', () => {
@@ -387,7 +419,7 @@ test('cancelled snapshots support explicit resubmission and stay terminal across
   assert.equal(cancelGenerationPath(id), `/api/generations/${id}/cancel`)
   assert.equal(generationHistoryStatus('cancelled'), 'Cancelled')
   assert.equal(generationHistoryStatus('cancelled', 'zh-Hant'), '已取消')
-  assert.deepEqual(generationPayload(draft, cancelled), { draft_id: draft.id, revision: 2, retry_of: id })
+  assert.deepEqual(generationPayload(draft, cancelled), { draft_id: draft.id, revision: 2, provider_profile: 'balanced', retry_of: id })
   assert.equal(isGenerationHistory([cancelled]), true)
   for (const bad of [{ attempts: -1 }, { revision: 0 }, { id: '../other' }, { params: null },
     { params: { sections: [] } }, { created_at: 'not-a-date' }]) {
@@ -432,7 +464,7 @@ test('older stream frames and unrelated history rows cannot rewind a claim or qu
 })
 
 test('simulated provider failure flag only applies to a fresh submission and errors use known translations', () => {
-  const body = { draft_id: draft.id, revision: 2 }
+  const body = { draft_id: draft.id, revision: 2, provider_profile: 'balanced' }
   assert.deepEqual(generationPayload(draft, undefined, true), { ...body, simulate_failure: true })
   for (const status of ['failed', 'cancelled']) {
     assert.deepEqual(generationPayload(draft, { id, status }, true), { ...body, retry_of: id })

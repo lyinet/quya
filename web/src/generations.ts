@@ -2,6 +2,14 @@ import type { RequestApi, ServerTimeSample } from './WorkspaceApi'
 import type { Draft } from './drafts'
 import type { DraftReuse } from './reuse'
 
+export const providerProfiles = ['fast', 'balanced', 'high_quality'] as const
+export type ProviderProfile = typeof providerProfiles[number]
+export const profileSeconds = { fast: 0.5, balanced: 1, high_quality: 2 } as const
+
+export function providerProfile(value: unknown): ProviderProfile {
+  return providerProfiles.find(profile => profile === value) ?? 'balanced'
+}
+
 type Progress = {
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   attempts: number
@@ -13,6 +21,7 @@ export interface Generation extends Progress {
   revision: number
   mock: boolean
   mock_reason: string | null
+  provider_profile?: ProviderProfile
   cost_credits: number
   queue_position: number | null
   estimated_wait_seconds: number | null
@@ -166,6 +175,9 @@ export const generationHistoryCopy = {
     retry: 'Retry history',
     retryNeedsHistory: 'Batch retry is unavailable. “Retry history” only reloads records and never submits jobs.',
     revision: 'Revision',
+    profileChoice: 'Provider profile for new previews', taskProfile: 'Task profile',
+    fast: 'Fast', balanced: 'Balanced', high_quality: 'High quality',
+    profileHint: 'Simulated processing takes {seconds} s. Retries and replays keep the original profile.',
     simulation: 'Simulated provider', preview: 'Music preview', generate: 'Generate preview',
     testTone: 'One-second test tone · 5 credits', simulateFailure: 'Simulate one failure',
     saveEdits: 'Save your edits to preview the new revision.', submitting: 'Submitting…',
@@ -228,6 +240,9 @@ export const generationHistoryCopy = {
     retry: '重试读取历史',
     retryNeedsHistory: '批量重试暂不可用。「重试读取历史」只会重新读取记录，不会提交任务。',
     revision: '修订',
+    profileChoice: '新试听的供应商档位', taskProfile: '任务档位',
+    fast: '快速', balanced: '均衡', high_quality: '高质量',
+    profileHint: '模拟处理耗时 {seconds} 秒。重试与复刻沿用原档位。',
     simulation: '模拟供应商', preview: '音乐试听', generate: '生成试听',
     testTone: '一秒测试音 · 5 积分', simulateFailure: '模拟失败一次',
     saveEdits: '请先保存修改，再为新修订生成试听。', submitting: '正在提交…',
@@ -290,6 +305,9 @@ export const generationHistoryCopy = {
     retry: '重試讀取歷史',
     retryNeedsHistory: '批次重試暫不可用。「重試讀取歷史」只會重新讀取紀錄，不會提交任務。',
     revision: '修訂',
+    profileChoice: '新試聽的供應商檔位', taskProfile: '任務檔位',
+    fast: '快速', balanced: '均衡', high_quality: '高品質',
+    profileHint: '模擬處理耗時 {seconds} 秒。重試與復刻沿用原檔位。',
     simulation: '模擬供應商', preview: '音樂試聽', generate: '生成試聽',
     testTone: '一秒測試音 · 5 點積分', simulateFailure: '模擬失敗一次',
     saveEdits: '請先儲存修改，再為新修訂生成試聽。', submitting: '正在提交…',
@@ -402,6 +420,14 @@ export function savedVersion(job?: Generation) {
     ? job.version_number : null
 }
 
+// Merge only the immutable field. Progress, version and queue position must come
+// from the winning snapshot, even if that response predates the profile field.
+export function withKnownProfile<T extends Generation>(snapshot: T, ...known: (Generation | undefined)[]): T {
+  const profile = known.find(item => item?.id === snapshot.id && item.revision === snapshot.revision &&
+    item.provider_profile && providerProfiles.includes(item.provider_profile))?.provider_profile
+  return profile && profile !== snapshot.provider_profile ? { ...snapshot, provider_profile: profile } : snapshot
+}
+
 // Reconnecting replays earlier attempts. A queued retry follows the running
 // event with the same attempt count. Only a new claim increases that count.
 export function applyProgress(current: Generation, event: Progress | Generation): Generation {
@@ -412,7 +438,7 @@ export function applyProgress(current: Generation, event: Progress | Generation)
     // A poll that started before a move can arrive after its response.
     if (event.id !== current.id || event.revision !== current.revision ||
       event.queue_version < current.queue_version || (event.status === 'succeeded' && !savedVersion(event))) return current
-    return event
+    return withKnownProfile(event, current)
   }
   if (current.status === event.status && current.attempts === event.attempts) return current
   const { status, attempts, error_code } = event
@@ -543,12 +569,17 @@ export function previewNotice(job?: Pick<Generation, 'mock' | 'mock_reason' | 'e
   }
 }
 
-export function generationPayload(draft: Pick<Draft, 'id' | 'revision'>, previous?: Generation, simulateFailure = false) {
+export function generationPayload(
+  draft: Pick<Draft, 'id' | 'revision'>, previous?: Generation, simulateFailure = false,
+  profile: ProviderProfile = 'balanced',
+) {
+  const retry = previous?.status === 'failed' || previous?.status === 'cancelled'
   return {
     draft_id: draft.id,
     revision: draft.revision,
+    provider_profile: retry ? providerProfile(previous.provider_profile) : profile,
     ...(!previous && simulateFailure ? { simulate_failure: true } : {}),
-    ...(previous?.status === 'failed' || previous?.status === 'cancelled' ? { retry_of: previous.id } : {}),
+    ...(retry ? { retry_of: previous.id } : {}),
   }
 }
 

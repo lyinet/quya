@@ -23,9 +23,9 @@ use quya_server::{
         Project, Song, SongVersion, VersionNode,
     },
     generations::{
-        CancelQueuedGenerations, Generation, GenerationHistory, GenerationQueue, QueueCancellation,
-        QueueMove, QueueRetry, ReorderGeneration, RetryFailedGenerations, SetQueuePause,
-        SubmitGeneration,
+        CancelQueuedGenerations, Generation, GenerationHistory, GenerationQueue, ProviderProfile,
+        QueueCancellation, QueueMove, QueueRetry, ReorderGeneration, RetryFailedGenerations,
+        SetQueuePause, SubmitGeneration,
     },
     repository::Workspace,
 };
@@ -555,7 +555,7 @@ impl Modify for BearerAuth {
         producers::list, producers::detail, producers::chat, producers::directions),
     components(schemas(CreateProject, CreateSong, NewVersion, Project, Song, SongVersion,
         VersionNode, VersionSearch, SetVersionTags, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,
-        CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, Generation, GenerationHistory, ReorderGeneration, QueueMove, SubmitGeneration,
+        CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, Generation, GenerationHistory, ReorderGeneration, QueueMove, SubmitGeneration, ProviderProfile,
         GenerationQueue, SetQueuePause, CancelQueuedGenerations, QueueCancellation, RetryFailedGenerations, QueueRetry)),
     modifiers(&BearerAuth, &InspirationPatchSchema)
 )]

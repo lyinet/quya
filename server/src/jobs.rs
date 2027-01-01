@@ -10,7 +10,9 @@ use uuid::Uuid;
 use crate::{
     artifacts::{ArtifactStore, LocalArtifacts},
     domain::JobStatus,
-    generations::{audio_url, bump_queue_version, lock_queue, next_queue_priority},
+    generations::{
+        ProviderProfile, audio_url, bump_queue_version, lock_queue, next_queue_priority,
+    },
     providers::{
         Generated, ImageProvider, LlmProvider, Media, MusicAdapter, MusicProvider, ProviderError,
         preview_request,
@@ -69,6 +71,8 @@ struct QueueJob {
     freeze_id: Option<Uuid>,
     kind: String,
     prompt: Option<String>,
+    #[sqlx(try_from = "Option<String>")]
+    provider_profile: ProviderProfile,
     status: JobStatus,
     attempts: i32,
     cost_credits: i64,
@@ -79,6 +83,17 @@ struct QueueJob {
 }
 
 impl QueueJob {
+    fn simulated_delay(&self) -> Duration {
+        if self.kind != "music" || self.freeze_id.is_none() {
+            return Duration::ZERO;
+        }
+        match self.provider_profile {
+            ProviderProfile::Fast => Duration::from_millis(500),
+            ProviderProfile::Balanced => Duration::from_secs(1),
+            ProviderProfile::HighQuality => Duration::from_secs(2),
+        }
+    }
+
     /// Returns the delay until the next claim or recovery. Invalid edges never mutate the job.
     fn advance(&mut self, action: Action) -> Option<i32> {
         use JobStatus::*;
@@ -242,13 +257,13 @@ pub struct Worker<P, S = LocalArtifacts> {
     db: PgPool,
     provider: P,
     store: S,
-    preview_delay: Duration,
+    simulate_progress: bool,
 }
 
 impl<S: ArtifactStore> Worker<crate::providers::MockProvider, S> {
     /// Give the local preview a visible running stage in the interactive server.
     pub fn with_simulated_progress(mut self) -> Self {
-        self.preview_delay = Duration::from_secs(1);
+        self.simulate_progress = true;
         self
     }
 }
@@ -265,7 +280,7 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
             db,
             provider,
             store,
-            preview_delay: Duration::ZERO,
+            simulate_progress: false,
         }
     }
 
@@ -304,8 +319,9 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
     async fn execute(&self, job: &QueueJob) -> Action {
         // The claim and running event have committed. Hold no queue locks
         // while simulating work. The ordinary lease still guards completion.
-        if job.kind == "music" && job.freeze_id.is_some() && !self.preview_delay.is_zero() {
-            sleep(self.preview_delay).await;
+        let delay = job.simulated_delay();
+        if self.simulate_progress && !delay.is_zero() {
+            sleep(delay).await;
         }
         let call = generate(&self.provider, job, &self.store);
         match timeout(PROVIDER_TIMEOUT, call).await {
@@ -336,6 +352,7 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
         // metadata outside serde_json::Value's range and must not stall polling.
         let job = sqlx::query_as::<_, QueueJob>(
             "SELECT id, user_id, freeze_id, kind, status, attempts, cost_credits,
+                    params->>'provider_profile' AS provider_profile,
                     CASE WHEN freeze_id IS NOT NULL THEN params::text
                          WHEN NOT params ? 'prompt' THEN ''
                          WHEN jsonb_typeof(params->'prompt') = 'string' THEN params->>'prompt'
@@ -405,11 +422,68 @@ mod tests {
             kind: kind.into(),
             status: Queued,
             prompt: Some("雨巷".into()),
+            provider_profile: ProviderProfile::default(),
             attempts: 0,
             cost_credits: 0,
             result: None,
             error_code: None,
         }
+    }
+
+    #[test]
+    fn simulated_delay_depends_only_on_the_preview_snapshot() {
+        let mut job = queued("music");
+        assert_eq!(job.simulated_delay(), Duration::ZERO);
+        job.freeze_id = Some(Uuid::nil());
+        for (profile, millis) in [("fast", 500), ("balanced", 1000), ("high_quality", 2000)] {
+            job.provider_profile = Some(profile.to_owned()).into();
+            for attempt in 1..=MAX_ATTEMPTS {
+                job.attempts = attempt;
+                assert_eq!(job.simulated_delay(), Duration::from_millis(millis));
+            }
+        }
+        job.kind = "image".into();
+        assert_eq!(job.simulated_delay(), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn profiled_mock_previews_save_the_same_tone_and_charge_once_without_a_key() {
+        let root = std::env::temp_dir().join(format!("quya-profile-{}", Uuid::new_v4()));
+        let store = LocalArtifacts::new(&root);
+        // execute() only uses the local provider and store. Never claim from a database.
+        let worker = Worker::with_store(
+            PgPool::connect_lazy_with(PgConnectOptions::new()),
+            MockProvider,
+            store.clone(),
+        );
+        let mut original = None;
+        for profile in ["fast", "balanced", "high_quality"] {
+            let mut job = queued("music");
+            job.freeze_id = Some(Uuid::nil());
+            job.provider_profile = Some(profile.to_owned()).into();
+            job.prompt = Some(
+                json!({
+                    "provider": "mock", "provider_profile": profile, "source_revision": 1,
+                    "direction": {"title":"Orbit","genre":"pop","mood":"calm",
+                        "instruments":["synth"],"vocals":"soft","perspective":"first"},
+                    "sections": [{"kind":"verse","text":"Synthetic sample"}]
+                })
+                .to_string(),
+            );
+            assert_eq!(job.advance(Action::Claim), Some(LEASE_SECONDS));
+            let outcome = worker.execute(&job).await;
+            assert_eq!(job.advance(outcome), Some(0));
+            assert_eq!(job.advance(complete()), None);
+            assert_eq!(
+                (job.status, job.cost_credits, job.attempts),
+                (Succeeded, 5, 1)
+            );
+            let wav = store.read(job.id, job.attempts).await.unwrap();
+            assert!(wav.starts_with(b"RIFF"));
+            assert_eq!(&wav, original.get_or_insert_with(|| wav.clone()));
+            worker.discard(&job).await;
+        }
+        tokio::fs::remove_dir(root).await.unwrap();
     }
 
     fn complete() -> Action {

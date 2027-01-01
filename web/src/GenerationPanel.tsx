@@ -8,10 +8,11 @@ import {
   generationHistoryCopy, generationHistoryLanguages, generationHistoryStatus, generationPayload,
   generationQueuePath, hasQueuePosition, isActive, isGenerationHistory, isGenerationQueue, isGenerationSnapshot,
   isQueueCancellation, isQueuePause, isQueueRetry, localResumeTime, previewNotice, queueHint, queuePausePath,
-  reorderGenerationPath, replayGenerationPath, resumeCountdown, retryFailedPath, savedVersion,
+  profileSeconds, providerProfile, providerProfiles, reorderGenerationPath, replayGenerationPath,
+  resumeCountdown, retryFailedPath, savedVersion, withKnownProfile,
 } from './generations'
 import type {
-  Generation, GenerationHistory, GenerationHistoryLanguage, GenerationQueue, QueueCancellation, QueuePause, QueueRetry,
+  Generation, GenerationHistory, GenerationHistoryLanguage, GenerationQueue, ProviderProfile, QueueCancellation, QueuePause, QueueRetry,
 } from './generations'
 import { Locale, useText } from './locale'
 import {
@@ -97,11 +98,12 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
   // new ID named by the receipt, once this song's history confirms it.
   const replacement = job && (job.status === 'failed' || isActive(job)) &&
     receipt && Object.hasOwn(receipt.retries, job.id) ? receipt.retries[job.id] : undefined
-  const receive = useEffectEvent((items: GenerationHistory[]) => {
+  const receive = useEffectEvent((incoming: GenerationHistory[]) => {
     // A refresh can clear the account counts. A successful move still
     // confirms a rank and version even when the preview is a different job.
     const refreshing = !account && lastQueueSnapshot.current
     const previous = new Map(history?.map(item => [item.id, item]))
+    const items = incoming.map(row => withKnownProfile(row, job, previous.get(row.id)))
     if (items.some(item => {
       const prior = previous.get(item.id)
       if (item.status === 'queued' && prior && item.queue_version < prior.queue_version) return true
@@ -140,7 +142,9 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
     setFailed(false)
     lastHistory.current = items
     setHistory(items)
-    if (current && (replacement || isActive(job))) onProgress(current, !!replacement)
+    if (current && job && (replacement || isActive(job) || (!job.provider_profile && current.provider_profile))) {
+      onProgress(current, !!replacement)
+    }
     // A new retry can finish before the first poll, without an active row
     // in the previous history. Notify once, leaving the open preview to SSE.
     const finished = items.find(item => {
@@ -278,12 +282,23 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
     // submission can resolve after history has already published its child.
     reconcileReceipt(next: Generation) {
       const known = lastHistory.current.find(row => row.id === next.id)
-      if (!known || known.queue_version !== next.queue_version) return next
+      if (!known) return next
       if (known.revision !== next.revision) throw new TypeError('Unrelated generation history')
-      return applyProgress(known, next)
+      const latest = known.queue_version === next.queue_version ? applyProgress(known, next) : next
+      return withKnownProfile(latest, known, next)
     },
     historyReady: history !== undefined && !failed,
     interruptPoll: () => polling.current?.abort(),
+  }
+}
+
+const profileKey = 'quya.providerProfile'
+
+function savedProfile() {
+  try {
+    return providerProfile(window.localStorage.getItem(profileKey))
+  } catch {
+    return 'balanced' as const
   }
 }
 
@@ -294,6 +309,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
   const lang = selected ?? locale
   const copy = generationHistoryCopy[lang]
   const fusionLabel = fusionGenerationLabel(draft.reuse, lang)
+  const [profile, setProfile] = useState(savedProfile)
   const [job, setJob] = useState(initial)
   const [fromHistory, setFromHistory] = useState(false)
   const notice = previewNotice(job, lang)
@@ -316,7 +332,13 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
     onVersion(version)
   }, [onVersion])
   const queue = useSongQueue(api, draft.song_id, job, retrySummary, retryingAll || changingPause, (item, replacing) => {
-    setJob(prev => replacing ? item : prev && applyProgress(prev, item))
+    setJob(prev => {
+      if (replacing) return item
+      if (!prev) return prev
+      if (isActive(prev)) return applyProgress(prev, item)
+      // Reopened terminal details may lack the profile returned by history.
+      return prev.provider_profile ? prev : withKnownProfile(prev, item)
+    })
   }, notifyVersion)
 
   // On reopen, the first job detail can already be newer than the tree.
@@ -361,7 +383,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
     if (detail.id !== receipt.id || detail.revision !== revision) {
       throw new TypeError('Unrelated generation detail')
     }
-    return detail
+    return detail.provider_profile ? detail : withKnownProfile(detail, receipt)
   }
 
   function acceptPreview(next: Generation) {
@@ -373,13 +395,22 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
     setJob(queue.reconcileReceipt(next))
   }
 
+  function chooseProfile(next: ProviderProfile) {
+    setProfile(next)
+    try {
+      window.localStorage.setItem(profileKey, next)
+    } catch {
+      // Keep the choice for this panel if the browser blocks storage.
+    }
+  }
+
   function submit(simulateFailure = false) {
     // A replay can belong to an older revision or another draft of this song.
     if (fromHistory && job) return execute({ id: job.id, revision: job.revision, kind: 'retry' })
     setCommand(undefined)
     void run(async signal => {
       const receipt = await api<Generation>('/api/generations', {
-        method: 'POST', signal, body: JSON.stringify(generationPayload(draft, job, simulateFailure)),
+        method: 'POST', signal, body: JSON.stringify(generationPayload(draft, job, simulateFailure, profile)),
       })
       return confirmReceipt(receipt, draft.revision, signal)
     }, acceptPreview)
@@ -536,7 +567,24 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
           <p>{copy.testTone}</p>
         </div>
       )}
+      {(!job || job.mock) && (
+        <fieldset className="generation-profiles" lang={lang}>
+          <legend>{copy.profileChoice}</legend>
+          <div>
+            {providerProfiles.map(value => (
+              <button type="button" className="secondary-button" key={value}
+                aria-pressed={profile === value} onClick={() => chooseProfile(value)}>
+                {copy[value]}
+              </button>
+            ))}
+          </div>
+          <p>{copy.profileHint.replace('{seconds}', String(profileSeconds[profile]))}</p>
+        </fieldset>
+      )}
       {dirty && <p lang={lang}>{copy.saveEdits}</p>}
+      {job?.mock && <p lang={lang} className="generation-task-profile">
+        {copy.taskProfile} · {copy[providerProfile(job.provider_profile)]}
+      </p>}
       {job?.mock && (isActive(job) || completed !== null) && (
         <progress lang={lang} aria-label={copy.progress}
           aria-valuetext={paused && job.status === 'queued' ? copy.pausedJob : generationHistoryStatus(job.status, lang)}
@@ -861,7 +909,9 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
               <span>{paused && item.status === 'queued' ? copy.pausedJob : generationHistoryStatus(item.status, lang)}</span>
             </div>
             <QueueHint job={item} lang={lang} paused={paused} ready={ready} />
-            <p>{copy[item.mock ? 'simulation' : 'unavailable']} · {new Date(item.created_at).toLocaleString(lang)}</p>
+            <p>{copy[item.mock ? 'simulation' : 'unavailable']}
+              {item.mock && ` · ${copy[providerProfile(item.provider_profile)]}`} · {new Date(item.created_at).toLocaleString(lang)}
+            </p>
             <details>
               <summary>{copy.parameters}</summary>
               <pre>{JSON.stringify(item.params, null, 2)}</pre>
