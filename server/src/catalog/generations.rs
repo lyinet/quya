@@ -13,7 +13,8 @@ use quya_server::{
     generations::{
         CancelQueuedGenerations, DuplicateProviderProfile, Generation, GenerationError,
         GenerationHistory, GenerationQueue, ProviderProfileCopy, QueueCancellation, QueueRetry,
-        ReorderGeneration, RetryFailedGenerations, SetQueuePause, SubmitGeneration,
+        RenameProviderProfile, ReorderGeneration, RetryFailedGenerations, SetQueuePause,
+        SubmitGeneration,
     },
 };
 
@@ -25,6 +26,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/provider-profiles/copies", get(profile_copies))
         .route("/provider-profiles/duplicate", post(duplicate_profile))
+        .route("/provider-profiles/rename", post(rename_profile))
         .route("/generations", post(submit))
         .route("/generations/queue", get(queue))
         .route("/generations/queue/pause", post(set_pause))
@@ -44,6 +46,14 @@ impl From<GenerationError> for ApiError {
             GenerationError::Database(e) => e.into(),
             GenerationError::InvalidProfileCopy => Self::bad_request(
                 "Invalid profile copy number / 配置副本编号无效 / 設定副本編號無效",
+            ),
+            GenerationError::InvalidProfileName => Self::bad_request(
+                "Use 1–40 characters on one line after trimming. / 去掉首尾空白后请输入 1～40 个字符，限单行。 / 去除首尾空白後請輸入 1～40 個字元，限單行。",
+            ),
+            GenerationError::ProfileNameTaken => Self::new(
+                StatusCode::CONFLICT,
+                "profile_name_taken",
+                "This name is already used or reserved. / 此名称已使用或为保留名称。 / 此名稱已使用或為保留名稱。",
             ),
             GenerationError::Invalid => Self::bad_request("Invalid revision / 修订号无效"),
             GenerationError::NotQueued => Self::new(
@@ -105,6 +115,19 @@ pub(super) async fn duplicate_profile(
         StatusCode::CREATED,
         Json(repo.duplicate_provider_profile(body(payload)?).await?),
     ))
+}
+
+/// Change a private copy label. Submitted previews retain their original names.
+#[utoipa::path(post, path = "/provider-profiles/rename", request_body = RenameProviderProfile,
+    responses((status = 200, body = ProviderProfileCopy), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse),
+        (status = 409, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn rename_profile(
+    Session(repo): Session,
+    payload: Payload<RenameProviderProfile>,
+) -> Result<Json<ProviderProfileCopy>, ApiError> {
+    Ok(Json(repo.rename_provider_profile(body(payload)?).await?))
 }
 
 /// Reserve 5 credits for a saved revision. 重复请求返回同一任务。

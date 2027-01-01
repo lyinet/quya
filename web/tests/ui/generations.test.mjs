@@ -9,6 +9,7 @@ const cancelAllPath = queuePath + '/cancel-all'
 const retryFailedPath = queuePath + '/retry-failed'
 const copiesPath = '/api/provider-profiles/copies'
 const duplicatePath = '/api/provider-profiles/duplicate'
+const renamePath = '/api/provider-profiles/rename'
 const providerStatusPath = '/api/providers/status'
 const providerSnapshot = {
   revision: 1,
@@ -2238,6 +2239,344 @@ function profileStorage(t, initial) {
 
 const firstFast = { provider_profile: 'fast', provider_profile_copy: 1, name: 'Fast (copy)' }
 const secondFast = { provider_profile: 'fast', provider_profile_copy: 2, name: 'Fast (copy 2)' }
+
+const fastRef = { provider_profile: 'fast', provider_profile_copy: 1 }
+const namedFast = name => ({ ...fastRef, name, renamed: true })
+
+function copyNameInput(container) {
+  const input = container.findAll('INPUT').find(node =>
+    ['Copy name', '副本名称', '副本名稱'].includes(node.closest('LABEL')?.textContent))
+  assert.ok(input, 'Missing copy name field')
+  return input
+}
+
+function enterCopyName(container, value) {
+  return act(async () => {
+    const input = copyNameInput(container)
+    input.type = 'text'
+    input.value = value
+    input.emit('input')
+  })
+}
+
+test('rename copy validates all tiers locally, respects composition and cancels without saving', async t => {
+  const { render, state, container, click, button, language } = setup(t, [], { noPreview: true })
+  state.copies = () => [firstFast, { ...namedFast('Night'), provider_profile: 'balanced' }]
+  await render()
+  assert.equal(container.findAll('BUTTON').some(b => b.textContent === 'Rename copy'), false)
+  await click('Fast (copy)')
+  await click('Rename copy')
+  assert.notEqual(button('Duplicate profile').getAttribute('disabled'), null)
+  for (const name of [' \u3000 ', '🎧'.repeat(41)]) {
+    await enterCopyName(container, name)
+    await click('Save name')
+    assert.match(container.textContent, /Enter 1–40 characters/)
+    const input = copyNameInput(container)
+    assert.equal(input.getAttribute('aria-invalid'), 'true')
+    const descriptions = input.getAttribute('aria-describedby').split(' ').map(id =>
+      container.findAll('P').find(p => p.getAttribute('id') === id)?.textContent)
+    assert.match(descriptions[0], /Names are case-sensitive/)
+    assert.match(descriptions[1], /Enter 1–40 characters/)
+  }
+  await language('zh')
+  for (const name of ['  Night ', '高品質（副本 3）', 'Balanced']) {
+    await enterCopyName(container, name)
+    await click('保存名称')
+    assert.match(container.textContent, /此名称已被使用或为保留名称/)
+  }
+  await enterCopyName(container, 'night')
+  const input = copyNameInput(container)
+  assert.equal(input.getAttribute('aria-invalid'), 'false')
+  await act(async () => input.emit('keydown', { key: 'Enter', isComposing: true }))
+  await act(async () => assert.ok(input.emit('keydown', { key: 'Escape' }).defaultPrevented))
+  assert.equal(button('快速（副本）').getAttribute('aria-pressed'), 'true')
+  await click('重命名副本')
+  assert.equal(copyNameInput(container).value, '')
+  await click('取消')
+  assert.deepEqual(state.posts, [])
+})
+
+test('rename copy trims 40 code points, keeps literal labels across languages and submits only a reference', async t => {
+  const storage = profileStorage(t)
+  const { render, state, click, button, container, language } = setup(t, [], { noPreview: true, accountId: 'a' })
+  const name = '🎧'.repeat(38) + '$&'
+  state.copies = () => [firstFast]
+  state.respond = () => namedFast(name)
+  await render()
+  await click('Fast (copy)')
+  await click('Rename copy')
+  await enterCopyName(container, '\u3000' + name + '  ')
+  await act(async () => assert.ok(copyNameInput(container).emit('keydown', { key: 'Enter' }).defaultPrevented))
+  assert.ok(container.textContent.includes('Renamed to ' + name + '.'))
+  assert.equal(storage.get('quya.providerProfile:a'), 'fast:1')
+  assert.equal(button(name).getAttribute('aria-pressed'), 'true')
+  assert.match(container.textContent, /Fast · Simulated processing takes 0.5 s/)
+  await language('zh')
+  assert.ok(container.textContent.includes('已重命名为「' + name + '」。'))
+  await language('zh-TW')
+  assert.ok(container.textContent.includes('已重新命名為「' + name + '」。'))
+  await click('重新命名副本')
+  assert.equal(copyNameInput(container).value, name)
+  await click('取消')
+  await language('en')
+  state.respond = () => {
+    state.rows = [{ ...job('new', 'queued'), ...fastRef, provider_profile_name: name, mock_reason: 'missing_key' }]
+    return state.rows[0]
+  }
+  await click('Generate preview')
+  assert.ok(container.textContent.includes('Task profile · ' + name))
+  state.respond = () => secondFast
+  await click('Duplicate profile')
+  assert.equal(button('Fast (copy 2)').getAttribute('aria-pressed'), 'true')
+  assert.deepEqual(state.posts, [
+    [renamePath, { ...fastRef, name }],
+    [base, { draft_id: draft.id, revision: 2, ...fastRef }],
+    [duplicatePath, fastRef],
+  ])
+})
+
+test('rename copy keeps the submitted label in partial details, history and retries', async t => {
+  const detail = { ...job('current', 'failed'), ...fastRef, error_code: 'simulated_failure' }
+  const row = { ...detail, provider_profile_name: 'Frozen' }
+  const legacy = { ...job('numbered', 'succeeded', 1), ...fastRef }
+  const { render, state, container, click, button } = setup(t, [row, legacy])
+  state.detail = () => detail
+  state.copies = () => [namedFast('Yesterday')]
+  await render()
+  await click('Yesterday')
+  await click('Rename copy')
+  assert.equal(copyNameInput(container).value, 'Yesterday')
+  await enterCopyName(container, 'Today')
+  state.respond = () => namedFast('Today')
+  await click('Save name')
+  assert.equal(button('Today').getAttribute('aria-pressed'), 'true')
+  assert.match(container.textContent, /Task profile · Frozen/)
+  const [named, numbered] = container.findAll('ARTICLE')
+  assert.match(named.textContent, /Frozen/)
+  assert.match(numbered.textContent, /Fast \(copy\)/)
+  assert.doesNotMatch(numbered.textContent, /Today|Yesterday|Frozen/)
+  state.respond = () => {
+    state.rows = [{ ...job('retry', 'queued'), ...fastRef, provider_profile_name: 'Frozen' }, row, legacy]
+    return state.rows[0]
+  }
+  await click('Retry generation')
+  assert.deepEqual(state.posts, [
+    [renamePath, { ...fastRef, name: 'Today' }],
+    [base, { draft_id: draft.id, revision: 2, retry_of: 'current', ...fastRef }],
+  ])
+  assert.match(container.textContent, /Task profile · Frozen/)
+})
+
+test('rename copy ignores repeated saves and late success cannot change a later selection or account', async t => {
+  const pending = Promise.withResolvers()
+  const a = setup(t, [], { noPreview: true, accountId: 'a' })
+  a.state.copies = () => [firstFast]
+  a.state.respond = () => pending.promise
+  await a.render()
+  await a.click('Fast (copy)')
+  await a.click('Rename copy')
+  await enterCopyName(a.container, 'Dawn')
+  const save = a.button('Save name')
+  await act(async () => { save.emit('click'); save.emit('click') })
+  assert.notEqual(a.button('Saving name…').getAttribute('disabled'), null)
+  await a.click('High quality')
+  const b = setup(t, [], { noPreview: true, accountId: 'b' })
+  b.state.copies = () => [namedFast('Evening')]
+  await b.render()
+  await b.click('Evening')
+  await act(async () => pending.resolve(namedFast('Dawn')))
+  assert.equal(a.button('Dawn').getAttribute('aria-pressed'), 'false')
+  assert.equal(a.button('High quality').getAttribute('aria-pressed'), 'true')
+  assert.equal(b.button('Evening').getAttribute('aria-pressed'), 'true')
+  assert.doesNotMatch(b.container.textContent, /Dawn/)
+  assert.deepEqual(a.state.posts, [[renamePath, { ...fastRef, name: 'Dawn' }]])
+  assert.deepEqual(b.state.posts, [])
+})
+
+test('rename copy rejects mismatched receipts and recovers a lost response with a single GET', async t => {
+  const { render, state, container, click, button, language } = setup(t, [], { noPreview: true })
+  state.copies = () => [firstFast]
+  await render()
+  await language('zh-TW')
+  await click('快速（副本）')
+  await click('重新命名副本')
+  await enterCopyName(container, '月光')
+  for (const response of [namedFast('Other'), { ...namedFast('月光'), provider_profile_copy: 2 }, null]) {
+    state.respond = () => { if (!response) throw new TypeError(); return response }
+    await click('儲存名稱')
+    assert.match(container.textContent, /無法確認新名稱/)
+    assert.equal(button('快速（副本）').getAttribute('aria-pressed'), 'true')
+    assert.equal(copyNameInput(container).value, '月光')
+    assert.equal(copyNameInput(container).getAttribute('aria-invalid'), 'false')
+  }
+  await click('均衡')
+  const reads = []
+  state.copies = (_signal, method) => { reads.push(method); return [namedFast('月光')] }
+  await click('重新載入副本')
+  assert.deepEqual(reads, ['GET'])
+  assert.equal(state.posts.length, 3)
+  assert.equal(button('均衡').getAttribute('aria-pressed'), 'true')
+  assert.equal(button('月光').getAttribute('aria-pressed'), 'false')
+  assert.doesNotMatch(container.textContent, /無法確認新名稱/)
+})
+
+test('rename copy keeps read-only recovery after a different copy is renamed successfully', async t => {
+  const { render, state, click, button, container } = setup(t, [], { noPreview: true })
+  const other = { provider_profile: 'balanced', provider_profile_copy: 1 }
+  state.copies = () => [firstFast, { ...other, name: 'Balanced (copy)' }]
+  await render()
+  const reads = []
+  const confirmed = { ...other, name: 'Morning', renamed: true }
+  state.copies = (_signal, method) => { reads.push(method); return [namedFast('Night'), confirmed] }
+  state.respond = () => { throw new TypeError() }
+  await click('Fast (copy)')
+  await click('Rename copy')
+  await enterCopyName(container, 'Night')
+  await click('Save name')
+  assert.match(container.textContent, /Could not confirm the new name/)
+  await click('Balanced (copy)')
+  await click('Rename copy')
+  await enterCopyName(container, 'Morning')
+  state.respond = () => confirmed
+  await click('Save name')
+  assert.equal(button('Morning').getAttribute('aria-pressed'), 'true')
+  assert.deepEqual(reads, [])
+  await click('Reload copies')
+  assert.equal(button('Night').getAttribute('aria-pressed'), 'false')
+  assert.equal(button('Morning').getAttribute('aria-pressed'), 'true')
+  assert.doesNotMatch(container.textContent, /Reload copies|Could not confirm/)
+  assert.deepEqual(reads, ['GET'])
+  assert.deepEqual(state.posts, [
+    [renamePath, { ...fastRef, name: 'Night' }],
+    [renamePath, { ...other, name: 'Morning' }],
+  ])
+})
+
+test('rename copy restores the selected name after a failed reload without repeating the edit', async t => {
+  const storage = profileStorage(t)
+  const { render, state, container, click, button, language } = setup(t, [], { noPreview: true, accountId: 'a' })
+  state.copies = () => [namedFast('Dusk')]
+  state.respond = () => { throw new TypeError() }
+  await render()
+  // Count only reads after StrictMode's initial loads.
+  const reads = []
+  let copies = [namedFast('Dusk')]
+  state.copies = (_signal, method) => { reads.push(method); return copies }
+  await click('Dusk')
+  await click('Rename copy')
+  await enterCopyName(container, 'Discard')
+  await click('Cancel')
+  await click('Rename copy')
+  assert.equal(copyNameInput(container).value, 'Dusk')
+  await enterCopyName(container, '  晨光 🎧  ')
+  await click('Save name')
+  assert.match(container.textContent, /Could not confirm the new name/)
+  await language('zh')
+  assert.match(container.textContent, /无法确认新名称/)
+  // Reject the entire list if another tier reports the same custom name.
+  assert.deepEqual(reads, [])
+  copies = [namedFast('晨光 🎧'), { ...namedFast('晨光 🎧'), provider_profile: 'balanced' }]
+  await click('重新加载副本')
+  assert.deepEqual(reads, ['GET'])
+  assert.match(container.textContent, /暂时无法加载副本/)
+  assert.equal(button('Dusk').getAttribute('aria-pressed'), 'true')
+  assert.notEqual(button('重命名副本').getAttribute('disabled'), null)
+  copies = [namedFast('晨光 🎧')]
+  await language('zh-TW')
+  await click('重新載入副本')
+  assert.equal(button('晨光 🎧').getAttribute('aria-pressed'), 'true')
+  assert.equal(storage.get('quya.providerProfile:a'), 'fast:1')
+  assert.doesNotMatch(container.textContent, /Dusk|暫時無法載入|無法確認/)
+  await click('重新命名副本')
+  assert.equal(copyNameInput(container).value, '晨光 🎧')
+  assert.deepEqual(reads, ['GET', 'GET'])
+  assert.deepEqual(state.posts, [[renamePath, { ...fastRef, name: '晨光 🎧' }]])
+})
+
+test('rename copy leaves the original and replay labels intact through a partial history refresh', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const source = { ...job('old', 'succeeded', 1), ...fastRef, provider_profile_name: 'Dawn', version_number: 2 }
+  const { render, state, container, click, button, language } = setup(t, [source], { noPreview: true })
+  state.copies = () => [namedFast('Dawn')]
+  state.respond = () => namedFast('Noon')
+  await render()
+  await click('Dawn')
+  await click('Rename copy')
+  await enterCopyName(container, 'Noon')
+  await click('Save name')
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Simulated provider · Dawn/)
+  state.respond = () => {
+    const replay = { ...job('replay', 'queued', 1), ...fastRef, provider_profile_name: 'Dawn' }
+    state.rows = [replay, source]
+    return replay
+  }
+  await click('Replay parameters · Revision 1')
+  assert.match(container.textContent, /Task profile · Dawn/)
+  // The same copy on a different job must not inherit either frozen label.
+  state.rows = [
+    { ...job('new', 'queued', 1), ...fastRef, provider_profile_name: 'Noon', queue_version: 2 },
+    { ...job('replay', 'running', 1), ...fastRef, queue_version: 2 },
+    { ...job('old', 'succeeded', 1), ...fastRef, version_number: 2, queue_version: 2 },
+  ]
+  await act(async () => t.mock.timers.tick(2000))
+  await language('zh-TW')
+  assert.match(container.textContent, /任務檔位 · Dawn/)
+  assert.equal(button('Noon').getAttribute('aria-pressed'), 'true')
+  assert.deepEqual(container.findAll('ARTICLE').map(row => row.textContent.match(/Dawn|Noon/g)),
+    [['Noon'], ['Dawn'], ['Dawn']])
+  assert.deepEqual(state.posts, [
+    [renamePath, { ...fastRef, name: 'Noon' }],
+    [base + '/old/replay', undefined],
+  ])
+})
+
+test('rename copy maps server conflicts and invalid names through the workspace API', async t => {
+  const { render, click, container, button } = mount(t)
+  const posts = []
+  let status = 409
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === copiesPath) return Response.json([firstFast])
+    if (path === providerStatusPath) return Response.json(providerSnapshot)
+    if (path === historyPath) return Response.json([])
+    if (path === queuePath) return Response.json(accountQueue([]))
+    assert.equal(path, renamePath)
+    assert.equal(options.method, 'POST')
+    posts.push(JSON.parse(options.body))
+    return Response.json({ error: { code: 'rejected' } }, { status: await status })
+  })
+  function Workspace() {
+    const api = useWorkspaceApi({ session: {}, setSession: assert.fail })
+    return h(GenerationPanel, { api, draft: { ...draft, generation_id: null }, dirty: false, onVersion: assert.fail })
+  }
+  await render(h(Workspace))
+  await click('Fast (copy)')
+  await click('Rename copy')
+  await enterCopyName(container, 'Taken elsewhere')
+  await click('Save name')
+  assert.match(container.textContent, /This name is taken or reserved/)
+  await enterCopyName(container, 'Edited')
+  assert.doesNotMatch(container.textContent, /This name is taken or reserved/)
+  status = 400
+  await click('Save name')
+  assert.match(container.textContent, /Enter 1–40 characters/)
+  await click('Cancel')
+  assert.doesNotMatch(container.textContent, /Enter 1–40 characters/)
+  assert.equal(button('Fast (copy)').getAttribute('aria-pressed'), 'true')
+  const late = Promise.withResolvers()
+  status = late.promise
+  await click('Rename copy')
+  await enterCopyName(container, 'Late conflict')
+  await click('Save name')
+  await click('Balanced')
+  await act(async () => late.resolve(409))
+  assert.equal(button('Balanced').getAttribute('aria-pressed'), 'true')
+  assert.doesNotMatch(container.textContent, /This name is taken or reserved|Reload copies/)
+  assert.deepEqual(posts, [
+    { ...fastRef, name: 'Taken elsewhere' },
+    { ...fastRef, name: 'Edited' },
+    { ...fastRef, name: 'Late conflict' },
+  ])
+})
 
 test('duplicate an existing profile, select the copy, duplicate again, restore and generate without a key', async t => {
   const storage = profileStorage(t)

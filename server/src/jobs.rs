@@ -472,6 +472,7 @@ mod tests {
             });
             if let Some(number) = copy {
                 params["provider_profile_copy"] = json!(number);
+                params["provider_profile_name"] = json!("Synthetic night");
             }
             job.prompt = Some(params.to_string());
             assert_eq!(job.advance(Action::Claim), Some(LEASE_SECONDS));

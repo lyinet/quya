@@ -68,6 +68,7 @@ pub(super) async fn request_with_method(
             StatusCode::NOT_FOUND => "not_found",
             StatusCode::PAYMENT_REQUIRED => "insufficient_credits",
             StatusCode::CONFLICT if path == "/api/generations" => "generation_changed",
+            StatusCode::CONFLICT if path == "/api/provider-profiles/rename" => "profile_name_taken",
             StatusCode::CONFLICT
                 if matches!(
                     path,

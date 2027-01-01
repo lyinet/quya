@@ -144,7 +144,8 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
     lastHistory.current = items
     setHistory(items)
     if (current && job && (replacement || isActive(job) || (!job.provider_profile && current.provider_profile) ||
-      (!job.provider_profile_copy && current.provider_profile_copy))) {
+      (!job.provider_profile_copy && current.provider_profile_copy) ||
+      (!job.provider_profile_name && current.provider_profile_name))) {
       onProgress(current, !!replacement)
     }
     // A new retry can finish before the first poll, without an active row

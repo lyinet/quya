@@ -14,14 +14,74 @@ pub struct DuplicateProviderProfile {
     provider_profile_copy: Option<i32>,
 }
 
+/// Rename one existing copy, never a built-in or another account's profile.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenameProviderProfile {
+    provider_profile: ProviderProfile,
+    #[schema(minimum = 1)]
+    provider_profile_copy: i32,
+    /// Measured in Unicode scalar values after trimming whitespace.
+    #[schema(min_length = 1, max_length = 40)]
+    name: String,
+}
+
+fn checked_name(input: &str) -> Result<&str, GenerationError> {
+    let name = input.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    if name.is_empty()
+        || name.chars().count() > 40
+        || name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(GenerationError::InvalidProfileName);
+    }
+    // Reserve built-ins and automatic labels in every locale, including future
+    // ordinals. Duplicating a tier can then never shadow a custom name.
+    for base in [
+        "Fast",
+        "Balanced",
+        "High quality",
+        "快速",
+        "均衡",
+        "高质量",
+        "高品質",
+    ] {
+        let Some(rest) = name.strip_prefix(base) else {
+            continue;
+        };
+        let (prefix, suffix) = if base.is_ascii() {
+            (" (copy", ")")
+        } else {
+            ("（副本", "）")
+        };
+        if rest.is_empty()
+            || rest
+                .strip_prefix(prefix)
+                .and_then(|s| s.strip_suffix(suffix))
+                .is_some_and(|n| {
+                    n.is_empty()
+                        || n.strip_prefix(' ').is_some_and(|digits| {
+                            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+                        })
+                })
+        {
+            return Err(GenerationError::ProfileNameTaken);
+        }
+    }
+    Ok(name)
+}
+
 /// The tier and number together identify a copy within the current account.
 #[derive(Serialize, ToSchema)]
 pub struct ProviderProfileCopy {
     provider_profile: ProviderProfile,
     #[schema(minimum = 1)]
     provider_profile_copy: i32,
-    /// English display name. Clients can localize it from the tier and number.
+    /// Localize the English default only when renamed is absent.
     name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    renamed: bool,
 }
 
 impl ProviderProfile {
@@ -33,7 +93,7 @@ impl ProviderProfile {
         }
     }
 
-    fn named_copy(self, number: i32) -> ProviderProfileCopy {
+    fn named_copy(self, number: i32, custom: Option<String>) -> ProviderProfileCopy {
         let base = match self {
             Self::Fast => "Fast",
             Self::Balanced => "Balanced",
@@ -42,18 +102,19 @@ impl ProviderProfile {
         ProviderProfileCopy {
             provider_profile: self,
             provider_profile_copy: number,
-            name: match number {
+            renamed: custom.is_some(),
+            name: custom.unwrap_or_else(|| match number {
                 1 => format!("{base} (copy)"),
                 _ => format!("{base} (copy {number})"),
-            },
+            }),
         }
     }
 }
 
 impl Workspace {
     pub async fn provider_profile_copies(&self) -> sqlx::Result<Vec<ProviderProfileCopy>> {
-        let rows: Vec<(String, i32)> = sqlx::query_as(
-            "SELECT provider_profile, copy_number FROM provider_profile_copies
+        let rows: Vec<(String, i32, Option<String>)> = sqlx::query_as(
+            "SELECT provider_profile, copy_number, custom_name FROM provider_profile_copies
              WHERE user_id = $1 ORDER BY provider_profile, copy_number",
         )
         .bind(self.user_id)
@@ -61,8 +122,38 @@ impl Workspace {
         .await?;
         Ok(rows
             .into_iter()
-            .map(|(tier, number)| ProviderProfile::from(Some(tier)).named_copy(number))
+            .map(|(tier, number, name)| ProviderProfile::from(Some(tier)).named_copy(number, name))
             .collect())
+    }
+
+    pub async fn rename_provider_profile(
+        &self,
+        input: RenameProviderProfile,
+    ) -> Result<ProviderProfileCopy, GenerationError> {
+        if input.provider_profile_copy < 1 {
+            return Err(GenerationError::InvalidProfileCopy);
+        }
+        let name = checked_name(&input.name)?;
+        let saved = sqlx::query_scalar(
+            "UPDATE provider_profile_copies SET custom_name = $4
+             WHERE user_id = $1 AND provider_profile = $2 AND copy_number = $3
+             RETURNING custom_name",
+        )
+        .bind(self.user_id)
+        .bind(input.provider_profile.key())
+        .bind(input.provider_profile_copy)
+        .bind(name)
+        .fetch_one(&self.db)
+        .await
+        .map_err(|error| match error {
+            sqlx::Error::Database(ref db) if db.is_unique_violation() => {
+                GenerationError::ProfileNameTaken
+            }
+            other => GenerationError::Database(other),
+        })?;
+        Ok(input
+            .provider_profile
+            .named_copy(input.provider_profile_copy, Some(saved)))
     }
 
     pub(super) async fn require_profile_copy(
@@ -70,12 +161,12 @@ impl Workspace {
         conn: &mut PgConnection,
         profile: ProviderProfile,
         number: i32,
-    ) -> Result<(), GenerationError> {
+    ) -> Result<Option<String>, GenerationError> {
         if number < 1 {
             return Err(GenerationError::InvalidProfileCopy);
         }
-        sqlx::query(
-            "SELECT 1 FROM provider_profile_copies
+        let name = sqlx::query_scalar(
+            "SELECT custom_name FROM provider_profile_copies
              WHERE user_id = $1 AND provider_profile = $2 AND copy_number = $3",
         )
         .bind(self.user_id)
@@ -83,7 +174,7 @@ impl Workspace {
         .bind(number)
         .fetch_one(conn)
         .await?;
-        Ok(())
+        Ok(name)
     }
 
     pub async fn duplicate_provider_profile(
@@ -112,7 +203,7 @@ impl Workspace {
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(tier.named_copy(next))
+        Ok(tier.named_copy(next, None))
     }
 }
 
@@ -131,13 +222,79 @@ mod tests {
             assert_eq!(json!(tier), tier.key());
             for (number, suffix) in [(1, "(copy)"), (2, "(copy 2)"), (12, "(copy 12)")] {
                 assert_eq!(
-                    json!(tier.named_copy(number)),
+                    json!(tier.named_copy(number, None)),
                     json!({
                         "name": format!("{label} {suffix}"),
                         "provider_profile": tier.key(), "provider_profile_copy": number
                     })
                 );
             }
+        }
+    }
+
+    #[test]
+    fn rename_validates_trimmed_unicode_names_and_reserves_localized_labels() {
+        assert_eq!(
+            checked_name("\u{feff} 夜曲 🎧 \u{3000}").unwrap(),
+            "夜曲 🎧"
+        );
+        let limit = "🎧".repeat(40);
+        assert_eq!(checked_name(&limit).unwrap(), limit);
+        for name in [
+            "",
+            " \t\u{3000}",
+            "a\0b",
+            "a\nb",
+            "x\u{2028}y",
+            &"🎧".repeat(41),
+        ] {
+            assert!(matches!(
+                checked_name(name),
+                Err(GenerationError::InvalidProfileName)
+            ));
+        }
+        for name in [
+            "Fast",
+            "Balanced (copy)",
+            "High quality (copy 12)",
+            "快速（副本）",
+            "均衡（副本 3）",
+            "高质量（副本）",
+            "高品質（副本 2）",
+        ] {
+            assert!(matches!(
+                checked_name(name),
+                Err(GenerationError::ProfileNameTaken)
+            ));
+        }
+        assert_eq!(checked_name("Fast sketch").unwrap(), "Fast sketch");
+        assert_eq!(
+            json!(ProviderProfile::Fast.named_copy(2, Some("夜曲".into()))),
+            json!({"provider_profile":"fast","provider_profile_copy":2,"name":"夜曲","renamed":true})
+        );
+    }
+
+    #[test]
+    fn rename_accepts_only_the_copy_reference_and_new_name() {
+        let parse = serde_json::from_value::<RenameProviderProfile>;
+        let body = json!({"provider_profile":"fast", "provider_profile_copy":2, "name":"Orbit"});
+        assert!(parse(body.clone()).is_ok());
+        for key in ["provider_profile", "provider_profile_copy", "name"] {
+            let mut invalid = body.clone();
+            invalid.as_object_mut().unwrap().remove(key);
+            assert!(parse(invalid).is_err());
+        }
+        for key in [
+            "user_id",
+            "api_key",
+            "token",
+            "headers",
+            "simulate_failure",
+            "renamed",
+        ] {
+            let mut invalid = body.clone();
+            invalid[key] = json!(null);
+            assert!(parse(invalid).is_err());
         }
     }
 

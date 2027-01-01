@@ -22,6 +22,7 @@ use super::{
 use crate::{ApiDoc, AppState, OpenApi, app_with_state, issue_token};
 
 const COPIES: &str = "/api/provider-profiles/copies";
+const RENAME: &str = "/api/provider-profiles/rename";
 const DUPLICATE: &str = "/api/provider-profiles/duplicate";
 const POST: &str = "/api/generations";
 const QUEUE: &str = "/api/generations/queue";
@@ -1442,6 +1443,33 @@ async fn retry_failed_requires_a_full_refund_before_creating_a_new_hold() {
     .await;
 }
 
+#[test]
+fn rename_errors_have_distinct_status_codes() {
+    use quya_server::generations::GenerationError::*;
+
+    for (error, status, code) in [
+        (InvalidProfileCopy, S::BAD_REQUEST, "invalid_request"),
+        (InvalidProfileName, S::BAD_REQUEST, "invalid_request"),
+        (
+            Database(sqlx::Error::RowNotFound),
+            S::NOT_FOUND,
+            "not_found",
+        ),
+        (ProfileNameTaken, S::CONFLICT, "profile_name_taken"),
+    ] {
+        let api = crate::ApiError::from(error);
+        assert_eq!((api.status, api.code), (status, code));
+    }
+}
+
+#[tokio::test]
+async fn rename_requires_a_session_before_processing_the_copy() {
+    let app = app_with_state(AppState::unconfigured());
+    let body = json!({"provider_profile":"fast","provider_profile_copy":1,"name":"Orbit"});
+    request(&app, "", RENAME, Some(body), S::UNAUTHORIZED).await;
+    request(&app, "", RENAME, Some(json!({})), S::UNAUTHORIZED).await;
+}
+
 #[tokio::test]
 async fn duplicate_simulation_tiers_are_private_and_frozen() {
     with_database(|db| async move {
@@ -1470,7 +1498,31 @@ async fn duplicate_simulation_tiers_are_private_and_frozen() {
         let second = request(&app, &a, DUPLICATE, Some(source), S::CREATED).await;
         assert_eq!(second["name"], "Fast (copy 2)");
         assert_eq!(request(&app, &a, COPIES, None, S::OK).await, json!([first, second]));
+        let rename = json!({"provider_profile":"fast","provider_profile_copy":2,"name":"  夜曲 🎧  "});
+        request(&app, "", RENAME, Some(rename.clone()), S::UNAUTHORIZED).await;
+        request(&app, &b, RENAME, Some(rename.clone()), S::NOT_FOUND).await;
+        for invalid in [
+            json!({"provider_profile":"fast","name":"New"}),
+            json!({"provider_profile":"fast","provider_profile_copy":0,"name":"New"}),
+            json!({"provider_profile":"fast","provider_profile_copy":1,"name":"  "}),
+            json!({"provider_profile":"fast","provider_profile_copy":1,"name":"x".repeat(41)}),
+            json!({"provider_profile":"fast","provider_profile_copy":1,"name":"New","user_id":null}),
+        ] {
+            request(&app, &a, RENAME, Some(invalid), S::BAD_REQUEST).await;
+        }
+        let named = request(&app, &a, RENAME, Some(rename.clone()), S::OK).await;
+        assert_eq!(named, json!({"provider_profile":"fast","provider_profile_copy":2,"name":"夜曲 🎧","renamed":true}));
+        assert_eq!(request(&app, &a, RENAME, Some(rename.clone()), S::OK).await, named);
+        let mut other = rename.clone();
+        other["provider_profile_copy"] = json!(1);
+        request(&app, &a, RENAME, Some(other.clone()), S::CONFLICT).await;
         assert_eq!(request(&app, &b, DUPLICATE, Some(fast), S::CREATED).await, first);
+        request(&app, &b, RENAME, Some(other), S::OK).await;
+        assert_eq!(request(&app, &a, COPIES, None, S::OK).await, json!([first, named]));
+        let balanced = json!({"provider_profile":"balanced"});
+        request(&app, &a, DUPLICATE, Some(balanced), S::CREATED).await;
+        let collision = json!({"provider_profile":"balanced","provider_profile_copy":1,"name":"夜曲 🎧"});
+        request(&app, &a, RENAME, Some(collision), S::CONFLICT).await;
         assert_eq!(ledger(&db, owner).await, (10,0,0,0,0));
 
         let draft = Uuid::new_v4();
@@ -1482,6 +1534,15 @@ async fn duplicate_simulation_tiers_are_private_and_frozen() {
         let job = submit(&app, &a, &body).await;
         assert_eq!(job["mock_reason"], "missing_key");
         assert_eq!(job["provider_profile_copy"], 2);
+        assert_eq!(job["provider_profile_name"], "夜曲 🎧");
+        let mut change = rename;
+        change["name"] = json!("Sunrise");
+        request(&app, &a, RENAME, Some(change), S::OK).await;
+        let detail = format!("{POST}/{}", job["id"].as_str().unwrap());
+        assert_eq!(request(&app, &a, &detail, None, S::OK).await["provider_profile_name"], "夜曲 🎧");
+        let copies = request(&app, &a, COPIES, None, S::OK).await;
+        assert_eq!(copies[0]["name"], "Balanced (copy)");
+        assert_eq!(copies[2]["name"], "Sunrise");
         let path = format!("{POST}/{}/cancel", job["id"].as_str().unwrap());
         request_with_method(&app, &a, "POST", &path, None, S::OK).await;
         // The saved snapshot wins over a different choice on the retry request.
@@ -1489,6 +1550,7 @@ async fn duplicate_simulation_tiers_are_private_and_frozen() {
             "provider_profile":"high_quality", "provider_profile_copy":1})).await;
         assert_eq!(retry["provider_profile"], "fast");
         assert_eq!(retry["provider_profile_copy"], 2);
+        assert_eq!(retry["provider_profile_name"], "夜曲 🎧");
         let cancel = format!("{POST}/{}/cancel", retry["id"].as_str().unwrap());
         request_with_method(&app, &a, "POST", &cancel, None, S::OK).await;
         let replay = format!("{POST}/{}/replay", job["id"].as_str().unwrap());
@@ -1497,11 +1559,14 @@ async fn duplicate_simulation_tiers_are_private_and_frozen() {
         assert_eq!(next["mock_reason"], "missing_key");
         assert_eq!(next["provider_profile"], "fast");
         assert_eq!(next["provider_profile_copy"], 2);
+        assert_eq!(next["provider_profile_name"], "夜曲 🎧");
         let rows = request(&app, &a, &history, None, S::OK).await;
         assert_eq!(rows.as_array().unwrap().len(), 3);
         for row in rows.as_array().unwrap() {
             assert_eq!(row["provider_profile_copy"], 2);
             assert_eq!(row["params"]["provider_profile_copy"], 2);
+            assert_eq!(row["provider_profile_name"], "夜曲 🎧");
+            assert_eq!(row["params"]["provider_profile_name"], "夜曲 🎧");
         }
         assert_eq!(ledger(&db, owner).await, (5,5,3,0,2));
     }).await;
@@ -1639,7 +1704,35 @@ fn generation_endpoints_document_access_and_media() {
             .as_object()
             .unwrap()
             .len(),
+        4
+    );
+    let rename = &doc["paths"][RENAME]["post"];
+    assert_eq!(
+        rename["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/RenameProviderProfile"
+    );
+    assert_eq!(
+        rename["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/ProviderProfileCopy"
+    );
+    for code in ["400", "401", "404", "409"] {
+        assert!(rename["responses"][code].is_object());
+    }
+    assert_eq!(
+        schemas["RenameProviderProfile"]["properties"]["name"]["maxLength"],
+        40
+    );
+    assert_eq!(
+        schemas["RenameProviderProfile"]["properties"]
+            .as_object()
+            .unwrap()
+            .len(),
         3
+    );
+    assert!(
+        schemas["SubmitGeneration"]["properties"]
+            .get("provider_profile_name")
+            .is_none()
     );
     for code in ["400", "401", "404"] {
         assert!(duplicate["responses"][code].is_object());
@@ -1649,6 +1742,7 @@ fn generation_endpoints_document_access_and_media() {
         "Generation",
         "GenerationHistory",
         "DuplicateProviderProfile",
+        "RenameProviderProfile",
         "ProviderProfileCopy",
     ] {
         assert_eq!(
@@ -1668,7 +1762,12 @@ fn generation_endpoints_document_access_and_media() {
         );
     }
     for schema in ["Generation", "GenerationHistory"] {
-        for field in ["queue_position", "estimated_wait_seconds", "queue_version"] {
+        for field in [
+            "provider_profile_name",
+            "queue_position",
+            "estimated_wait_seconds",
+            "queue_version",
+        ] {
             assert!(schemas[schema]["properties"][field].is_object());
         }
     }
@@ -1681,6 +1780,7 @@ fn generation_endpoints_document_access_and_media() {
     for (path, method, code, mime) in [
         (COPIES, "get", "200", "application/json"),
         (DUPLICATE, "post", "201", "application/json"),
+        (RENAME, "post", "200", "application/json"),
         (POST, "post", "202", "application/json"),
         (QUEUE, "get", "200", "application/json"),
         (PAUSE, "post", "200", "application/json"),

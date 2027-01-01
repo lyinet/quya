@@ -1270,3 +1270,55 @@ The browser stores selections by account. Only built-in profiles carry over from
 浏览器按账户保存选择，只从旧版共享偏好中沿用内置档位。仅在当前账户的列表确认后，浏览器才提交本地保存的副本编号。「重新加载副本」只发送 GET，不会重发 POST。请求期间手动改选的档位优先。试听界面默认使用英文（`en`），支持简体中文（`zh`）和繁体中文（`zh-TW`，兼容 `zh-Hant`）。
 
 瀏覽器依帳號儲存選擇，僅從舊版共用偏好沿用內建檔位。只有在目前帳號的清單確認後，瀏覽器才會送出本機儲存的副本編號。「重新載入副本」只傳送 GET，不會重送 POST。請求期間手動改選的檔位優先。試聽介面預設使用英文（`en`），支援簡體中文（`zh`）和繁體中文（`zh-TW`，相容於 `zh-Hant`）。
+
+<a id="s37"></a>
+
+### S37 · Rename a profile copy / 重命名档位副本 / 重新命名檔位副本
+
+In **Music preview**, select a copy from your account and click **Rename copy**. Built-in profiles have fixed names. Enter a name and click **Save name** or press Enter. Press Esc to cancel. After trimming leading and trailing whitespace, the name must fit on one line and contain 1–40 Unicode code points. Names are case-sensitive and must be unique across all tiers in your account. The new name applies to future previews. Submitted tasks, history, retries and replays keep the original label. Renaming costs no credits and leaves simulated processing time unchanged. If you miss the confirmation, click **Reload copies** to check the result without submitting again.
+
+在「音乐试听」中选中当前账户的副本，点击「重命名副本」。内置档位名称固定。输入名称后点击「保存名称」或按回车，按 Esc 可取消。去除首尾空白后，名称须为单行，长度为 1～40 个 Unicode 码点。名称区分大小写，同一账户下不同档位的副本也不能重名。新名称用于今后提交的试听。已提交的任务、历史记录、重试和复刻保留原名称。改名不消耗积分，也不改变模拟处理耗时。未收到确认时，点击「重新加载副本」即可查看结果，无需再次提交。
+
+在「音樂試聽」中選取目前帳號的副本，按「重新命名副本」。內建檔位名稱固定。輸入名稱後按「儲存名稱」或 Enter，按 Esc 可取消。去除首尾空白後，名稱須為單行，長度為 1～40 個 Unicode 碼點。名稱區分大小寫，同一帳號下不同檔位的副本也不能同名。新名稱用於日後送出的試聽。已送出的任務、歷史紀錄、重試和復刻保留原名稱。改名不消耗積分，也不影響模擬處理時間。未收到確認時，按「重新載入副本」即可查看結果，無須再次送出。
+
+English (`en`) is the default. Simplified Chinese (`zh`) and Traditional Chinese (`zh-TW`, also `zh-Hant`) localize the controls and automatic labels. A custom name stays as entered in every language. Built-in names and automatic copy labels in all three languages are reserved.
+
+界面默认英文（`en`），也支持简体中文（`zh`）和繁体中文（`zh-TW`，兼容 `zh-Hant`）。切换语言时，按钮和自动名称随之切换，自定义名称保持原文。三种语言的内置档位名和自动副本名均为保留名称。
+
+介面預設英文（`en`），也支援簡體中文（`zh`）和繁體中文（`zh-TW`，相容於 `zh-Hant`）。切換語言時，按鈕和自動名稱隨之切換，自訂名稱保留原文。三種語言的內建檔位名稱和自動副本名稱均為保留名稱。
+
+`POST /api/provider-profiles/rename` uses the signed-in account. Send only the tier, positive copy number and new name. The example below returns 200 with the trimmed name. Repeating the same rename is safe.
+
+`POST /api/provider-profiles/rename` 从登录会话确定账户。请求仅包含档位、正整数副本编号和新名称。下例返回 200 和去除首尾空白后的名称。可为同一副本重复保存同名。
+
+`POST /api/provider-profiles/rename` 由登入工作階段決定帳號。請求僅包含檔位、正整數副本編號和新名稱。下例回傳 200 和去除首尾空白後的名稱。可為同一副本重複儲存相同名稱。
+
+```http
+POST /api/provider-profiles/rename
+Content-Type: application/json
+
+{"provider_profile":"fast","provider_profile_copy":1,"name":"  Night 🎧  "}
+```
+
+```json
+{"provider_profile":"fast","provider_profile_copy":1,"name":"Night 🎧","renamed":true}
+```
+
+| HTTP | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| 400 | Invalid fields, number or name | 字段、编号或名称无效 | 欄位、編號或名稱無效 |
+| 401 | Sign-in required | 需要登录 | 需要登入 |
+| 404 | Copy absent from this account | 当前账户下无此副本 | 目前帳號下無此副本 |
+| 409 `profile_name_taken` | Duplicate or reserved name | 名称重复或为保留名称 | 名稱重複或為保留名稱 |
+
+Migration `0020_provider_profile_names.sql` adds nullable `custom_name` and a unique index on `(user_id, custom_name)`. Older copies keep their numbered labels. `GET /api/provider-profiles/copies` includes `renamed: true` only for custom names. Clients send only the tier and number to identify a copy when duplicating or generating. A new copy gets the next automatic label. The server saves the current custom name as `provider_profile_name` when submitting a new preview. Older jobs without this field keep their automatic labels.
+
+迁移 `0020_provider_profile_names.sql` 新增可空的 `custom_name` 和 `(user_id, custom_name)` 唯一索引。旧副本保留自动编号。`GET /api/provider-profiles/copies` 仅为自定义名称返回 `renamed: true`。复制和生成时，客户端仅用档位和编号标识副本。新副本按顺序自动命名。服务端提交新试听时将当前自定义名称写入 `provider_profile_name`，没有此字段的旧任务仍显示自动名称。
+
+遷移 `0020_provider_profile_names.sql` 新增可為空值的 `custom_name` 和 `(user_id, custom_name)` 唯一索引。舊副本保留自動編號。`GET /api/provider-profiles/copies` 僅為自訂名稱回傳 `renamed: true`。複製和生成時，用戶端僅用檔位和編號識別副本。新副本依序自動命名。伺服器提交新試聽時將目前的自訂名稱寫入 `provider_profile_name`，沒有此欄位的舊任務仍顯示自動名稱。
+
+If a rename goes unconfirmed, **Reload copies** stays available even after you rename another copy. Each click sends one GET and never repeats the POST. A failed or invalid response leaves the last confirmed names visible. A successful reload preserves your current selection if that copy still exists.
+
+如果未收到改名确认，即使随后成功重命名了另一个副本，仍可点击「重新加载副本」。每次点击只发一次 GET，不重发 POST。请求失败或列表无效时，界面保留上次确认的名称。重新加载成功后，只要当前选中的副本仍在，就会保留选择。
+
+如果未收到重新命名的確認，即使之後成功重新命名了另一個副本，仍可按「重新載入副本」。每次只送出一次 GET，不重送 POST。請求失敗或清單無效時，介面保留上次確認的名稱。重新載入成功後，只要目前選取的副本仍在，就會保留選擇。

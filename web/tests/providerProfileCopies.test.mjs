@@ -25,20 +25,26 @@ function fixture(t) {
     INSERT INTO users VALUES ('a'), ('b');
   `)
   db.exec(migration)
+  // Simulate a pre-S37 account before the upgrade.
+  db.exec("INSERT INTO users VALUES ('legacy'); INSERT INTO provider_profile_copies VALUES ('legacy', 'fast', 1)")
+  db.exec(server('migrations/0020_provider_profile_names.sql'))
   const statement = prefix => {
     const sql = repository.split('"' + prefix)[1]?.split('"')[0]
     assert.ok(sql, 'Missing query ' + prefix)
     return db.prepare(prefix + sql)
   }
   const insert = statement('INSERT INTO provider_profile_copies')
-  const list = statement('SELECT provider_profile, copy_number FROM provider_profile_copies')
-  const check = statement('SELECT 1 FROM provider_profile_copies')
+  const list = statement('SELECT provider_profile, copy_number, custom_name FROM provider_profile_copies')
+  const check = statement('SELECT custom_name FROM provider_profile_copies')
+  const update = statement('UPDATE provider_profile_copies SET custom_name')
   return {
     db,
     duplicate: (user, tier) => insert.get({ $1: user, $2: tier }).copy_number,
+    rename: (user, tier, number, name) => update.get({ $1: user, $2: tier, $3: number, $4: name })?.custom_name,
+    snapshot: (user, tier, number) => check.get({ $1: user, $2: tier, $3: number })?.custom_name,
     exists: (user, tier, number) => !!check.get({ $1: user, $2: tier, $3: number }),
     names: user => list.all({ $1: user }).map(row => profileName({
-      provider_profile: row.provider_profile, provider_profile_copy: row.copy_number,
+      provider_profile: row.provider_profile, provider_profile_copy: row.copy_number, provider_profile_name: row.custom_name,
     })),
   }
 }
@@ -58,17 +64,55 @@ test('profile copies allocate unique suffixes per owner and tier and check the f
   assert.deepEqual(names('b'), ['Fast (copy)'])
 })
 
-test('copy storage accepts only owner, simulation tier and positive ordinal, and follows account deletion', t => {
+test('copy storage accepts only owner, simulation tier, positive ordinal and optional name, and follows account deletion', t => {
   const { db, duplicate, names } = fixture(t)
   assert.deepEqual(db.prepare('PRAGMA table_info(provider_profile_copies)').all().map(column => column.name),
-    ['user_id', 'provider_profile', 'copy_number'])
+    ['user_id', 'provider_profile', 'copy_number', 'custom_name'])
   duplicate('a', 'balanced')
   duplicate('b', 'balanced')
-  const add = db.prepare('INSERT INTO provider_profile_copies VALUES (?, ?, ?)')
+  const add = db.prepare('INSERT INTO provider_profile_copies (user_id, provider_profile, copy_number) VALUES (?, ?, ?)')
   for (const values of [['a', 'balanced', 1], ['a', 'fast', 0], ['a', 'live', 1], ['missing', 'fast', 1]]) {
     assert.throws(() => add.run(...values), /constraint failed/i)
   }
   db.exec("DELETE FROM users WHERE id = 'a'")
   assert.deepEqual(names('a'), [])
   assert.deepEqual(names('b'), ['Balanced (copy)'])
+})
+
+test('upgrade preserves numbered names and updates only the exact account, tier and copy', t => {
+  const { duplicate, names, rename, snapshot } = fixture(t)
+  assert.deepEqual(names('legacy'), ['Fast (copy)'])
+  const original = snapshot('legacy', 'fast', 1)
+  assert.equal(original, null)
+  assert.equal(rename('b', 'fast', 1, 'Private'), undefined)
+  assert.equal(rename('legacy', 'balanced', 1, 'Private'), undefined)
+  assert.equal(rename('legacy', 'fast', 2, 'Private'), undefined)
+  assert.equal(rename('legacy', 'fast', 1, 'Private'), 'Private')
+  assert.equal(duplicate('legacy', 'fast'), 2)
+  assert.deepEqual(names('legacy'), ['Private', 'Fast (copy 2)'])
+  assert.equal(snapshot('legacy', 'fast', 2), null)
+  assert.equal(snapshot('b', 'fast', 1), undefined)
+  const submitted = snapshot('legacy', 'fast', 1)
+  rename('legacy', 'fast', 1, 'Later')
+  assert.equal(submitted, 'Private')
+  assert.equal(snapshot('legacy', 'fast', 1), 'Later')
+})
+
+test('the unique index spans tiers within one account and permits the same name in another', t => {
+  const { duplicate, names, rename } = fixture(t)
+  duplicate('a', 'fast')
+  duplicate('b', 'fast')
+  duplicate('a', 'balanced')
+  for (const account of ['a', 'b']) assert.equal(rename(account, 'fast', 1, '夜曲'), '夜曲')
+  assert.equal(rename('a', 'fast', 1, '夜曲'), '夜曲')
+  assert.throws(() => rename('a', 'balanced', 1, '夜曲'), /unique constraint/i)
+  assert.deepEqual(names('a'), ['Balanced (copy)', '夜曲'])
+  assert.deepEqual(names('b'), ['夜曲'])
+  rename('a', 'balanced', 1, 'Orbit')
+  rename('a', 'fast', 1, 'orbit')
+  assert.deepEqual(names('a'), ['Orbit', 'orbit'])
+  for (const invalid of ['', '🎧'.repeat(41)]) {
+    assert.throws(() => rename('a', 'fast', 1, invalid), /check constraint/i)
+  }
+  assert.equal(rename('a', 'fast', 1, '🎧'.repeat(40)), '🎧'.repeat(40))
 })

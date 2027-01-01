@@ -3,7 +3,7 @@ import test from 'node:test'
 import { existsSync, readFileSync } from 'node:fs'
 import { URL } from 'node:url'
 import { applyProgress, cancelGenerationPath, followGeneration, fusionGenerationLabel, generationHistoryCopy, generationHistoryStatus,
-  generationHistoryText, generationPayload, profileId, profileName, readProfileCopies, providerProfile, profileSeconds, withKnownProfile, isGenerationHistory, previewNotice, providerCopy,
+  generationHistoryText, generationPayload, profileId, profileName, profileNameIssue, profileReference, readProfileCopies, trimProfileName, providerProfile, profileSeconds, withKnownProfile, isGenerationHistory, previewNotice, providerCopy,
   generationQueuePath, queuePausePath, isQueuePause, cancelAllQueuedPath, retryFailedPath, isGenerationQueue, isQueueCancellation, isQueueRetry,
   createQueueClock, localResumeTime, queueHint, replayGenerationPath, reorderGenerationPath,
   resumeCountdown } from '../src/generations.ts'
@@ -61,6 +61,48 @@ test('profile copies use localized unique names and carry only the tier and ordi
   for (const number of [undefined, null, 0, -1, 1.5, '2', 2147483648]) {
     const invalid = { ...row, provider_profile_copy: number }
     assert.throws(() => readProfileCopies([{ ...invalid, name: profileName(invalid) }]), TypeError)
+  }
+})
+
+test('renamed profiles validate code points, trim whitespace and preserve literal names in every language', () => {
+  const ref = { provider_profile: 'high_quality', provider_profile_copy: 1 }
+  const name = '🎧'.repeat(40)
+  assert.equal(trimProfileName(' \u0085' + name + '\u3000\ufeff'), name)
+  assert.equal(profileNameIssue(name), undefined)
+  for (const input of ['', 'x\0y', 'x\ny', 'x\u2028y', '\ud800', name + 'a']) {
+    assert.equal(profileNameIssue(input), 'invalidProfileName')
+  }
+  for (const reserved of ['Fast', 'Fast (copy 15)', '均衡（副本）', '高质量（副本 2）', '高品質（副本）']) {
+    assert.equal(profileNameIssue(reserved), 'profileNameTaken')
+  }
+  const row = { ...ref, renamed: true, name, headers: null, user_id: null, token: null }
+  const [copy] = readProfileCopies([row])
+  assert.deepEqual(copy, { ...ref, provider_profile_name: name })
+  assert.deepEqual(profileReference(copy), ref)
+  assert.deepEqual(generationPayload(draft, undefined, false, copy), { draft_id: draft.id, revision: 2, ...ref })
+  for (const lang of ['en', 'zh', 'zh-TW', 'zh-Hant']) assert.equal(profileName(copy, lang), name)
+  for (const bad of [{ name: '' }, { name: ' A' }, { name: null }, { renamed: 'true' }, { name: 'Fast' }]) {
+    assert.throws(() => readProfileCopies([{ ...row, ...bad }]), TypeError)
+  }
+  assert.throws(() => readProfileCopies([row, { ...row, provider_profile: 'fast' }]), TypeError)
+})
+
+test('a frozen label follows only its original job, revision, tier and ordinal', () => {
+  const ref = { provider_profile: 'fast', provider_profile_copy: 2 }
+  const detail = { id, revision: 2, status: 'queued', attempts: 0, queue_version: 1, ...ref }
+  const known = { ...detail, provider_profile_name: 'Orbit' }
+  const poll = { ...detail, status: 'running', attempts: 1, queue_version: 2 }
+  assert.deepEqual(applyProgress(known, poll), { ...poll, provider_profile_name: 'Orbit' })
+  assert.deepEqual(withKnownProfile(detail, detail, known), known)
+  assert.deepEqual(withKnownProfile({ ...poll, provider_profile_name: 'Later' }, known),
+    { ...poll, provider_profile_name: 'Orbit' })
+  for (const mismatch of [{ id: 'other' }, { revision: 3 }, { provider_profile: 'balanced' }, { provider_profile_copy: 3 }]) {
+    assert.deepEqual(withKnownProfile(detail, detail, { ...known, ...mismatch }), detail)
+  }
+  const row = { ...known, params: {}, created_at: '2026-12-31T20:00:00Z' }
+  assert.equal(isGenerationHistory([row]), true)
+  for (const invalid of [{ provider_profile_copy: undefined }, { provider_profile_name: null }, { provider_profile_name: '' }]) {
+    assert.equal(isGenerationHistory([{ ...row, ...invalid }]), false)
   }
 })
 

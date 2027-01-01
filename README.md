@@ -198,6 +198,14 @@ After a move or automatic resume, **Waiting for an updated queue position…** m
 
 調整順序或自動恢復後，「正在等待排隊位置更新…」表示該任務的排位尚未確認。排位更新後才能再次調整順序，網頁不會自動重送調整請求。
 
+**S37 · [Rename a profile copy / 重命名档位副本 / 重新命名檔位副本](docs/development.md#s37)**
+
+In **Music preview**, select a copy from your account and click **Rename copy**. Built-in profiles have fixed names. Enter a name and click **Save name** or press Enter. Press Esc to cancel. After trimming leading and trailing whitespace, the name must fit on one line and contain 1–40 Unicode code points. Names are case-sensitive and must be unique across all tiers in your account. The new name applies to future previews. Submitted tasks, history, retries and replays keep the original label. Renaming costs no credits and leaves simulated processing time unchanged. If you miss the confirmation, click **Reload copies** to check the result without submitting again.
+
+在「音乐试听」中选中当前账户的副本，点击「重命名副本」。内置档位名称固定。输入名称后点击「保存名称」或按回车，按 Esc 可取消。去除首尾空白后，名称须为单行，长度为 1～40 个 Unicode 码点。名称区分大小写，同一账户下不同档位的副本也不能重名。新名称用于今后提交的试听。已提交的任务、历史记录、重试和复刻保留原名称。改名不消耗积分，也不改变模拟处理耗时。未收到确认时，点击「重新加载副本」即可查看结果，无需再次提交。
+
+在「音樂試聽」中選取目前帳號的副本，按「重新命名副本」。內建檔位名稱固定。輸入名稱後按「儲存名稱」或 Enter，按 Esc 可取消。去除首尾空白後，名稱須為單行，長度為 1～40 個 Unicode 碼點。名稱區分大小寫，同一帳號下不同檔位的副本也不能同名。新名稱用於日後送出的試聽。已送出的任務、歷史紀錄、重試和復刻保留原名稱。改名不消耗積分，也不影響模擬處理時間。未收到確認時，按「重新載入副本」即可查看結果，無須再次送出。
+
 **S36 · [Duplicate a provider profile / 复制供应商配置 / 複製供應商設定](docs/development.md#s36)**
 
 In **Music preview**, select a profile and click **Duplicate profile**. The new copy is saved to your account and selected for the next preview. Copying **Fast** gives **Fast (copy)**, then **Fast (copy 2)**, even when you copy the first copy. Each copy keeps the same simulated processing time. No keys are copied or required. On a shared browser, each account remembers its own selection. If the confirmation is lost, you can still change profiles and click **Reload copies**. This checks what was saved without creating another copy or changing your selection.

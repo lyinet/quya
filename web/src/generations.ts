@@ -23,6 +23,7 @@ export interface Generation extends Progress {
   mock_reason: string | null
   provider_profile?: ProviderProfile
   provider_profile_copy?: number
+  provider_profile_name?: string
   cost_credits: number
   queue_position: number | null
   estimated_wait_seconds: number | null
@@ -184,6 +185,12 @@ const historyTranslations = {
     revision: 'Revision',
     profileChoice: 'Provider profile for new previews', taskProfile: 'Task profile',
     duplicateProfile: 'Duplicate profile', duplicatingProfile: 'Duplicating…',
+    renameProfile: 'Rename copy', profileLabel: 'Copy name', saveProfile: 'Save name', cancelRename: 'Cancel',
+    renamingProfile: 'Saving name…', profileRenamed: 'Renamed to {name}.',
+    profileNameHint: 'Use 1–40 characters. Names are case-sensitive and must be unique across your copies.',
+    invalidProfileName: 'Enter 1–40 characters on one line after trimming spaces.',
+    profileNameTaken: 'This name is taken or reserved. Choose a different name.',
+    renameFailed: 'Could not confirm the new name. Reload copies to check what was saved.',
     copySuffix: ' (copy)', numberedCopySuffix: ' (copy {number})',
     profileCreated: 'Created {name}.', duplicateFailed: 'Could not confirm the copy. Reload copies before trying again.',
     loadingCopies: 'Loading saved copies…',
@@ -255,6 +262,12 @@ const historyTranslations = {
     revision: '修订',
     profileChoice: '新试听的供应商档位', taskProfile: '任务档位',
     duplicateProfile: '复制配置', duplicatingProfile: '正在复制…',
+    renameProfile: '重命名副本', profileLabel: '副本名称', saveProfile: '保存名称', cancelRename: '取消',
+    renamingProfile: '正在保存名称…', profileRenamed: '已重命名为「{name}」。',
+    profileNameHint: '请输入 1～40 个字符。名称区分大小写，同一账户的副本不能重名。',
+    invalidProfileName: '去除首尾空白后请输入 1～40 个字符，限单行。',
+    profileNameTaken: '此名称已被使用或为保留名称，请换一个名称。',
+    renameFailed: '无法确认新名称。请重新加载副本，查看保存结果。',
     copySuffix: '（副本）', numberedCopySuffix: '（副本 {number}）',
     profileCreated: '已创建「{name}」。', duplicateFailed: '无法确认是否已复制。请先重新加载副本，再决定是否重试。',
     loadingCopies: '正在加载副本…',
@@ -325,6 +338,12 @@ const historyTranslations = {
     revision: '修訂',
     profileChoice: '新試聽的供應商檔位', taskProfile: '任務檔位',
     duplicateProfile: '複製設定', duplicatingProfile: '正在複製…',
+    renameProfile: '重新命名副本', profileLabel: '副本名稱', saveProfile: '儲存名稱', cancelRename: '取消',
+    renamingProfile: '正在儲存名稱…', profileRenamed: '已重新命名為「{name}」。',
+    profileNameHint: '請輸入 1～40 個字元。名稱區分大小寫，同一帳號的副本不能同名。',
+    invalidProfileName: '去除首尾空白後請輸入 1～40 個字元，限單行。',
+    profileNameTaken: '此名稱已被使用或為保留名稱，請換個名稱。',
+    renameFailed: '無法確認新名稱。請重新載入副本，查看儲存結果。',
     copySuffix: '（副本）', numberedCopySuffix: '（副本 {number}）',
     profileCreated: '已建立「{name}」。', duplicateFailed: '無法確認是否已複製。請先重新載入副本，再決定是否重試。',
     loadingCopies: '正在載入副本…',
@@ -391,10 +410,25 @@ export const generationHistoryCopy = { ...historyTranslations, 'zh-TW': historyT
 export interface ProfileSelection {
   provider_profile: ProviderProfile
   provider_profile_copy?: number
+  provider_profile_name?: string
 }
 
 function validCopyNumber(value: unknown): value is number {
   return nonNegativeInteger(value) && value > 0 && value <= 2147483647
+}
+
+export function trimProfileName(name: string) {
+  return name.replace(/^[\p{White_Space}\uFEFF]+|[\p{White_Space}\uFEFF]+$/gu, '')
+}
+
+export function profileNameIssue(name: string): 'invalidProfileName' | 'profileNameTaken' | undefined {
+  if (!name || [...name].length > 40 || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(name)) return 'invalidProfileName'
+  if (/^(Fast|Balanced|High quality)( \(copy( [0-9]+)?\))?$/u.test(name) ||
+    /^(快速|均衡|高质量|高品質)(（副本( [0-9]+)?）)?$/u.test(name)) return 'profileNameTaken'
+}
+
+function validCustomName(value: unknown): value is string {
+  return typeof value === 'string' && trimProfileName(value) === value && !profileNameIssue(value)
 }
 
 export function profileName(item: Partial<ProfileSelection>, lang: keyof typeof generationHistoryCopy = 'en') {
@@ -402,6 +436,7 @@ export function profileName(item: Partial<ProfileSelection>, lang: keyof typeof 
   const base = copy[providerProfile(item.provider_profile)]
   const number = item.provider_profile_copy
   if (!validCopyNumber(number)) return base
+  if (validCustomName(item.provider_profile_name)) return item.provider_profile_name
   return base + (number === 1 ? copy.copySuffix : copy.numberedCopySuffix.replace('{number}', String(number)))
 }
 
@@ -409,17 +444,26 @@ export function profileId(item: ProfileSelection) {
   return item.provider_profile_copy ? `${item.provider_profile}:${item.provider_profile_copy}` : item.provider_profile
 }
 
-// Only retain the source reference, never arbitrary server fields in a POST or storage.
+// Names are display data. Duplicate and submit use only the stable reference.
+export function profileReference({ provider_profile, provider_profile_copy }: ProfileSelection) {
+  return { provider_profile, provider_profile_copy }
+}
+
 export function readProfileCopies(value: unknown): ProfileSelection[] {
   if (!Array.isArray(value)) throw new TypeError('Invalid profile list')
   const ids = new Set<string>()
+  const names = new Set<string>()
   return value.map(item => {
     if (!item || !providerProfiles.includes(item.provider_profile) ||
-      !validCopyNumber(item.provider_profile_copy) || item.name !== profileName(item) || ids.has(profileId(item))) {
+      !validCopyNumber(item.provider_profile_copy) || ids.has(profileId(item)) || names.has(item.name)) {
       throw new TypeError('Invalid profile copy')
     }
     ids.add(profileId(item))
-    return { provider_profile: item.provider_profile, provider_profile_copy: item.provider_profile_copy }
+    names.add(item.name)
+    const reference = profileReference(item)
+    if (item.renamed === true && validCustomName(item.name)) return { ...reference, provider_profile_name: item.name }
+    if (item.renamed !== undefined || item.name !== profileName(reference)) throw new TypeError('Invalid copy name')
+    return reference
   })
 }
 
@@ -489,10 +533,15 @@ export function withKnownProfile<T extends Generation>(snapshot: T, ...known: (G
   // A partial detail may know the tier while only history knows the copy number.
   const number = [...matches, snapshot].find(item =>
     item?.provider_profile === tier && validCopyNumber(item.provider_profile_copy))?.provider_profile_copy
-  if (tier === snapshot.provider_profile && number === snapshot.provider_profile_copy) return snapshot
+  const name = number && [...matches, snapshot].find(item => item?.provider_profile === tier &&
+    item.provider_profile_copy === number && validCustomName(item.provider_profile_name))?.provider_profile_name
+  if (tier === snapshot.provider_profile && number === snapshot.provider_profile_copy &&
+    name === snapshot.provider_profile_name) return snapshot
   const result = { ...snapshot, provider_profile: tier }
   if (number) result.provider_profile_copy = number
   else delete result.provider_profile_copy
+  if (name) result.provider_profile_name = name
+  else delete result.provider_profile_name
   return result
 }
 
@@ -520,6 +569,8 @@ export function isGenerationSnapshot(value: unknown): value is Generation {
     nonNegativeInteger(item.revision) && item.revision > 0 &&
     (item.provider_profile_copy === undefined || (validCopyNumber(item.provider_profile_copy) &&
       !!item.provider_profile && providerProfiles.includes(item.provider_profile))) &&
+    (item.provider_profile_name === undefined ||
+      (validCopyNumber(item.provider_profile_copy) && validCustomName(item.provider_profile_name))) &&
     nonNegativeInteger(item.attempts) && nonNegativeInteger(item.queue_version) &&
     typeof item.status === 'string' && ['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(item.status)
 }

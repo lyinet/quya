@@ -1,7 +1,7 @@
 //! One active mock preview per saved revision. Submission and completion each have
 //! one database commit, with the existing leased queue between them.
 mod profiles;
-pub use profiles::{DuplicateProviderProfile, ProviderProfileCopy};
+pub use profiles::{DuplicateProviderProfile, ProviderProfileCopy, RenameProviderProfile};
 
 use std::collections::BTreeMap;
 
@@ -153,6 +153,9 @@ pub struct Generation {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(minimum = 1)]
     pub provider_profile_copy: Option<i32>,
+    /// Custom label frozen at submission. Absent for numbered and built-in profiles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_profile_name: Option<String>,
     /// One-based position in the shared queue. Null outside the queued state.
     pub queue_position: Option<i64>,
     /// Approximate time to dispatch, including retry delay. Null while paused.
@@ -179,6 +182,9 @@ pub struct GenerationHistory {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(minimum = 1)]
     pub provider_profile_copy: Option<i32>,
+    /// Custom label frozen at submission. Absent for numbered and built-in profiles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_profile_name: Option<String>,
     /// One-based position in the shared queue. Null outside the queued state.
     pub queue_position: Option<i64>,
     /// Approximate time to dispatch, including retry delay. Null while paused.
@@ -201,6 +207,10 @@ pub enum GenerationError {
     Credit(#[from] CreditError),
     #[error("Invalid provider profile copy number")]
     InvalidProfileCopy,
+    #[error("Invalid provider profile name")]
+    InvalidProfileName,
+    #[error("Provider profile name taken or reserved")]
+    ProfileNameTaken,
     #[error("Invalid revision")]
     Invalid,
     #[error("Draft revision or previous job changed")]
@@ -235,6 +245,7 @@ const DETAIL: &str =
             j.params->>'mock_reason' AS mock_reason,
             j.params->>'provider_profile' AS provider_profile,
             (j.params->>'provider_profile_copy')::integer AS provider_profile_copy,
+            j.params->>'provider_profile_name' AS provider_profile_name,
             q.queue_position, q.estimated_wait_seconds, qs.version AS queue_version
      FROM generation_jobs j LEFT JOIN song_versions v ON v.generation_job_id = j.id
      LEFT JOIN generation_queue_positions q ON q.id = j.id
@@ -249,17 +260,37 @@ struct Source {
     sections: Value,
 }
 
+#[derive(FromRow)]
+struct PreviousPreview {
+    id: Uuid,
+    status: JobStatus,
+    #[sqlx(try_from = "Option<String>")]
+    profile: ProviderProfile,
+    copy_number: Option<i32>,
+    custom_name: Option<String>,
+}
+
 impl Source {
-    // A draft can be based on a previous preview. Replace both parts of its
-    // profile together so a built-in never inherits a stale copy number.
-    fn preview_params(self, profile: ProviderProfile, copy: Option<i32>) -> Value {
+    // A source version may carry an unrelated copy and label. Only the
+    // authenticated selection or the previous job can provide these fields.
+    fn preview_params(
+        self,
+        profile: ProviderProfile,
+        copy: Option<i32>,
+        name: Option<String>,
+    ) -> Value {
         let mut params = self.params;
         params["sections"] = self.sections;
         params["provider_profile"] = json!(profile);
-        if let Some(number) = copy {
-            params["provider_profile_copy"] = json!(number);
-        } else if let Some(snapshot) = params.as_object_mut() {
+        if let Some(snapshot) = params.as_object_mut() {
             snapshot.remove("provider_profile_copy");
+            snapshot.remove("provider_profile_name");
+            if let Some(number) = copy {
+                snapshot.insert("provider_profile_copy".into(), json!(number));
+                if let Some(name) = name {
+                    snapshot.insert("provider_profile_name".into(), Value::String(name));
+                }
+            }
         }
         params
     }
@@ -339,6 +370,7 @@ impl Workspace {
                     j.params->>'mock_reason' AS mock_reason,
                     j.params->>'provider_profile' AS provider_profile,
                     (j.params->>'provider_profile_copy')::integer AS provider_profile_copy,
+                    j.params->>'provider_profile_name' AS provider_profile_name,
                     q.queue_position, q.estimated_wait_seconds, qs.version AS queue_version,
                     j.params - 'sections' AS params, j.created_at
              FROM generation_jobs j
@@ -380,8 +412,10 @@ impl Workspace {
         if source.revision != input.revision {
             return Err(GenerationError::Changed);
         }
-        let previous: Option<(Uuid, JobStatus, Option<String>, Option<i32>)> = sqlx::query_as(
-            "SELECT id, status, params->>'provider_profile', (params->>'provider_profile_copy')::integer
+        let previous: Option<PreviousPreview> = sqlx::query_as(
+            "SELECT id, status, params->>'provider_profile' AS profile,
+                    (params->>'provider_profile_copy')::integer AS copy_number,
+                    params->>'provider_profile_name' AS custom_name
              FROM generation_jobs
              WHERE user_id=$1 AND source_draft_id=$2 AND source_revision=$3
              ORDER BY created_at DESC, id DESC LIMIT 1",
@@ -392,7 +426,7 @@ impl Workspace {
         .fetch_optional(&mut *tx)
         .await?;
         let id = match previous {
-            Some((id, status, ..))
+            Some(PreviousPreview { id, status, .. })
                 if !matches!(status, JobStatus::Failed | JobStatus::Cancelled)
                     || input.retry_of != Some(id) =>
             {
@@ -400,14 +434,17 @@ impl Workspace {
             }
             None if input.retry_of.is_some() => return Err(GenerationError::Changed),
             previous => {
-                let (profile, copy) = if let Some((_, _, saved, number)) = previous {
-                    (saved.into(), number)
+                let (profile, copy, name) = if let Some(saved) = previous {
+                    (saved.profile, saved.copy_number, saved.custom_name)
                 } else {
-                    if let Some(number) = input.provider_profile_copy {
-                        self.require_profile_copy(&mut tx, input.provider_profile, number)
-                            .await?;
-                    }
-                    (input.provider_profile, input.provider_profile_copy)
+                    let name = match input.provider_profile_copy {
+                        Some(number) => {
+                            self.require_profile_copy(&mut tx, input.provider_profile, number)
+                                .await?
+                        }
+                        None => None,
+                    };
+                    (input.provider_profile, input.provider_profile_copy, name)
                 };
                 let id = self
                     .enqueue_generation(
@@ -415,7 +452,7 @@ impl Workspace {
                         input.draft_id,
                         source.revision,
                         source.song_id,
-                        source.preview_params(profile, copy),
+                        source.preview_params(profile, copy, name),
                         input.simulate_failure && input.retry_of.is_none(),
                     )
                     .await?;
@@ -1009,7 +1046,7 @@ mod tests {
         let source = || Source {
             song_id: Uuid::nil(),
             revision: 2,
-            params: json!({"provider_profile": "fast", "provider_profile_copy": 7,
+            params: json!({"provider_profile": "fast", "provider_profile_copy": 7, "provider_profile_name": "Stale",
                            "direction": {"title": "Orbit"}}),
             sections: json!([{"kind":"verse", "text":"Synthetic"}]),
         };
@@ -1019,7 +1056,7 @@ mod tests {
             "provider_profile": "fast"
         });
         assert_eq!(
-            source().preview_params(ProviderProfile::Fast, None),
+            source().preview_params(ProviderProfile::Fast, None, None),
             expected
         );
         for profile in [
@@ -1029,19 +1066,28 @@ mod tests {
         ] {
             expected["provider_profile"] = json!(profile);
             expected["provider_profile_copy"] = json!(2);
-            assert_eq!(source().preview_params(profile, Some(2)), expected);
+            assert_eq!(source().preview_params(profile, Some(2), None), expected);
+            expected["provider_profile_name"] = json!("Night");
+            assert_eq!(
+                source().preview_params(profile, Some(2), Some("Night".into())),
+                expected
+            );
+            expected
+                .as_object_mut()
+                .unwrap()
+                .remove("provider_profile_name");
         }
     }
 
     #[test]
     fn replay_keeps_the_profile_but_drops_one_shot_failure() {
-        let mut params = json!({"provider_profile": "high_quality", "provider_profile_copy": 2});
+        let mut params = json!({"provider_profile": "high_quality", "provider_profile_copy": 2, "provider_profile_name": "Night"});
         prepare_preview(&mut params, true);
         assert_eq!(params["simulate_failure"], true);
         prepare_preview(&mut params, false);
         assert_eq!(
             params,
-            json!({"provider_profile": "high_quality", "provider_profile_copy": 2})
+            json!({"provider_profile": "high_quality", "provider_profile_copy": 2, "provider_profile_name": "Night"})
         );
         let mut legacy = json!({});
         prepare_preview(&mut legacy, false);
