@@ -881,11 +881,11 @@ In **Generation history**, only your queued previews have priority controls. Eng
 
 #### Migration and dispatch / 迁移与调度 / 遷移與排程
 
-S26 requires `server/migrations/0015_generation_queue.sql` then `server/migrations/0016_generation_queue_priority.sql`. Current deployments also require [S29](#s29). Migration 0016 seeds `generation_queue_state.version` at 0, assigns existing queued jobs their S25 ranks and gives other rows priority 0. New jobs and automatic retries join the tail. The view and worker order queued jobs by `(queue_priority, available_at, created_at, id)`. A move never shortens retry backoff. The worker skips jobs that are not ready, and the remaining delay sets a lower bound on the estimate.
+S26 requires `server/migrations/0015_generation_queue.sql` then `server/migrations/0016_generation_queue_priority.sql`. Current deployments also require [S30](#s30). Migration 0016 seeds `generation_queue_state.version` at 0, assigns existing queued jobs their S25 ranks and gives other rows priority 0. New jobs and automatic retries join the tail. The view and worker order queued jobs by `(queue_priority, available_at, created_at, id)`. A move never shortens retry backoff. The worker skips jobs that are not ready, and the remaining delay sets a lower bound on the estimate.
 
-S26 按 0015 → 0016 迁移，当前版本还需应用 [S29](#s29)。队列版本从 0 开始，已有排队任务按 S25 顺序赋值，其余记录的优先级为 0。新任务和自动重试排到队尾。排位视图和 worker 都先按持久化优先级，再按可用时间、创建时间和 ID 排序。置顶不缩短重试延迟，worker 会跳过尚未到期的任务，估时至少包含剩余延迟。
+S26 按 0015 → 0016 迁移，当前版本还需应用 [S30](#s30)。队列版本从 0 开始，已有排队任务按 S25 顺序赋值，其余记录的优先级为 0。新任务和自动重试排到队尾。排位视图和 worker 都先按持久化优先级，再按可用时间、创建时间和 ID 排序。置顶不缩短重试延迟，worker 会跳过尚未到期的任务，估时至少包含剩余延迟。
 
-S26 依 0015 → 0016 遷移，目前版本還需套用 [S29](#s29)。佇列版本從 0 開始，既有排隊任務沿用 S25 順序，其餘紀錄的優先順序值為 0。新任務和自動重試排在隊尾。排位檢視表和 worker 依優先順序、可用時間、建立時間和 ID 排序。置頂不會縮短重試延遲，worker 會略過尚未到期的任務，估時至少包含剩餘延遲。
+S26 依 0015 → 0016 遷移，目前版本還需套用 [S30](#s30)。佇列版本從 0 開始，既有排隊任務沿用 S25 順序，其餘紀錄的優先順序值為 0。新任務和自動重試排在隊尾。排位檢視表和 worker 依優先順序、可用時間、建立時間和 ID 排序。置頂不會縮短重試延遲，worker 會略過尚未到期的任務，估時至少包含剩餘延遲。
 
 <a id="s26-checks"></a>
 
@@ -953,11 +953,11 @@ The session supplies the owner. Only a nonnegative integer version is accepted. 
 
 其他帳號的操作也可能令版本過期。衝突請求不會取消任何任務，頁面會重新整理數量和歌曲歷史，不會自動重送。再次操作前請核對新數量。若回應遺失，請一併核對積分明細。
 
-**Upgrade and checks / 升级与验证 / 升級與驗證** — S27 adds no migration. Follow [S29](#s29) for the latest upgrade order. The [serial offline checks](#s26-checks) include S27. The PostgreSQL test `cancel_all_is_account_scoped_versioned_and_atomic` requires a disposable local database.
+**Upgrade and checks / 升级与验证 / 升級與驗證** — S27 adds no migration. Follow [S30](#s30) for the latest upgrade order. The [serial offline checks](#s26-checks) include S27. The PostgreSQL test `cancel_all_is_account_scoped_versioned_and_atomic` requires a disposable local database.
 
-S27 无新增迁移。当前升级顺序见 [S29](#s29)。沿用 S26 离线串行命令，含 S27 测试。数据库用例仅在隔离的本地临时 PostgreSQL 库执行。
+S27 无新增迁移。当前升级顺序见 [S30](#s30)。沿用 S26 离线串行命令，含 S27 测试。数据库用例仅在隔离的本地临时 PostgreSQL 库执行。
 
-S27 無新增遷移。目前升級順序見 [S29](#s29)。沿用 S26 離線循序指令，含 S27 測試。資料庫測試僅在隔離的本機臨時 PostgreSQL 資料庫執行。
+S27 無新增遷移。目前升級順序見 [S30](#s30)。沿用 S26 離線循序指令，含 S27 測試。資料庫測試僅在隔離的本機臨時 PostgreSQL 資料庫執行。
 
 <a id="s28"></a>
 
@@ -986,11 +986,11 @@ Open a saved draft and look above **Generation history**. **Retry all my failed 
 - **版本与恢复**。仅提交非负整数 `queue_version`，多余字段返回 400。持有队列锁后先核对版本再写入，新增失败试听也会推进共享版本。版本失配返回 409，零写入。至少一项入队时整批仅推进一次版本，零成功则不变。页面刷新历史和数量，不自动重发。回执丢失或无效时请核对队列与积分流水。读取失败时点击「重试读取历史」。
 - **版本與恢復**。僅送出非負整數 `queue_version`，多餘欄位回傳 400。持有佇列鎖後先核對版本再寫入，新增失敗試聽也會推進共用版本。版本不符回傳 409，零寫入。至少一項排隊時整批僅推進一次版本，零成功則不變。頁面重新整理歷史和數量，不自動重送。回執遺失或無效時請核對佇列與積分明細。讀取失敗時點選「重試讀取歷史」。
 
-S28 adds no migration. See [S29](#s29) before upgrading. Run the [serial offline checks](#s26-checks). Use a disposable local PostgreSQL database for `retry_failed_is_scoped_versioned_and_isolates_each_hold`.
+S28 adds no migration. See [S30](#s30) before upgrading. Run the [serial offline checks](#s26-checks). Use a disposable local PostgreSQL database for `retry_failed_is_scoped_versioned_and_isolates_each_hold`.
 
-S28 无新增迁移。当前升级顺序见 [S29](#s29)。沿用 S26 离线串行检查，数据库用例仅在本地隔离临时 PostgreSQL 库执行。
+S28 无新增迁移。当前升级顺序见 [S30](#s30)。沿用 S26 离线串行检查，数据库用例仅在本地隔离临时 PostgreSQL 库执行。
 
-S28 無新增遷移。目前升級順序見 [S29](#s29)。沿用 S26 離線循序檢查，資料庫案例僅在本機隔離臨時 PostgreSQL 資料庫執行。
+S28 無新增遷移。目前升級順序見 [S30](#s30)。沿用 S26 離線循序檢查，資料庫案例僅在本機隔離臨時 PostgreSQL 資料庫執行。
 
 A failed history read or duplicate job ID disables batch retry. **Retry history** performs a read only. An empty, successfully loaded song still allows retries across songs. During a retry the UI stops polling before the POST, keeps the preview event stream open and validates the receipt against the original IDs. It requires both the failed source and its fresh replacement in the refreshed local history before switching previews.
 
@@ -1016,11 +1016,11 @@ Open any saved draft and choose **Pause my queue** above **Generation history**,
 | `POST /api/generations/queue/pause` | `{"paused":true,"queue_version":12}` | `{"paused":true,"queued_count":2,"failed_count":1,"retryable_count":1,"queue_version":13}` |
 | `POST /api/generations/queue/pause` | `{"paused":false,"queue_version":13}` | `{"paused":false,"queued_count":2,"failed_count":1,"retryable_count":1,"queue_version":14}` |
 
-The session identifies the account. Missing authentication returns 401. Send only a boolean `paused` and a nonnegative integer `queue_version`. Invalid or extra fields return 400. The worker and all queue changes take the same lock. A stale version returns 409 `generation_queue_conflict` without writing, even when the requested state already holds. At the current version, repeating a state preserves the version. Each actual switch advances the shared version once. The three counts, job events, attempts, priorities and credit holds stay unchanged.
+The session identifies the account. Missing authentication returns 401. The S29 request contains a boolean `paused` and a nonnegative integer `queue_version`. [S30](#s30) adds an optional `resume_at`. Invalid or extra fields return 400. The worker and all queue changes take the same lock. A stale version returns 409 `generation_queue_conflict` without writing, even when the requested state already holds. At the current version, repeating a state preserves the version. Each actual switch advances the shared version once. The three counts, job events, attempts, priorities and credit holds stay unchanged.
 
-账号取自会话，未登录返回 401。仅接受布尔值 `paused` 和非负整数 `queue_version`，字段错误或多余返回 400。领取与队列变更共用同一把锁。版本过期，即使目标状态相同也返回 409 `generation_queue_conflict`，不写入。版本正确时，重复设置同一状态不增版本，实际切换只推进一次共享版本。三个计数、任务事件、尝试次数、优先级与积分冻结均不变。
+账号取自会话，未登录返回 401。S29 请求包含布尔值 `paused` 和非负整数 `queue_version`。[S30](#s30) 新增可选字段 `resume_at`。字段错误或多余返回 400。领取与队列变更共用同一把锁。版本过期，即使目标状态相同也返回 409 `generation_queue_conflict`，不写入。版本正确时，重复设置同一状态不增版本，实际切换只推进一次共享版本。三个计数、任务事件、尝试次数、优先级与积分冻结均不变。
 
-帳號取自工作階段，未登入回傳 401。僅接受布林值 `paused` 和非負整數 `queue_version`，欄位錯誤或多餘回傳 400。領取與佇列變更共用同一把鎖。版本過期時，即使目標狀態相同也回傳 409 `generation_queue_conflict`，不寫入。版本正確時，重複設定相同狀態不增加版本，實際切換只推進一次共用版本。三項計數、任務事件、嘗試次數、優先順序與積分凍結均不變。
+帳號取自工作階段，未登入回傳 401。S29 請求包含布林值 `paused` 和非負整數 `queue_version`。[S30](#s30) 新增選填欄位 `resume_at`。欄位錯誤或多餘回傳 400。領取與佇列變更共用同一把鎖。版本過期時，即使目標狀態相同也回傳 409 `generation_queue_conflict`，不寫入。版本正確時，重複設定相同狀態不增加版本，實際切換只推進一次共用版本。三項計數、任務事件、嘗試次數、優先順序與積分凍結均不變。
 
 The UI hides the switch on older servers that omit `paused`. A switch receipt must confirm the requested state, unchanged counts and the next version. Only queued rows matching the submitted version inherit it. Older reads cannot roll back a confirmed switch or restore an outdated priority version. A conflict, invalid receipt or lost response triggers a fresh read of both views. Review the result before clicking again. No POST is replayed automatically.
 
@@ -1043,3 +1043,64 @@ Run the [serial checks](#s26-checks) with cached dependencies. `web/tests/queueD
 用本地缓存依赖运行[串行检查](#s26-checks)。离线测试用内存 SQLite 和固定时钟对合成记录验证排位视图、账号计数和领取条件。PostgreSQL 锁、迁移及 HTTP 行为须在本地隔离临时 PostgreSQL 库验证。Rust 的 `queue_pause_*` 用例还覆盖租约回收、无密钥模拟、批量重试、优先级和结算。
 
 使用本機快取相依套件執行[循序檢查](#s26-checks)。離線測試以記憶體 SQLite 和固定時鐘對合成紀錄驗證排位檢視表、帳號計數和領取條件。PostgreSQL 鎖、遷移與 HTTP 行為須在本機隔離臨時 PostgreSQL 資料庫驗證。Rust 的 `queue_pause_*` 案例亦涵蓋租約回收、無金鑰模擬、批次重試、優先順序與結算。
+
+<a id="s30"></a>
+
+### S30 · Schedule a queue resume / 个人生成队列定时恢复 / 個人生成佇列定時恢復
+
+Choose **Manually** (default), **In 1 hour** or **Choose date and time**, then select **Pause my queue**. The date and time use your device’s time zone. While paused, use **Set resume time** to add or replace a timer. Choose **Manually** and **Remove timer and stay paused** to clear it, or **Resume my queue** to start dispatch now. Closing the page is safe. On its first poll at or after the deadline, the worker restores dispatch in priority order. While paused, confirmed positions stay visible and wait estimates stay hidden.
+
+选择「手动恢复」（默认）、「1 小时后」或「指定日期和时间」，再点击「暂停我的队列」。日期和时间使用设备本地时区。暂停期间可用「设置恢复时间」新增或修改定时。选择「手动恢复」并点击「取消定时并保持暂停」可清除定时，也可点击「恢复我的队列」立即恢复。关闭网页后定时仍生效。worker 到点后首次轮询即恢复按优先级调度。暂停期间保留已确认的排位，隐藏估时。
+
+選擇「手動恢復」（預設）、「1 小時後」或「指定日期和時間」，再點選「暫停我的佇列」。日期和時間使用裝置本機時區。暫停期間可用「設定恢復時間」新增或修改定時。選擇「手動恢復」並點選「取消定時並保持暫停」可清除定時，也可點選「恢復我的佇列」立即恢復。關閉網頁後定時仍生效。worker 到點後首次輪詢即恢復依優先順序排程。暫停期間保留已確認的排位，隱藏估時。
+
+After a move or automatic resume, **Waiting for an updated queue position…** means the job’s position is still unconfirmed. Move controls become available once the position refreshes. The page never resends a move automatically.
+
+调序或自动恢复后，「正在等待排队位置更新…」表示该任务的排位尚未确认。排位更新后才能再次调序，网页不会自动重发调序请求。
+
+調整順序或自動恢復後，「正在等待排隊位置更新…」表示該任務的排位尚未確認。排位更新後才能再次調整順序，網頁不會自動重送調整請求。
+
+#### API and versions / 接口与版本 / 介面與版本
+
+The authenticated [S29 endpoints](#s29) now return `resume_at` in both queue snapshots and pause receipts. A timestamp is a UTC instant. Null means no timer. Song history and job detail keep their existing fields. The following examples assume unchanged counts and no other changes to the shared version.
+
+[S29 登录接口](#s29) 的队列快照和暂停回执均返回 `resume_at`，时间戳为 UTC 时刻，空值表示没有定时。歌曲历史和任务详情字段不变。下例假设计数不变，共享版本无其他变更。
+
+[S29 登入介面](#s29) 的佇列快照和暫停回執均回傳 `resume_at`，時間戳記為 UTC 時刻，空值表示沒有定時。歌曲歷史和任務詳情欄位不變。下例假設計數不變，共用版本無其他變更。
+
+| API | Request / 请求 / 請求 | HTTP 200 |
+| --- | --- | --- |
+| `GET /api/generations/queue` | No body / 无请求体 / 無請求本文 | `{"paused":false,"resume_at":null,"queued_count":2,"failed_count":1,"retryable_count":1,"queue_version":12}` |
+| `POST /api/generations/queue/pause` | `{"paused":true,"resume_at":"2030-01-01T21:30:00+08:00","queue_version":12}` | `{"paused":true,"resume_at":"2030-01-01T13:30:00Z","queued_count":2,"failed_count":1,"retryable_count":1,"queue_version":13}` |
+| `POST /api/generations/queue/pause` | `{"paused":true,"queue_version":13}` | `{"paused":true,"resume_at":null,"queued_count":2,"failed_count":1,"retryable_count":1,"queue_version":14}` |
+| `POST /api/generations/queue/pause` | `{"paused":false,"queue_version":14}` | `{"paused":false,"resume_at":null,"queued_count":2,"failed_count":1,"retryable_count":1,"queue_version":15}` |
+
+- With `paused:true`, send a future RFC 3339 instant with a time zone, or omit `resume_at` or send null for a manual pause. `paused:false` removes the pause and timer together. A malformed or past time or a timestamp on resume returns 400. The database clock after lock acquisition determines whether the instant is still in the future. A stale version returns 409 `generation_queue_conflict`. An actual change to either state or time increments the version once. Repeating the same state and time at the current version is a no-op.
+- `paused:true` 时可传带时区的 RFC 3339 未来时刻，省略 `resume_at` 或传 null 表示手动暂停。`paused:false` 同时解除暂停与定时。时间格式错误、时间已到或恢复时携带时间戳返回 400。是否仍在未来以加锁后的数据库时钟为准。旧版本返回 409 `generation_queue_conflict`。状态或时间实际改变时版本加一，用当前版本重复相同设置不增版本。
+- `paused:true` 時可傳含時區的 RFC 3339 未來時刻，省略 `resume_at` 或傳 null 表示手動暫停。`paused:false` 同時解除暫停與定時。時間格式錯誤、時間已到或恢復時帶有時間戳記會回傳 400。是否仍在未來以取得鎖定後的資料庫時鐘為準。舊版本回傳 409 `generation_queue_conflict`。狀態或時間實際變更時版本加一，以目前版本重複相同設定不增加版本。
+
+The Web app computes one hour from the click and converts custom local times to UTC. It rejects skipped local times and uses the earlier instant for a repeated time when clocks change. The confirmation shows the local time zone. It hides scheduling on S29 servers. A receipt must match the requested state, deadline, version and all three counts. Older snapshots and conflicting states or deadlines at the same version cannot override a confirmed change. A conflict or unconfirmed write triggers a reread without replaying the POST. If a read fails, the switch keeps its last confirmed state and batch actions wait for fresh counts. An empty timed queue also refreshes at the deadline. Only a newer server snapshot confirms automatic resume.
+
+网页从点击时刻起算一小时，将自选本地时间转换为 UTC。遇到时钟调整，跳过的时刻不可选，重复时刻取较早的一次。确认时显示本地时区。连接 S29 服务时隐藏定时选项。回执须匹配目标状态、恢复时间、版本及三个计数。旧快照、同版本但状态或时间矛盾的响应不能覆盖已确认的更改。冲突或写入未确认时重新读取，不重发 POST。读取失败时保留已确认的开关状态，重新获取计数后才允许批量操作。空队列有定时也会到点刷新，仅凭较新服务端快照确认自动恢复。
+
+網頁從點選時刻起算一小時，將自選本機時間轉換為 UTC。遇到時鐘調整，略過的時刻無法選用，重複時刻採較早的一次。確認時顯示本機時區。連線至 S29 服務時隱藏定時選項。回執須符合目標狀態、恢復時間、版本與三項計數。舊快照、同版本但狀態或時間矛盾的回應不能覆蓋已確認的變更。衝突或寫入未確認時重新讀取，不重送 POST。讀取失敗時保留已確認的開關狀態，重新取得計數後才允許批次操作。空佇列有定時也會到點重新整理，僅依較新伺服器快照確認自動恢復。
+
+A move receipt confirms only the returned job’s position. An account snapshot can confirm automatic resume without confirming any positions. The preview and history hide older positions and wait estimates. Move controls require a positive position at the highest known queue version. The click handler checks the version again before sending the request. If history fails after bulk cancellation, **Last confirmed** identifies the previous preview position and cannot authorize a move.
+
+调序回执只确认目标任务的排位。账号快照可以确认自动恢复，无法确认排位。试听和历史都会隐藏旧排位和估时。任务在已知最高队列版本上有有效的正整数排位时才允许调序，点击时还会再次校验版本。批量取消后若历史读取失败，试听区用「上次确认」标注旧排位，该排位不能用于调序。
+
+調整順序的回執只確認目標任務的排位。帳號快照可以確認自動恢復，無法確認排位。試聽和歷史都會隱藏舊排位和估時。任務在已知最高佇列版本上有有效的正整數排位時才允許調整順序，點選時還會再次核對版本。批次取消後若歷史讀取失敗，試聽區會以「上次確認」標示舊排位，該排位無法用於調整順序。
+
+#### Deployment and verification / 部署与验证 / 部署與驗證
+
+Apply `0015` → `0016` → `0017` → [`0018_generation_queue_resume.sql`](../server/migrations/0018_generation_queue_resume.sql), then update the API and all workers before the Web app. Existing pauses remain manual. S29 workers cannot expire timers. At the start of each claim transaction the worker takes the queue lock, removes only currently due rows and increments the shared version once if any expired, even on idle polls. Claiming a job advances it separately. A replacement deadline or manual pause cannot be cleared by the old deadline. The S29 position view and account state change together at commit. Existing lease recovery, backoff and credit rules still apply.
+
+按 0015 → 0016 → 0017 → 0018 迁移，先升级 API 和全部 worker，再升级网页。已有暂停保持手动模式。S29 worker 不会处理到期定时。worker 每次领取先取得队列锁，仅删除当前已到期的记录。有到期记录时共享版本统一加一，空闲轮询也会提交，实际领取另增一次。旧定时不能解除后来设置的定时或手动暂停。S29 排位视图和账号状态在提交时同步变化。租约回收、退避与积分规则不变。
+
+依 0015 → 0016 → 0017 → 0018 遷移，先升級 API 和所有 worker，再升級網頁。既有暫停保留手動模式。S29 worker 不會處理到期定時。worker 每次領取先取得佇列鎖，僅刪除目前已到期的紀錄。有到期紀錄時共用版本統一加一，閒置輪詢也會提交，實際領取另增一次。舊定時不能解除後來設定的定時或手動暫停。S29 排位檢視表和帳號狀態在提交時同步變更。租約回收、退避與積分規則不變。
+
+Run the [serial offline checks](#s26-checks) for the synthetic SQL, receipt and React tests. The PostgreSQL case `queue_pause_schedules_replace_cancel_and_expire_under_the_claim_lock` needs a disposable local database. It advances deadlines in SQL without waiting in real time.
+
+运行[离线串行检查](#s26-checks)验证合成 SQL、回执及 React 行为。上述 PostgreSQL 用例仅在隔离的本地临时测试库运行，通过 SQL 调整到期时间，无需实际等待。
+
+執行[離線循序檢查](#s26-checks)驗證合成 SQL、回執與 React 行為。上述 PostgreSQL 案例僅在隔離的本機臨時測試庫執行，透過 SQL 調整到期時間，無須實際等待。

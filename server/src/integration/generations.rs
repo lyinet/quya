@@ -726,7 +726,7 @@ async fn queue_pause_is_scoped_versioned_and_preserves_keyless_jobs() {
         let initial = request(&app, &a, QUEUE, None, S::OK).await;
         assert_eq!(
             initial,
-            json!({"paused":false,"queued_count":0,"failed_count":0,
+            json!({"paused":false,"resume_at":null,"queued_count":0,"failed_count":0,
             "retryable_count":0,"queue_version":0})
         );
         assert_eq!(
@@ -738,7 +738,7 @@ async fn queue_pause_is_scoped_versioned_and_preserves_keyless_jobs() {
         let paused = request(&app, &a, PAUSE, change(true, 1), S::OK).await;
         assert_eq!(
             paused,
-            json!({"paused":true,"queued_count":1,"failed_count":0,
+            json!({"paused":true,"resume_at":null,"queued_count":1,"failed_count":0,
             "retryable_count":0,"queue_version":2})
         );
         assert_eq!(
@@ -804,6 +804,111 @@ async fn queue_pause_is_scoped_versioned_and_preserves_keyless_jobs() {
 }
 
 #[tokio::test]
+async fn queue_pause_schedules_replace_cancel_and_expire_under_the_claim_lock() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        fund(&db, owner).await;
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let auth = issue_token(&state, owner, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let id = queue_new_song(&app, &auth).await;
+        let repo = Workspace::new(db.clone(), owner);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target")
+            .join(format!("quya-resume-{}", Uuid::new_v4()));
+        let store = LocalArtifacts::new(&root);
+        let worker = Worker::with_store(db.clone(), MockProvider, store.clone());
+        let deadline: time::OffsetDateTime =
+            sqlx::query_scalar("SELECT statement_timestamp() + interval '1 hour'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let future = deadline
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        let schedule =
+            |version: i64| Some(json!({"paused":true,"resume_at":future,"queue_version":version}));
+        let make_due = "UPDATE generation_queue_pauses SET resume_at=statement_timestamp()
+                        WHERE user_id=$1 AND resume_at IS NOT NULL";
+        for invalid in [
+            json!({"paused":false,"resume_at":future,"queue_version":1}),
+            json!({"paused":true,"resume_at":"2000-01-01T00:00:00Z","queue_version":1}),
+            json!({"paused":true,"resume_at":"20:30","queue_version":1}),
+            json!({"paused":true,"resume_at":3600,"queue_version":1}),
+        ] {
+            request(&app, &auth, PAUSE, Some(invalid), S::BAD_REQUEST).await;
+        }
+        let paused = request(&app, &auth, PAUSE, schedule(1), S::OK).await;
+        assert_eq!(paused["resume_at"], future);
+        assert_eq!(paused["queue_version"], 2);
+        assert_eq!(
+            request(&app, &auth, PAUSE, schedule(2), S::OK).await,
+            paused
+        );
+        assert!(!worker.run_once().await.unwrap());
+        let queued = repo.generation(id).await.unwrap();
+        assert_eq!(
+            (queued.queue_position, queued.estimated_wait_seconds),
+            (Some(1), None)
+        );
+        let resume = Some(json!({"paused":false,"queue_version":2}));
+        let active = request(&app, &auth, PAUSE, resume.clone(), S::OK).await;
+        assert_eq!(active["resume_at"], Value::Null);
+        assert_eq!(active["paused"], false);
+        assert_eq!(active["queue_version"], 3);
+        assert_eq!(
+            repo.generation(id).await.unwrap().estimated_wait_seconds,
+            Some(1)
+        );
+
+        request(&app, &auth, PAUSE, schedule(3), S::OK).await;
+        sqlx::query(make_due)
+            .bind(owner)
+            .execute(&db)
+            .await
+            .unwrap();
+        // The new manual pause wins before the worker checks the old deadline.
+        let manual = Some(json!({"paused":true,"resume_at":null,"queue_version":4}));
+        let replaced = request(&app, &auth, PAUSE, manual, S::OK).await;
+        assert_eq!(replaced["queue_version"], 5);
+        assert_eq!(replaced["resume_at"], Value::Null);
+        request(&app, &auth, PAUSE, resume, S::CONFLICT).await;
+        assert!(!worker.run_once().await.unwrap());
+        assert_eq!(request(&app, &auth, QUEUE, None, S::OK).await, replaced);
+
+        request(&app, &auth, PAUSE, schedule(5), S::OK).await;
+        sqlx::query(make_due)
+            .bind(owner)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(worker.run_once().await.unwrap());
+        let after = repo.generation_queue().await.unwrap();
+        assert!(!after.paused);
+        assert_eq!(after.resume_at, None);
+        assert_eq!(after.queue_version, 8); // One sweep and one claim.
+        assert!(repo.generation(id).await.unwrap().version_id.is_some());
+        request(&app, &auth, PAUSE, schedule(6), S::CONFLICT).await;
+
+        // Idle polls must commit the expiry even without a claim.
+        request(&app, &auth, PAUSE, schedule(8), S::OK).await;
+        sqlx::query(make_due)
+            .bind(owner)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(!worker.run_once().await.unwrap());
+        assert!(!worker.run_once().await.unwrap());
+        let empty = repo.generation_queue().await.unwrap();
+        assert!(!empty.paused);
+        assert_eq!(empty.queue_version, 10);
+        store.discard(id, 1).await.unwrap();
+        std::fs::remove_dir(root).unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn queue_pause_preserves_batch_retry_receipts_and_priority_on_resume() {
     with_database(|db| async move {
         let owner = user(&db).await;
@@ -826,7 +931,7 @@ async fn queue_pause_preserves_batch_retry_receipts_and_priority_on_resume() {
         let before = request(&app, &auth, QUEUE, None, S::OK).await;
         assert_eq!(
             before,
-            json!({"paused":true,"queued_count":1,"failed_count":1,
+            json!({"paused":true,"resume_at":null,"queued_count":1,"failed_count":1,
             "retryable_count":1,"queue_version":3})
         );
         request(&app, &auth, RETRY_FAILED, at(2), S::CONFLICT).await;
@@ -853,7 +958,7 @@ async fn queue_pause_preserves_batch_retry_receipts_and_priority_on_resume() {
         let after = request(&app, &auth, QUEUE, None, S::OK).await;
         assert_eq!(
             after,
-            json!({"paused":true,"queued_count":2,"failed_count":1,
+            json!({"paused":true,"resume_at":null,"queued_count":2,"failed_count":1,
             "retryable_count":0,"queue_version":5})
         );
         assert_eq!(ledger(&db, owner).await, (0, 10, 3, 0, 1));
@@ -1010,7 +1115,7 @@ async fn cancel_all_is_account_scoped_versioned_and_atomic() {
         let version = stale + 1;
         assert_eq!(
             snapshot,
-            json!({"paused":false,"queued_count":2,"failed_count":1,"retryable_count":1,"queue_version":version})
+            json!({"paused":false,"resume_at":null,"queued_count":2,"failed_count":1,"retryable_count":1,"queue_version":version})
         );
         assert_eq!(
             request(&app, &b, QUEUE, None, S::OK).await["queued_count"],
@@ -1053,7 +1158,7 @@ async fn cancel_all_is_account_scoped_versioned_and_atomic() {
         );
         assert_eq!(
             request(&app, &a, QUEUE, None, S::OK).await,
-            json!({"paused":false,"queued_count":0,"failed_count":1,"retryable_count":1,"queue_version":version+1})
+            json!({"paused":false,"resume_at":null,"queued_count":0,"failed_count":1,"retryable_count":1,"queue_version":version+1})
         );
         for id in [first, second] {
             let job = request_with_method(
@@ -1224,7 +1329,7 @@ async fn retry_failed_is_scoped_versioned_and_isolates_each_hold() {
         let originals: Vec<Value> = sqlx::query_scalar(read)
             .bind(&original_ids).fetch_all(&db).await.unwrap();
         let version = stale + 1;
-        let snapshot = json!({"paused":false,"queued_count":1,"failed_count":7,"retryable_count":5,"queue_version":version});
+        let snapshot = json!({"paused":false,"resume_at":null,"queued_count":1,"failed_count":7,"retryable_count":5,"queue_version":version});
         assert_eq!(request(&app, &a, QUEUE, None, S::OK).await, snapshot);
         assert_eq!(request(&app, &b, QUEUE, None, S::OK).await["failed_count"], 1);
         request(&app, &a, RETRY_FAILED, at(stale), S::CONFLICT).await;
@@ -1363,6 +1468,17 @@ fn generation_endpoints_document_access_and_media() {
     }
     for schema in ["SetQueuePause", "GenerationQueue"] {
         assert_eq!(schemas[schema]["properties"]["paused"]["type"], "boolean");
+        assert_eq!(
+            schemas[schema]["properties"]["resume_at"]["format"],
+            "date-time"
+        );
+        assert_eq!(
+            schemas[schema]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("resume_at")),
+            schema == "GenerationQueue"
+        );
         for field in ["paused", "queue_version"] {
             assert!(
                 schemas[schema]["required"]

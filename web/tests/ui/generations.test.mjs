@@ -82,6 +82,7 @@ test('pause an empty account, submit while paused and resume in all three langua
   state.account = () => snapshot
   await render()
   assert.match(container.textContent, /My queue is active/)
+  assert.equal(container.findAll('SELECT').length, 1) // S29 only offers the language selector.
   assert.equal(button('Pause my queue').getAttribute('role'), 'switch')
   assert.equal(button('Queue pause').getAttribute('aria-checked'), 'false')
   state.respond = () => (snapshot = { ...snapshot, paused: true, queue_version: 1 })
@@ -372,6 +373,266 @@ test('a confirmed pause remains visible through a failed reread and yields to a 
   state.account = () => ({ ...before, paused: false, queue_version: 3 })
   await click('Resume my queue')
   assert.equal(button('Pause my queue').getAttribute('aria-checked'), 'false')
+})
+
+function chooseResume(container, choice) {
+  return act(async () => {
+    const select = container.findAll('SELECT')[1]
+    select.value = choice
+    select.emit('change')
+  })
+}
+
+function enterLocalTime(container, time) {
+  return act(async () => {
+    const input = container.findAll('INPUT')[0]
+    input.type = 'datetime-local'
+    input.value = time
+    input.emit('input')
+  })
+}
+
+test('a one-hour pause retains rank and hides ETA until a worker reports a newer resume', async t => {
+  const now = Date.parse('2030-01-01T00:00:00Z')
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  const { render, container, click, button, state, language } = setup(t, [job('current', 'queued')])
+  const before = { paused: false, resume_at: null, queued_count: 1, failed_count: 0, retryable_count: 0, queue_version: 1 }
+  const timed = { ...before, paused: true, resume_at: '2030-01-01T01:00:00Z', queue_version: 2 }
+  state.account = () => before
+  await render()
+  assert.match(container.textContent, /ManuallyIn 1 hourChoose date and time/)
+  await chooseResume(container, 'hour')
+  state.respond = () => {
+    state.rows[0] = { ...state.rows[0], queue_version: 2, estimated_wait_seconds: null }
+    state.account = () => timed
+    return timed
+  }
+  await click('Pause my queue')
+  assert.deepEqual(state.posts, [[pausePath, { paused: true, resume_at: '2030-01-01T01:00:00.000Z', queue_version: 1 }]])
+  for (const [lang, label, position, eta] of [
+    ['en', 'Scheduled to resume at', 'Queue position 3', 'Estimated wait'],
+    ['zh', '计划恢复时间', '排队位置 3', '预计等待'],
+    ['zh-Hant', '預定恢復時間', '排隊位置 3', '預計等待'],
+  ]) {
+    await language(lang)
+    assert.ok(container.textContent.includes(label))
+    assert.ok(container.textContent.includes(position))
+    assert.ok(!container.textContent.includes(eta))
+    assert.equal(container.findAll('TIME')[0].textContent,
+      new Date(timed.resume_at).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'long' }))
+  }
+  await language('en')
+  await act(async () => t.mock.timers.tick(3_600_000))
+  assert.equal(button('Queue pause').getAttribute('aria-checked'), 'true')
+  assert.doesNotMatch(container.textContent, /Estimated wait/)
+  state.rows[0] = { ...state.rows[0], queue_version: 3, estimated_wait_seconds: 5 }
+  state.account = () => ({ ...before, queue_version: 3 })
+  await act(async () => t.mock.timers.tick(2000))
+  assert.equal(button('Queue pause').getAttribute('aria-checked'), 'false')
+  assert.match(container.textContent, /Queue position 3 · Estimated wait 5 s/)
+  assert.equal(container.findAll('TIME').length, 0)
+  assert.equal(state.posts.length, 1)
+})
+
+test('custom local times can replace or clear a timer without resuming or accepting a stale receipt', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2030, 0, 1, 17).getTime() })
+  const { render, container, click, state, language, button } = setup(t, [], { noPreview: true })
+  let snapshot = { paused: false, resume_at: null, queued_count: 0, failed_count: 0, retryable_count: 0, queue_version: 8 }
+  state.account = () => snapshot
+  await render()
+  await chooseResume(container, 'custom')
+  await enterLocalTime(container, '2030-01-01T16:30')
+  await click('Pause my queue')
+  assert.match(container.textContent, /Choose a future date and time/)
+  await language('zh')
+  assert.match(container.textContent, /请按本地时区选择未来/)
+  await language('zh-Hant')
+  assert.match(container.textContent, /請依本機時區選擇未來/)
+  assert.deepEqual(state.posts, [])
+  await language('en')
+  await enterLocalTime(container, '2030-01-01T21:30')
+  const first = new Date(2030, 0, 1, 21, 30).toISOString()
+  state.respond = () => (snapshot = { ...snapshot, paused: true, resume_at: first, queue_version: 9 })
+  await click('Pause my queue')
+  assert.deepEqual(state.posts[0], [pausePath, { paused: true, resume_at: first, queue_version: 8 }])
+  assert.doesNotMatch(container.textContent, /Choose a future/)
+  const old = snapshot
+  await chooseResume(container, 'custom')
+  await enterLocalTime(container, '2030-01-01T22:15')
+  const second = new Date(2030, 0, 1, 22, 15).toISOString()
+  state.respond = () => ({ ...old, queue_version: 10 })
+  await click('Set resume time')
+  assert.match(container.textContent, /Could not confirm the change/)
+  assert.equal(state.posts.length, 2)
+  state.respond = () => (snapshot = { ...snapshot, resume_at: second, queue_version: 10 })
+  await click('Set resume time')
+  assert.deepEqual(state.posts[2], [pausePath, { paused: true, resume_at: second, queue_version: 9 }])
+  assert.doesNotMatch(container.textContent, /Could not confirm/)
+  const time = container.findAll('TIME')[0].textContent
+  for (const stale of [old, { ...old, queue_version: 10 }, { ...snapshot, resume_at: null }]) {
+    state.account = () => stale
+    await click('Refresh queue')
+    assert.equal(container.findAll('TIME')[0].textContent, time)
+  }
+  await chooseResume(container, 'manual')
+  state.respond = () => (snapshot = { ...snapshot, resume_at: null, queue_version: 11 })
+  await click('Remove timer and stay paused')
+  assert.deepEqual(state.posts[3], [pausePath, { paused: true, queue_version: 10 }])
+  assert.equal(container.findAll('TIME').length, 0)
+  assert.equal(button('Queue pause').getAttribute('aria-checked'), 'true')
+  state.account = () => snapshot
+  state.respond = () => (snapshot = { ...snapshot, paused: false, queue_version: 12 })
+  await click('Resume my queue')
+  assert.equal(button('Queue pause').getAttribute('aria-checked'), 'false')
+  assert.deepEqual(state.posts[4], [pausePath, { paused: false, queue_version: 11 }])
+})
+
+test('an empty timed queue rereads on expiry, survives a read failure and ignores older pauses after resume', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2030-01-01T00:00:00Z') })
+  const { render, container, state, button, click } = setup(t, [], { noPreview: true })
+  const timed = { paused: true, resume_at: '2030-01-01T00:01:00Z', queued_count: 0,
+    failed_count: 0, retryable_count: 0, queue_version: 11 }
+  state.account = () => timed
+  await render()
+  const reads = state.accountReads
+  state.account = () => { throw new TypeError('synthetic failure') }
+  await act(async () => t.mock.timers.tick(59_999))
+  assert.equal(state.accountReads, reads)
+  await act(async () => t.mock.timers.tick(1))
+  assert.equal(state.accountReads, reads + 1)
+  assert.match(container.textContent, /Scheduled to resume/)
+  state.account = () => ({ ...timed, paused: false, resume_at: null, queue_version: 12 })
+  await act(async () => t.mock.timers.tick(2000))
+  assert.equal(button('Queue pause').getAttribute('aria-checked'), 'false')
+  for (const stale of [timed, { ...timed, queue_version: 12 }]) {
+    state.account = () => stale
+    await click('Refresh queue')
+    assert.equal(button('Queue pause').getAttribute('aria-checked'), 'false')
+    assert.equal(container.findAll('TIME').length, 0)
+  }
+  assert.deepEqual(state.posts, [])
+})
+
+test('a confirmed manual resume survives a failed read and stale timer without exposing stale batch counts', async t => {
+  const { render, state, click, button, container } = setup(t, [], { noPreview: true })
+  const timed = { paused: true, resume_at: '2030-01-01T00:01:00Z', queued_count: 2,
+    failed_count: 1, retryable_count: 1, queue_version: 7 }
+  state.account = () => timed
+  await render()
+  state.respond = () => ({ ...timed, paused: false, resume_at: null, queue_version: 8 })
+  state.account = () => { throw new TypeError('synthetic read failure') }
+  await click('Resume my queue')
+  assert.equal(button('Pause my queue').getAttribute('aria-checked'), 'false')
+  assert.match(container.textContent, /Could not load your queue/)
+  assert.doesNotMatch(container.textContent, /Scheduled to resume|Cancel all my queued jobs|Retry all my failed jobs/)
+  state.account = () => timed
+  await click('Refresh queue')
+  assert.equal(button('Pause my queue').getAttribute('aria-checked'), 'false')
+  assert.doesNotMatch(container.textContent, /Cancel all my queued jobs|Retry all my failed jobs/)
+  state.account = () => ({ ...timed, paused: false, resume_at: null, queue_version: 8 })
+  await click('Refresh queue')
+  assert.match(container.textContent, /Cancel all my queued jobs/)
+  assert.doesNotMatch(container.textContent, /Could not load your queue/)
+  assert.equal(container.findAll('TIME').length, 0)
+  state.respond = state.account = () => ({ ...timed, resume_at: null, queue_version: 9 })
+  await click('Pause my queue')
+  assert.equal(button('Resume my queue').getAttribute('aria-checked'), 'true')
+  assert.deepEqual(state.posts, [[pausePath, { paused: false, queue_version: 7 }],
+    [pausePath, { paused: true, queue_version: 8 }]])
+})
+
+test('newer history rejects a stale account resume until a matching snapshot confirms the switch', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2030-01-01T00:00:00Z') })
+  const row = { ...job('other', 'queued'), queue_version: 10, estimated_wait_seconds: null }
+  const { render, state, click, button, container } = setup(t, [row], { noPreview: true })
+  const timed = { paused: true, resume_at: '2030-01-01T01:00:00Z', queued_count: 1,
+    failed_count: 0, retryable_count: 0, queue_version: 10 }
+  state.account = () => timed
+  await render()
+  const deadline = container.findAll('TIME')[0].textContent
+  const delayed = Promise.withResolvers()
+  state.rows = [{ ...row, queue_position: 2, queue_version: 12 }]
+  state.account = () => delayed.promise
+  await act(async () => t.mock.timers.tick(2000))
+  assert.match(container.textContent, /Queue position 2/)
+  assert.notEqual(button('Resume my queue').getAttribute('disabled'), null)
+  assert.doesNotMatch(container.textContent, /Could not load your queue|Cancel all my queued jobs/)
+  await act(async () => delayed.resolve({ ...timed, paused: false, resume_at: null, queue_version: 11 }))
+  assert.equal(button('Queue pause').getAttribute('aria-checked'), 'true')
+  assert.equal(container.findAll('TIME')[0].textContent, deadline)
+  assert.match(container.textContent, /Could not load your queue/)
+  assert.notEqual(button('Resume my queue').getAttribute('disabled'), null)
+  await act(async () => button('Resume my queue').emit('click'))
+  assert.doesNotMatch(container.textContent, /Estimated wait|Cancel all my queued jobs/)
+  assert.deepEqual(state.posts, [])
+
+  const current = { ...timed, queue_version: 12, resume_at: '2030-01-01T02:00:00Z' }
+  state.account = () => current
+  await act(async () => t.mock.timers.tick(2000))
+  assert.notEqual(container.findAll('TIME')[0].textContent, deadline)
+  state.respond = () => {
+    state.rows = [{ ...row, queue_position: 2, estimated_wait_seconds: 3, queue_version: 13 }]
+    state.account = () => ({ ...current, paused: false, resume_at: null, queue_version: 13 })
+    return state.account()
+  }
+  await click('Resume my queue')
+  assert.deepEqual(state.posts, [[pausePath, { paused: false, queue_version: 12 }]])
+  assert.equal(button('Queue pause').getAttribute('aria-checked'), 'false')
+  assert.match(container.textContent, /Queue position 2 · Estimated wait 3 s/)
+})
+
+test('a stale first account read and immediate stale reads after a move recover without another POST', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const row = { ...job('other', 'queued'), queue_version: 12, estimated_wait_seconds: null }
+  const { render, state, click, button, container } = setup(t, [row], { noPreview: true })
+  const paused = { paused: true, resume_at: null, queued_count: 1,
+    failed_count: 0, retryable_count: 0, queue_version: 12 }
+  state.account = () => ({ ...paused, paused: false, queue_version: 11 })
+  await render()
+  assert.match(container.textContent, /Could not load your queue/)
+  assert.doesNotMatch(container.textContent, /My queue is active|Pause my queue|Cancel all my queued jobs/)
+
+  state.account = () => paused
+  await click('Refresh queue')
+  assert.equal(button('Queue pause').getAttribute('aria-checked'), 'true')
+  const moved = { ...row, queue_position: 1, queue_version: 13 }
+  state.respond = () => moved
+  await click('Move to top')
+  assert.match(container.textContent, /Queue position 1/)
+  assert.notEqual(button('Resume my queue').getAttribute('disabled'), null)
+  state.rows = [moved]
+  state.account = () => ({ ...paused, queue_version: 13 })
+  await act(async () => t.mock.timers.tick(2000))
+  assert.equal(button('Resume my queue').getAttribute('disabled'), null)
+  assert.doesNotMatch(container.textContent, /Could not load your queue|Retry history|Queue position 3/)
+  assert.deepEqual(state.posts, [[base + '/other/priority', { action: 'top', queue_version: 12 }]])
+})
+
+test('an aborted account read cannot revive a timer after manual resume and a new pause', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, container, state, click, button } = setup(t, [], { noPreview: true })
+  const timed = { paused: true, resume_at: '2030-01-01T00:01:00Z', queued_count: 1,
+    failed_count: 0, retryable_count: 0, queue_version: 8 }
+  state.account = () => timed
+  await render()
+  const pending = Promise.withResolvers()
+  let signal
+  state.account = s => { signal = s; return pending.promise }
+  await act(async () => t.mock.timers.tick(2000))
+  const active = { ...timed, paused: false, resume_at: null, queue_version: 9 }
+  state.respond = state.account = () => active
+  await click('Resume my queue')
+  assert.ok(signal.aborted)
+  const manual = { ...active, paused: true, queue_version: 10 }
+  state.respond = state.account = () => manual
+  await click('Pause my queue')
+  await act(async () => pending.resolve({ ...timed, queue_version: 11 }))
+  state.account = () => active
+  await act(async () => t.mock.timers.tick(2000))
+  assert.equal(button('Queue pause').getAttribute('aria-checked'), 'true')
+  assert.equal(container.findAll('TIME').length, 0)
+  assert.deepEqual(state.posts, [[pausePath, { paused: false, queue_version: 8 }],
+    [pausePath, { paused: true, queue_version: 9 }]])
 })
 
 test('batch retry across songs uses one account snapshot and follows only the mapped failed preview', async t => {
@@ -868,7 +1129,7 @@ test('bulk cancellation clears matching queued rows before a failed history refr
 })
 
 test('bulk cancellation of a newer queue snapshot cannot cancel a stale preview when history fails', async t => {
-  const { render, state, container, click } = setup(t, [job('current', 'queued'), job('old', 'queued', 1)])
+  const { render, state, container, click, button, language } = setup(t, [job('current', 'queued'), job('old', 'queued', 1)])
   state.account = () => ({ queued_count: 1, queue_version: 2 })
   await render()
   const stream = state.streams.at(-1)
@@ -880,6 +1141,16 @@ test('bulk cancellation of a newer queue snapshot cannot cancel a stale preview 
   await click('Cancel all my queued jobs')
   assert.match(container.textContent, /Cancelled 1 · Refunded 5 credits/)
   assert.match(container.textContent, /Queue position 3/)
+  assert.match(container.textContent, /Last confirmed · Queue position 3/)
+  assert.doesNotMatch(container.textContent, /Estimated wait/)
+  for (const label of ['Move up', 'Move down', 'Move to top']) {
+    assert.notEqual(button(label).getAttribute('disabled'), null)
+  }
+  await language('zh')
+  assert.match(container.textContent, /上次确认 · 排队位置 3/)
+  await language('zh-Hant')
+  assert.match(container.textContent, /上次確認 · 排隊位置 3/)
+  await language('en')
   assert.doesNotMatch(container.textContent, /credits were returned|Generate again/)
   for (const row of container.findAll('ARTICLE')) assert.doesNotMatch(row.textContent, /Cancelled/)
   assert.equal(stream.signal.aborted, false)
@@ -1076,6 +1347,189 @@ test('priority controls move a queued row with its latest version in all three l
   ])
   assert.equal(stream.signal.aborted, false)
   assert.deepEqual(state.versions, [])
+})
+
+test('a priority receipt protects rank and the next move from a late history read', async t => {
+  const row = { ...job('other', 'queued'), queue_version: 10 }
+  const { render, state, click, button, container } = setup(t, [row], { noPreview: true })
+  await render()
+  const delayed = Promise.withResolvers()
+  state.history = () => delayed.promise
+  state.respond = () => ({ ...row, queue_position: 1, estimated_wait_seconds: 2, queue_version: 11 })
+  await click('Move to top')
+  assert.match(container.textContent, /Queue position 1 · Estimated wait 2 s/)
+  await act(async () => delayed.resolve([row]))
+  assert.match(container.textContent, /Queue position 1 · Estimated wait 2 s/)
+  assert.doesNotMatch(container.textContent, /Queue position 3/)
+  assert.notEqual(button('Move to top').getAttribute('disabled'), null)
+
+  state.history = undefined
+  state.respond = () => {
+    state.rows = [{ ...row, queue_position: 2, estimated_wait_seconds: 3, queue_version: 12 }]
+    return state.rows[0]
+  }
+  await click('Move down')
+  assert.deepEqual(state.posts, [
+    [base + '/other/priority', { action: 'top', queue_version: 10 }],
+    [base + '/other/priority', { action: 'down', queue_version: 11 }],
+  ])
+  assert.match(container.textContent, /Queue position 2 · Estimated wait 3 s/)
+})
+
+async function priorityWorkspace(t, rows, account) {
+  const view = mount(t)
+  const state = { rows, account, posts: [] }
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === historyPath) return Response.json(state.rows)
+    if (path === queuePath) return Response.json(state.account)
+    assert.equal(options.method, 'POST')
+    const body = JSON.parse(options.body)
+    state.posts.push([path, body])
+    if (body.queue_version !== state.account.queue_version) {
+      return Response.json({ error: { code: 'generation_queue_conflict' } }, { status: 409 })
+    }
+    return Response.json(state.move())
+  })
+  function Workspace() {
+    const api = useWorkspaceApi({ session: {}, setSession: assert.fail })
+    return h(GenerationPanel, { api, draft: { ...draft, generation_id: null }, dirty: false, onVersion: assert.fail })
+  }
+  await view.render(h(Workspace))
+  return { ...view, state }
+}
+
+test('a move invalidates sibling ranks until history confirms the new order', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const a = { ...job('a', 'queued'), queue_version: 10 }
+  const b = { ...job('b', 'queued', 1), queue_version: 10, queue_position: 1, estimated_wait_seconds: 2 }
+  const { click, container, button, state } = await priorityWorkspace(t, [a, b], {
+    paused: false, resume_at: null, queued_count: 2, failed_count: 0, retryable_count: 0, queue_version: 10,
+  })
+  const first = { ...a, queue_version: 11, queue_position: 1, estimated_wait_seconds: 2 }
+  state.move = () => {
+    state.account.queue_version = 11
+    return first // The next history read still returns both v10 rows.
+  }
+  await click('Move to top · Revision 2')
+  const [moved, sibling] = container.findAll('ARTICLE')
+  assert.match(moved.textContent, /Queue position 1 · Estimated wait 2 s/)
+  assert.equal(button('Move down · Revision 2').getAttribute('disabled'), null)
+  const down = button('Move down · Revision 1')
+  const rank = sibling.textContent.match(/Queue position \d+/)?.[0]
+  const disabled = down.getAttribute('disabled') !== null
+  await act(async () => down.emit('click'))
+  assert.deepEqual({ rank, disabled, posts: state.posts }, {
+    rank: undefined, disabled: true, posts: [[base + '/a/priority', { action: 'top', queue_version: 10 }]],
+  })
+
+  const second = { ...b, queue_version: 11, queue_position: 2, estimated_wait_seconds: 3 }
+  state.rows = [first, second]
+  await act(async () => t.mock.timers.tick(2000))
+  assert.match(sibling.textContent, /Queue position 2 · Estimated wait 3 s/)
+  state.move = () => {
+    state.account.queue_version = 12
+    state.rows = [{ ...first, queue_version: 12 }, { ...b, queue_version: 12, queue_position: 3, estimated_wait_seconds: 4 }]
+    return state.rows[1]
+  }
+  await click('Move down · Revision 1')
+  assert.equal(state.posts.length, 2)
+  assert.deepEqual(state.posts[1], [base + '/b/priority', { action: 'down', queue_version: 11 }])
+})
+
+test('a worker resume between history and account reads blocks moves until ranks catch up', async t => {
+  const now = Date.parse('2030-01-01T00:00:00Z')
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  const row = { ...job('waiting', 'queued'), queue_version: 30, estimated_wait_seconds: null }
+  const { click, container, button, state } = await priorityWorkspace(t, [row], {
+    paused: true, resume_at: new Date(now + 2000).toISOString(), queued_count: 1,
+    failed_count: 0, retryable_count: 0, queue_version: 30,
+  })
+  assert.match(container.textContent, /Queue position 3/)
+  assert.equal(button('Move up').getAttribute('disabled'), null)
+  state.account = { ...state.account, paused: false, resume_at: null, queue_version: 31 }
+  await act(async () => t.mock.timers.tick(2000))
+  assert.equal(button('Queue pause').getAttribute('aria-checked'), 'false')
+  assert.doesNotMatch(container.textContent, /Queue position 3|Estimated wait/)
+  const moves = ['Move up', 'Move down', 'Move to top'].map(button)
+  const disabled = moves.every(move => move.getAttribute('disabled') !== null)
+  await act(async () => moves[0].emit('click'))
+  assert.deepEqual({ disabled, posts: state.posts }, { disabled: true, posts: [] })
+
+  state.rows = [{ ...row, queue_version: 31 }]
+  await act(async () => t.mock.timers.tick(2000))
+  assert.match(container.textContent, /Queue position 3/)
+  assert.doesNotMatch(container.textContent, /Estimated wait/)
+  state.rows = [{ ...row, queue_version: 31, estimated_wait_seconds: 4 }]
+  await act(async () => t.mock.timers.tick(2000))
+  assert.match(container.textContent, /Queue position 3 · Estimated wait 4 s/)
+  state.move = () => {
+    state.account.queue_version = 32
+    state.rows = [{ ...row, queue_version: 32, queue_position: 2, estimated_wait_seconds: 3 }]
+    return state.rows[0]
+  }
+  await click('Move up')
+  assert.deepEqual(state.posts, [[base + '/waiting/priority', { action: 'up', queue_version: 31 }]])
+  assert.match(container.textContent, /Queue position 2 · Estimated wait 3 s/)
+})
+
+test('a sibling move also protects the open preview until its position is known in every language', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const current = { ...job('current', 'queued'), queue_position: 1, estimated_wait_seconds: 2 }
+  const other = job('other', 'queued', 1)
+  const { render, click, container, button, language, state } = setup(t, [current, other])
+  await render()
+  const stream = state.streams.at(-1)
+  const delayed = Promise.withResolvers()
+  const first = { ...other, queue_position: 1, estimated_wait_seconds: 2, queue_version: 2 }
+  state.history = () => delayed.promise
+  state.respond = () => first
+  await click('Move to top · Revision 1')
+  assert.equal(container.textContent.match(/Queue position 1/g)?.length, 1)
+  assert.notEqual(button('Move down · Revision 2').getAttribute('disabled'), null)
+  state.account = () => ({ queued_count: 2, queue_version: 2 })
+  await act(async () => delayed.resolve([current, other]))
+  for (const [lang, pending, down] of [
+    ['en', 'Waiting for an updated queue position…', 'Move down · Revision 2'],
+    ['zh', '正在等待排队位置更新…', '下移 · 修订 2'],
+    ['zh-Hant', '正在等待排隊位置更新…', '下移 · 修訂 2'],
+  ]) {
+    await language(lang)
+    assert.equal(container.textContent.split(pending).length, 3) // Preview and history.
+    assert.notEqual(button(down).getAttribute('disabled'), null)
+  }
+  await language('en')
+  state.history = undefined
+  state.rows = [{ ...current, queue_version: 2, queue_position: null, estimated_wait_seconds: null }, first]
+  await act(async () => t.mock.timers.tick(2000))
+  assert.notEqual(button('Move down · Revision 2').getAttribute('disabled'), null)
+  state.rows[0] = { ...current, queue_version: 2, queue_position: 2, estimated_wait_seconds: 3 }
+  await act(async () => t.mock.timers.tick(2000))
+  assert.equal(container.textContent.match(/Queue position 2 · Estimated wait 3 s/g)?.length, 2)
+  assert.equal(button('Move down · Revision 2').getAttribute('disabled'), null)
+  assert.equal(stream.signal.aborted, false)
+  assert.deepEqual(state.posts, [[base + '/other/priority', { action: 'top', queue_version: 1 }]])
+})
+
+test('a click before React commits a newer history version cannot submit the previous version', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const row = job('waiting', 'queued')
+  const { render, button, state, container } = setup(t, [row], { noPreview: true })
+  await render()
+  const up = button('Move up')
+  state.rows = [{ ...row, queue_position: 2, queue_version: 2 }]
+  let enabled
+  state.account = () => {
+    // receive() has already observed v2, but the committed button still holds v1.
+    state.account = undefined
+    enabled = up.getAttribute('disabled') === null
+    up.emit('click')
+    return accountQueue(state.rows)
+  }
+  await act(async () => t.mock.timers.tick(2000))
+  assert.equal(enabled, true)
+  assert.deepEqual(state.posts, [])
+  assert.match(container.textContent, /Queue position 2/)
+  assert.equal(button('Move up').getAttribute('disabled'), null)
 })
 
 test('priority conflicts refresh the list without replaying a move or exposing terminal controls', async t => {

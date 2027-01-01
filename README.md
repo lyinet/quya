@@ -1,6 +1,6 @@
 # 曲芽音乐 · Quya
 
-[English](README.en.md) · 简体中文 · [繁體中文佇列說明](docs/development.md#s29)
+[English](README.en.md) · 简体中文 · [繁體中文佇列說明](docs/development.md#s30)
 
 > **让每一个灵感，生长成音乐。**
 
@@ -141,7 +141,7 @@ If a save returns incomplete scores, the previous counts stay visible. **Retry s
 
 在「生成歷史」對本人排隊中的試聽任務點選「上移」「下移」或「置頂」。排位和預計等待時間會依共享佇列更新。佇列版本衝突時列表會重新整理，請確認新位置後再試。已離開佇列的任務無法調整。
 
-Apply `0015_generation_queue.sql` → `0016_generation_queue_priority.sql` → [`0017_generation_queue_pause.sql`](server/migrations/0017_generation_queue_pause.sql) before starting the updated API and workers. / 启动新版 API 和所有 worker 前依次应用这三项迁移。 / 啟動新版 API 和所有 worker 前請依序套用這三項遷移。
+Apply `0015_generation_queue.sql` → `0016_generation_queue_priority.sql` → [`0017_generation_queue_pause.sql`](server/migrations/0017_generation_queue_pause.sql) → [`0018_generation_queue_resume.sql`](server/migrations/0018_generation_queue_resume.sql) before starting the updated API and workers. / 启动新版 API 和所有 worker 前依次应用这四项迁移。 / 啟動新版 API 和所有 worker 前請依序套用這四項遷移。
 
 | HTTP 409 | English | 简体中文 | 繁體中文 |
 | --- | --- | --- | --- |
@@ -160,7 +160,7 @@ While the batch is pending, **Retry generation** stays disabled on failed previe
 
 批次取消期間，生成失敗的試聽仍顯示「重試生成」，按鈕暫時停用，請求結束後可手動重試。收到確認回執後，與送出時快照版本相符的排隊試聽立即顯示「已取消」，不再顯示排隊位置和佇列操作。若歷史重新整理失敗，可點選「重試讀取歷史」核對較舊紀錄。
 
-S27 adds no migration. See [S29](docs/development.md#s29) for the current upgrade order. / S27 无新增迁移。当前升级顺序见 S29。 / S27 無新增遷移。目前升級順序見 S29。
+S27 adds no migration. See [S30](docs/development.md#s30) for the current upgrade order. / S27 无新增迁移。当前升级顺序见 S30。 / S27 無新增遷移。目前升級順序見 S30。
 
 **S28 · [Retry all my failed jobs / 批量重试失败任务 / 批次重試失敗任務](docs/development.md#s28)**
 
@@ -183,6 +183,20 @@ Open any saved draft and choose **Pause my queue** above **Generation history**,
 打开任一已保存草稿，在「生成历史」上方点击「暂停我的队列」，空队列也能暂停。设置按账号保存，重新登录后仍对本人所有歌曲生效。运行中的任务继续，新试听和手动重试仍各冻结 5 积分并入队。自动重试沿用原冻结。暂停时可调序、取消，显示排位，隐藏预计等待时间。点击「恢复我的队列」后，已到可用时间的任务按优先级调度。其他账号照常运行。
 
 開啟任一已儲存的草稿，在「生成歷史」上方點選「暫停我的佇列」，空佇列也能暫停。設定依帳號儲存，重新登入後仍套用至本人的所有歌曲。執行中的任務繼續，新試聽和手動重試仍各凍結 5 積分並排隊。自動重試沿用原凍結。暫停時可調整順序、取消，顯示排位，隱藏預計等待時間。點選「恢復我的佇列」後，已到可用時間的任務依優先順序排程。其他帳號照常執行。
+
+**S30 · [Schedule a queue resume / 个人生成队列定时恢复 / 個人生成佇列定時恢復](docs/development.md#s30)**
+
+Choose **Manually** (default), **In 1 hour** or **Choose date and time**, then select **Pause my queue**. The date and time use your device’s time zone. While paused, use **Set resume time** to add or replace a timer. Choose **Manually** and **Remove timer and stay paused** to clear it, or **Resume my queue** to start dispatch now. Closing the page is safe. On its first poll at or after the deadline, the worker restores dispatch in priority order. While paused, confirmed positions stay visible and wait estimates stay hidden.
+
+选择「手动恢复」（默认）、「1 小时后」或「指定日期和时间」，再点击「暂停我的队列」。日期和时间使用设备本地时区。暂停期间可用「设置恢复时间」新增或修改定时。选择「手动恢复」并点击「取消定时并保持暂停」可清除定时，也可点击「恢复我的队列」立即恢复。关闭网页后定时仍生效。worker 到点后首次轮询即恢复按优先级调度。暂停期间保留已确认的排位，隐藏估时。
+
+選擇「手動恢復」（預設）、「1 小時後」或「指定日期和時間」，再點選「暫停我的佇列」。日期和時間使用裝置本機時區。暫停期間可用「設定恢復時間」新增或修改定時。選擇「手動恢復」並點選「取消定時並保持暫停」可清除定時，也可點選「恢復我的佇列」立即恢復。關閉網頁後定時仍生效。worker 到點後首次輪詢即恢復依優先順序排程。暫停期間保留已確認的排位，隱藏估時。
+
+After a move or automatic resume, **Waiting for an updated queue position…** means the job’s position is still unconfirmed. Move controls become available once the position refreshes. The page never resends a move automatically.
+
+调序或自动恢复后，「正在等待排队位置更新…」表示该任务的排位尚未确认。排位更新后才能再次调序，网页不会自动重发调序请求。
+
+調整順序或自動恢復後，「正在等待排隊位置更新…」表示該任務的排位尚未確認。排位更新後才能再次調整順序，網頁不會自動重送調整請求。
 
 [Offline checks / 离线回归 / 離線回歸](docs/development.md#s26-checks) · Web
 

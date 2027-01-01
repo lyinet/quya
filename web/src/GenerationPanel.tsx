@@ -6,12 +6,12 @@ import type { Draft } from './drafts'
 import {
   applyProgress, cancelAllQueuedPath, cancelGenerationPath, followGeneration, fusionGenerationLabel,
   generationHistoryCopy, generationHistoryLanguages, generationHistoryStatus, generationPayload,
-  generationQueuePath, isActive, isGenerationHistory, isGenerationQueue, isQueueCancellation,
-  isQueuePause, isQueueRetry, previewNotice, queueHint, queuePausePath, reorderGenerationPath,
+  generationQueuePath, hasQueuePosition, isActive, isGenerationHistory, isGenerationQueue, isQueueCancellation,
+  isQueuePause, isQueueRetry, localResumeTime, previewNotice, queueHint, queuePausePath, reorderGenerationPath,
   replayGenerationPath, retryFailedPath,
 } from './generations'
 import type {
-  Generation, GenerationHistory, GenerationHistoryLanguage, GenerationQueue, QueueCancellation, QueueRetry,
+  Generation, GenerationHistory, GenerationHistoryLanguage, GenerationQueue, QueueCancellation, QueuePause, QueueRetry,
 } from './generations'
 import { Locale, useText } from './locale'
 
@@ -39,48 +39,53 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
   onProgress: (item: Generation, replacing: boolean) => void,
   onVersion: Props['onVersion']) {
   const [history, setHistory] = useState<GenerationHistory[]>()
-  const [account, setAccount] = useState<GenerationQueue | null>()
+  const [account, setAccount] = useState<GenerationQueue>()
+  const [accountFailed, setAccountFailed] = useState(false)
+  const [queueVersion, setQueueVersion] = useState(job?.queue_version ?? 0)
+  // The account GET can finish before React commits the history update.
+  const latestVersion = useRef(queueVersion)
+  const priorityVersion = useRef(0)
   const [failed, setFailed] = useState(false)
   const polling = useRef<AbortController | null>(null)
-  const lastPauseSnapshot = useRef<GenerationQueue | undefined>(undefined)
+  const lastQueueSnapshot = useRef<GenerationQueue | undefined>(undefined)
   const [attempt, setAttempt] = useState(0)
   const load = useEffectEvent((signal: AbortSignal) =>
     api<GenerationHistory[]>(`/api/songs/${songId}/generations`, { signal }))
-  function reconcilePauseSnapshot(next: GenerationQueue) {
-    const previous = lastPauseSnapshot.current
-    if (previous && (next.queue_version < previous.queue_version ||
-      (next.queue_version === previous.queue_version && next.paused !== true))) return previous
-    if (next.paused === true && (!previous || next.queue_version >= previous.queue_version)) {
-      lastPauseSnapshot.current = next
-    } else if (previous && next.queue_version > previous.queue_version && next.paused === false) {
-      lastPauseSnapshot.current = undefined
+  function observeVersion(version: number, priority = false) {
+    if (!Number.isSafeInteger(version) || version < latestVersion.current) return false
+    if (priority) priorityVersion.current = version
+    if (version > latestVersion.current) {
+      latestVersion.current = version
+      setQueueVersion(version)
     }
+    return true
+  }
+  function reconcileQueue(next: GenerationQueue) {
+    const previous = lastQueueSnapshot.current
+    // A version identifies a single pause state and deadline. Keep the version
+    // after resume too, so a stale GET cannot bring back an expired timer.
+    if (previous && next.queue_version === previous.queue_version && previous.paused !== undefined &&
+      (next.paused !== previous.paused || next.resume_at !== previous.resume_at)) return previous
+    if (!observeVersion(next.queue_version)) return previous
+    lastQueueSnapshot.current = next
     return next
   }
-  const loadAccount = useEffectEvent(async (signal: AbortSignal) => {
-    const value = await api<unknown>(generationQueuePath, { signal })
-    if (!isGenerationQueue(value)) throw new TypeError('Invalid queue snapshot')
-    // A cached GET after a successful switch can predate the receipt.
-    if (account && value.queue_version < account.queue_version) {
-      if (account.paused === true) lastPauseSnapshot.current = account
-      else if (lastPauseSnapshot.current && account.queue_version > lastPauseSnapshot.current.queue_version) {
-        lastPauseSnapshot.current = undefined
-      }
-      return account
-    }
-    return reconcilePauseSnapshot(value)
-  })
+  const loadAccount = useEffectEvent((signal: AbortSignal) =>
+    api<unknown>(generationQueuePath, { signal }))
   // Different drafts can share the same revision number. Only switch to the
   // new ID named by the receipt, once this song's history confirms it.
   const replacement = job && (job.status === 'failed' || isActive(job)) &&
     receipt && Object.hasOwn(receipt.retries, job.id) ? receipt.retries[job.id] : undefined
   const receive = useEffectEvent((items: GenerationHistory[]) => {
-    // The prior account read or switch completed before this history read.
-    // Keep confirmed ranks and versions until history has caught up.
-    if (account && items.some(item => item.queue_version < account.queue_version)) {
+    // A refresh can clear the account counts. A successful move still
+    // confirms a rank and version even when the preview is a different job.
+    const refreshing = !account && lastQueueSnapshot.current
+    const minimum = refreshing ? priorityVersion.current : latestVersion.current
+    const previous = new Map(history?.map(item => [item.id, item]))
+    if (items.some(item => item.queue_version < minimum ||
+      (item.status === 'queued' && item.queue_version < (previous.get(item.id)?.queue_version ?? 0)))) {
       throw new TypeError('Stale generation history')
     }
-    const previous = new Map(history?.map(item => [item.id, item]))
     const newIds = new Set<string>()
     if (receipt) {
       const byId = new Map(items.map(item => [item.id, item]))
@@ -97,6 +102,7 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
         newIds.add(nextId)
       }
     }
+    for (const item of items) observeVersion(item.queue_version)
     setFailed(false)
     setHistory(items)
     const current = items.find(item => item.id === (replacement ?? job?.id))
@@ -132,14 +138,32 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
       // Song history may be empty while another song has queued jobs.
       if (signal.aborted) return
       try {
-        const snapshot = await loadAccount(signal)
+        const value = await loadAccount(signal)
         if (signal.aborted) return
+        if (!isGenerationQueue(value)) throw new TypeError('Invalid queue snapshot')
+        const snapshot = reconcileQueue(value)
+        if (!snapshot || snapshot.queue_version < latestVersion.current) throw new TypeError('Stale queue snapshot')
         setAccount(snapshot)
+        // Ignoring a stale response cannot confirm counts after a failed read.
+        if (snapshot === value) setAccountFailed(false)
         active ||= snapshot.queued_count > 0
       } catch {
-        if (!signal.aborted) setAccount(lastPauseSnapshot.current ?? null)
+        if (signal.aborted) return
+        // Preserve the confirmed switch in either direction, but never offer
+        // batch actions based on counts we could not refresh.
+        setAccountFailed(true)
+        // If both reads lag a move, keep polling the last confirmed work.
+        const last = lastQueueSnapshot.current
+        active ||= !!last?.resume_at || !!last?.queued_count
       }
-      if (!signal.aborted && active) timer = setTimeout(poll, 2000)
+      // Even an empty queue needs a fresh GET at its deadline. Only the
+      // worker can end the pause. Poll until its newer snapshot arrives.
+      const deadline = lastQueueSnapshot.current?.resume_at
+      if (active) timer = setTimeout(poll, 2000)
+      else if (deadline) {
+        const delay = Math.max(2000, Math.min(2_147_483_647, Date.parse(deadline) - Date.now()))
+        timer = setTimeout(poll, delay)
+      }
     }
     void poll()
     return () => {
@@ -150,11 +174,18 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
 
   function refresh(update?: (item: GenerationHistory) => GenerationHistory, snapshot?: GenerationQueue) {
     if (update) setHistory(items => items?.map(update))
-    setAccount(snapshot ? reconcilePauseSnapshot(snapshot) : lastPauseSnapshot.current)
+    const last = lastQueueSnapshot.current
+    const confirmed = last?.paused || last?.resume_at !== undefined ? last : undefined
+    setAccount(snapshot ? reconcileQueue(snapshot) : confirmed)
     setAttempt(n => n + 1)
   }
+  // History cannot confirm the account's timer or counts. Keep the last
+  // switch visible without authorizing writes against its old snapshot.
+  const accountStale = !!account && account.queue_version < queueVersion
   return {
-    history, account, failed, refresh, replacement,
+    history, account: accountFailed ? null : accountStale ? undefined : account, pauseSnapshot: account,
+    failed, refresh, replacement, accountStale, observeVersion, queueVersion,
+    isCurrentVersion: (version: number) => version === latestVersion.current,
     historyReady: history !== undefined && !failed,
     interruptPoll: () => polling.current?.abort(),
   }
@@ -195,7 +226,9 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
     followGeneration(api, id, signal, progress => {
       if (!signal.aborted) setJob(prev => prev?.id === id ? applyProgress(prev, progress) : prev)
     }).then(final => {
-      if (!signal.aborted) setJob(prev => prev && applyProgress(prev, final))
+      if (signal.aborted) return
+      queue.observeVersion(final.queue_version)
+      setJob(prev => prev && applyProgress(prev, final))
     }))
   useEffect(() => {
     if (!active) return
@@ -213,13 +246,18 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
     setCommand(undefined)
     void run(signal => api<Generation>('/api/generations', {
       method: 'POST', signal, body: JSON.stringify(generationPayload(draft, job)),
-    }), setJob)
+    }), next => {
+      queue.observeVersion(next.queue_version)
+      setJob(next)
+    })
   }
 
   function execute(action: Command) {
-    setCommand(action)
     const cancel = action.kind === 'cancel'
     const priority = 'queueVersion' in action
+    // A newer read can arrive before React commits the disabled buttons.
+    if (priority && !queue.isCurrentVersion(action.queueVersion)) return
+    setCommand(action)
     const path = cancel ? cancelGenerationPath(action.id)
       : priority ? reorderGenerationPath(action.id) : replayGenerationPath(action.id)
     void run(async signal => {
@@ -236,6 +274,8 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
         throw reason
       }
     }, next => {
+      const current = queue.observeVersion(next.queue_version, priority)
+      if (priority && !current) return queue.refresh()
       if (cancel || priority) {
         setJob(prev => prev?.id === action.id ? applyProgress(prev, next) : prev)
         queue.refresh(item => item.id === next.id ? { ...item, ...applyProgress(item, next) } : item)
@@ -247,17 +287,17 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
     })
   }
 
-  function togglePause(snapshot: GenerationQueue) {
-    if (busy || snapshot.paused === undefined) return
+  function changePause(snapshot: GenerationQueue, change: QueuePause) {
+    if (busy || queue.accountStale || snapshot.paused === undefined) return
     queue.interruptPoll()
     setCommand('pause')
     void run(async signal => {
       try {
         const result = await api<unknown>(queuePausePath, {
           method: 'POST', signal,
-          body: JSON.stringify({ paused: !snapshot.paused, queue_version: snapshot.queue_version }),
+          body: JSON.stringify({ ...change, queue_version: snapshot.queue_version }),
         })
-        if (!isQueuePause(result, snapshot)) throw new TypeError('Invalid queue pause result')
+        if (!isQueuePause(result, snapshot, change)) throw new TypeError('Invalid queue pause result')
         return result
       } catch (reason) {
         if (!signal.aborted) queue.refresh()
@@ -300,6 +340,7 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
           queue_position: null, estimated_wait_seconds: null, queue_version: result.queue_version,
         }
       }
+      queue.observeVersion(result.queue_version)
       setSummary(result)
       setJob(prev => prev && markCancelled(prev))
       queue.refresh(markCancelled)
@@ -331,13 +372,14 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
         throw reason
       }
     }, result => {
+      queue.observeVersion(result.queue_version)
       setRetrySummary(result)
       queue.refresh()
     })
   }
 
-  const account = queue.account
-  const paused = account?.paused === true
+  const { account, pauseSnapshot } = queue
+  const paused = pauseSnapshot?.paused === true
   const submitting = busy && !command
   const retrying = submitting || (pending?.kind === 'retry' && pending.id === job?.id)
   const cancellingAll = busy && command === 'cancelAll'
@@ -365,7 +407,8 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
         {(job?.status === 'queued' || job?.status === 'failed') && notice.error && <p>{notice.error}</p>}
         {job?.status === 'queued' && <>
           <span lang={lang}>{paused ? copy.pausedJob : job.attempts ? copy.waitingRetry : copy.queued}</span>
-          <QueueHint job={job} lang={lang} paused={paused} />
+          <QueueHint job={job} lang={lang} paused={paused} ready={positionReady(job, queue.queueVersion)}
+            showLast={queue.failed && command === 'cancelAll' && !!summary} />
         </>}
         {job?.status === 'running' && <span lang={lang}>{copy.running}</span>}
         {job?.status === 'failed' && <span lang={lang}>{queue.replacement ? copy.awaitingRetry : copy.failureRefund}</span>}
@@ -403,15 +446,12 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
           </label>
         </div>
         <div className="generation-account-queue" aria-busy={changingPause}>
-          {account?.paused !== undefined && <>
-            <p role="status">{paused ? copy.queuePaused : copy.queueActive}</p>
-            <button type="button" role="switch" aria-label={copy.pauseSwitch} aria-checked={paused}
-              className="secondary-button" disabled={busy} onClick={() => togglePause(account)}>
-              {changingPause ? copy.changingQueue : paused ? copy.resumeQueue : copy.pauseQueue}
-            </button>
-          </>}
+          {pauseSnapshot?.paused !== undefined && <PauseControls key={pauseSnapshot.resume_at ?? String(paused)}
+            account={pauseSnapshot} lang={lang} busy={busy || queue.accountStale} changing={changingPause}
+            change={input => changePause(pauseSnapshot, input)} />}
           {command === 'pause' && error && <p role="alert" className="form-error">
-            {errorCode === 'generation_queue_conflict' ? copy.priorityConflict : copy.pauseFailed}
+            {errorCode === 'generation_queue_conflict' ? copy.priorityConflict
+              : errorStatus === 400 ? copy.invalidResume : copy.pauseFailed}
           </p>}
         </div>
         <div className="generation-account-queue" aria-busy={cancellingAll}>
@@ -458,20 +498,89 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
         </div>}
         {!queue.failed && !queue.history && <p role="status">{copy.loading}</p>}
         {queue.history && <HistoryItems history={queue.history} current={job} lang={lang} receipt={retrySummary}
-          paused={paused} busy={busy} pending={pending} execute={execute} />}
+          queueVersion={queue.queueVersion} paused={paused} busy={busy} pending={pending} execute={execute} />}
       </section>
     </section>
   )
 }
 
-function QueueHint({ job, lang, paused }: { job: Generation, lang: GenerationHistoryLanguage, paused: boolean }) {
-  const hint = queueHint(job, lang, paused)
-  return hint ? <p className="generation-queue-hint" lang={lang}>{hint}</p> : null
+function PauseControls({ account, lang, busy, changing, change }: {
+  account: GenerationQueue, lang: GenerationHistoryLanguage, busy: boolean, changing: boolean,
+  change: (input: QueuePause) => void,
+}) {
+  const copy = generationHistoryCopy[lang]
+  const { paused, resume_at: deadline } = account
+  const [choice, setChoice] = useState(deadline ? 'scheduled' : 'manual')
+  const [localTime, setLocalTime] = useState('')
+  const [invalid, setInvalid] = useState(false)
+
+  function pause() {
+    if (choice === 'manual') return change({ paused: true })
+    const resume_at = choice === 'hour' ? new Date(Date.now() + 3_600_000).toISOString() : localResumeTime(localTime)
+    if (!resume_at) return setInvalid(true)
+    change({ paused: true, resume_at })
+  }
+
+  return <>
+    <p role="status">{paused ? copy.queuePaused : copy.queueActive}
+      {deadline && <> {copy.resumeAt} <time dateTime={deadline}>
+        {new Date(deadline).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'long' })}
+      </time></>}
+    </p>
+    {deadline !== undefined && <>
+      <label>{copy.resumeChoice}
+        <select disabled={busy} value={choice} onChange={event => {
+          setChoice(event.target.value)
+          setInvalid(false)
+        }}>
+          {deadline && <option value="scheduled">{copy.resumeScheduled}</option>}
+          <option value="manual">{copy.resumeManual}</option>
+          <option value="hour">{copy.resumeHour}</option>
+          <option value="custom">{copy.resumeCustom}</option>
+        </select>
+      </label>
+      {choice === 'custom' && <label>{copy.resumeLocal}
+        <input type="datetime-local" disabled={busy} value={localTime} aria-invalid={invalid}
+          onChange={event => {
+            setLocalTime(event.target.value)
+            setInvalid(false)
+          }} />
+      </label>}
+      {invalid && <p role="alert" className="form-error">{copy.invalidResume}</p>}
+      {paused && choice !== 'scheduled' && (deadline || choice !== 'manual') &&
+        <button type="button" className="secondary-button" disabled={busy} onClick={pause}>
+          {choice === 'manual' ? copy.clearResume : copy.setResume}
+        </button>}
+    </>}
+    <button type="button" role="switch" aria-label={copy.pauseSwitch} aria-checked={paused}
+      className="secondary-button" disabled={busy} onClick={() => paused ? change({ paused: false }) : pause()}>
+      {changing ? copy.changingQueue : paused ? copy.resumeQueue : copy.pauseQueue}
+    </button>
+  </>
 }
 
-function HistoryItems({ history, current, lang, receipt, paused, busy, pending, execute }: {
+// A move confirms only the returned job. An account read confirms no ranks.
+function positionReady(job: Generation, queueVersion: number) {
+  return job.queue_version === queueVersion && hasQueuePosition(job)
+}
+
+function QueueHint({ job, lang, paused, ready, showLast }: {
+  job: Generation, lang: GenerationHistoryLanguage, paused: boolean, ready: boolean, showLast?: boolean
+}) {
+  if (job.status !== 'queued') return null
+  const copy = generationHistoryCopy[lang]
+  const position = `${copy.queuePosition} ${job.queue_position}`
+  // Resume can confirm a position before its ETA. Bulk cancellation has
+  // no job IDs, so a failed reread leaves only the preview's prior position.
+  const hint = ready ? queueHint(job, lang, paused) || position
+    : showLast && hasQueuePosition(job) ? `${copy.lastConfirmed} · ${position}`
+    : copy.positionPending
+  return <p className="generation-queue-hint" lang={lang}>{hint}</p>
+}
+
+function HistoryItems({ history, current, lang, receipt, queueVersion, paused, busy, pending, execute }: {
   history: GenerationHistory[], current?: Generation, lang: GenerationHistoryLanguage, receipt?: QueueRetry,
-  paused: boolean, busy: boolean, pending?: Command, execute: (action: Command) => void
+  queueVersion: number, paused: boolean, busy: boolean, pending?: Command, execute: (action: Command) => void
 }) {
   const copy = generationHistoryCopy[lang]
   return (
@@ -480,6 +589,7 @@ function HistoryItems({ history, current, lang, receipt, paused, busy, pending, 
       {!history.length && <p>{copy.empty}</p>}
       {history.map(row => {
         const item = current?.id === row.id ? { ...row, ...current } : row
+        const ready = positionReady(item, queueVersion)
         const kind = item.status === 'queued' ? 'cancel' : item.status === 'failed' ? 'retry' : 'replay'
         const working = pending?.id === item.id && pending.kind === kind
         const awaitingHistory = !!receipt && Object.hasOwn(receipt.retries, item.id) &&
@@ -493,7 +603,7 @@ function HistoryItems({ history, current, lang, receipt, paused, busy, pending, 
               <strong>{copy.revision} {item.revision}</strong>
               <span>{paused && item.status === 'queued' ? copy.pausedJob : generationHistoryStatus(item.status, lang)}</span>
             </div>
-            <QueueHint job={item} lang={lang} paused={paused} />
+            <QueueHint job={item} lang={lang} paused={paused} ready={ready} />
             <p>{copy[item.mock ? 'simulation' : 'unavailable']} · {new Date(item.created_at).toLocaleString(lang)}</p>
             <details>
               <summary>{copy.parameters}</summary>
@@ -504,7 +614,7 @@ function HistoryItems({ history, current, lang, receipt, paused, busy, pending, 
                 const label = action === 'up' ? copy.moveUp : action === 'down' ? copy.moveDown : copy.moveTop
                 const working = pending?.id === item.id && pending.kind === action
                 return <button type="button" className="secondary-button" key={action}
-                  disabled={busy || (action !== 'down' && item.queue_position === 1)}
+                  disabled={busy || !ready || (action !== 'down' && item.queue_position === 1)}
                   aria-label={`${working ? copy.moving : label} · ${copy.revision} ${item.revision}`}
                   onClick={() => execute({ id: item.id, kind: action, queueVersion: item.queue_version })}>
                   {working ? copy.moving : label}

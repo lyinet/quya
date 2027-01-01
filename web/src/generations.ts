@@ -32,8 +32,11 @@ export type GenerationQueue = {
   queued_count: number, queue_version: number,
   // Older servers omit pause support or supply cancellation counts only.
   paused?: boolean,
+  // Missing on S29. Null means there is no scheduled resume.
+  resume_at?: string | null,
   failed_count?: number, retryable_count?: number,
 }
+export type QueuePause = { paused: boolean, resume_at?: string | null }
 export type QueueRetry = {
   retried_count: number, skipped_count: number, failed_count: number,
   queue_version: number, retries: Record<string, string>,
@@ -48,10 +51,38 @@ function nonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
+// Reject normalized invalid dates and nonexistent local times (e.g. a DST gap).
+export function localResumeTime(input: string, now = Date.now()): string | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(input)) return
+  const date = new Date(input)
+  if (!Number.isFinite(date.getTime()) || date.getTime() <= now) return
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+  if (local.toISOString().slice(0, 16) !== input) return
+  const utc = date.toISOString()
+  if (utc.length === 24) return utc
+}
+
+// PostgreSQL returns UTC with up to six fractional digits. A queue may remain
+// paused past the deadline until a worker commits, regardless of the Web clock.
+function isResumeTime(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(value)) return false
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 19) === value.slice(0, 19)
+}
+
+function sameResumeTime(a?: string | null, b?: string | null) {
+  if (a == null || b == null) return a == null && b == null
+  // RFC 3339 serialization may trim trailing fractional zeros.
+  const trim = (time: string) => time.replace(/(\.\d*?)0+Z$/, '$1Z').replace('.Z', 'Z')
+  return trim(a) === trim(b)
+}
+
 export function isGenerationQueue(value: unknown): value is GenerationQueue {
   return !!value && typeof value === 'object' &&
     'queued_count' in value && nonNegativeInteger(value.queued_count) &&
     (!('paused' in value) || typeof value.paused === 'boolean') &&
+    (!('resume_at' in value) || ('paused' in value &&
+      (value.resume_at === null || (value.paused === true && isResumeTime(value.resume_at))))) &&
     'queue_version' in value && nonNegativeInteger(value.queue_version) &&
     // Only the pre-retry API can omit both counters. A pause receipt must
     // include them so we can prove the switch did not change eligibility.
@@ -63,9 +94,13 @@ export function isGenerationQueue(value: unknown): value is GenerationQueue {
 
 // A switch changes only the dispatch state. The response is the snapshot
 // taken under the same queue lock, before the worker can claim another job.
-export function isQueuePause(value: unknown, snapshot: GenerationQueue): value is GenerationQueue {
+export function isQueuePause(value: unknown, snapshot: GenerationQueue,
+  change: QueuePause = { paused: !snapshot.paused }): value is GenerationQueue {
+  const changed = change.paused !== snapshot.paused || !sameResumeTime(change.resume_at, snapshot.resume_at)
   return typeof snapshot.paused === 'boolean' && isGenerationQueue(value) &&
-    value.paused === !snapshot.paused && value.queue_version === snapshot.queue_version + 1 &&
+    value.paused === change.paused && sameResumeTime(value.resume_at, change.resume_at) &&
+    (snapshot.resume_at === undefined || value.resume_at !== undefined) &&
+    value.queue_version === snapshot.queue_version + Number(changed) &&
     value.queued_count === snapshot.queued_count && value.failed_count === snapshot.failed_count &&
     value.retryable_count === snapshot.retryable_count
 }
@@ -119,9 +154,15 @@ export const generationHistoryCopy = {
     replay: 'Replay parameters',
     replaying: 'Replaying…',
     queuePosition: 'Queue position', estimatedWait: 'Estimated wait', seconds: 's',
+    positionPending: 'Waiting for an updated queue position…',
+    lastConfirmed: 'Last confirmed',
     moveUp: 'Move up', moveDown: 'Move down', moveTop: 'Move to top', moving: 'Moving…',
     priorityConflict: 'The queue changed. Refreshing the list before you try again.',
     pauseSwitch: 'Queue pause', pauseQueue: 'Pause my queue', resumeQueue: 'Resume my queue',
+    resumeChoice: 'Resume', resumeManual: 'Manually', resumeHour: 'In 1 hour', resumeCustom: 'Choose date and time',
+    resumeLocal: 'Local date and time', resumeScheduled: 'As scheduled', resumeAt: 'Scheduled to resume at',
+    setResume: 'Set resume time', clearResume: 'Remove timer and stay paused',
+    invalidResume: 'Choose a future date and time in your local time zone.',
     queueActive: 'My queue is active across all songs.',
     queuePaused: 'My queue is paused across all songs. New jobs will wait. Running jobs will continue.',
     pausedJob: 'Queued · Paused', changingQueue: 'Updating queue…',
@@ -167,9 +208,15 @@ export const generationHistoryCopy = {
     replay: '按参数复刻',
     replaying: '正在复刻…',
     queuePosition: '排队位置', estimatedWait: '预计等待', seconds: '秒',
+    positionPending: '正在等待排队位置更新…',
+    lastConfirmed: '上次确认',
     moveUp: '上移', moveDown: '下移', moveTop: '置顶', moving: '正在调整…',
     priorityConflict: '队列已变化，正在刷新列表，请重试。',
     pauseSwitch: '暂停队列', pauseQueue: '暂停我的队列', resumeQueue: '恢复我的队列',
+    resumeChoice: '恢复方式', resumeManual: '手动恢复', resumeHour: '1 小时后', resumeCustom: '指定日期和时间',
+    resumeLocal: '本地日期和时间', resumeScheduled: '按原定时间', resumeAt: '计划恢复时间',
+    setResume: '设置恢复时间', clearResume: '取消定时并保持暂停',
+    invalidResume: '请按本地时区选择未来的日期和时间。',
     queueActive: '我的所有歌曲均已开启队列调度。',
     queuePaused: '我的所有歌曲均已暂停调度。新任务仍可入队，运行中的任务会继续。',
     pausedJob: '排队中 · 已暂停', changingQueue: '正在更新队列…',
@@ -215,9 +262,15 @@ export const generationHistoryCopy = {
     replay: '按參數復刻',
     replaying: '正在復刻…',
     queuePosition: '排隊位置', estimatedWait: '預計等待', seconds: '秒',
+    positionPending: '正在等待排隊位置更新…',
+    lastConfirmed: '上次確認',
     moveUp: '上移', moveDown: '下移', moveTop: '置頂', moving: '正在調整…',
     priorityConflict: '佇列已變更，正在重新整理列表，請重試。',
     pauseSwitch: '暫停佇列', pauseQueue: '暫停我的佇列', resumeQueue: '恢復我的佇列',
+    resumeChoice: '恢復方式', resumeManual: '手動恢復', resumeHour: '1 小時後', resumeCustom: '指定日期和時間',
+    resumeLocal: '本機日期和時間', resumeScheduled: '按原定時間', resumeAt: '預定恢復時間',
+    setResume: '設定恢復時間', clearResume: '取消定時並保持暫停',
+    invalidResume: '請依本機時區選擇未來的日期和時間。',
     queueActive: '我的所有歌曲均已啟用佇列排程。',
     queuePaused: '我的所有歌曲均已暫停排程。新任務仍可排隊，執行中的任務會繼續。',
     pausedJob: '排隊中 · 已暫停', changingQueue: '正在更新佇列…',
@@ -272,13 +325,18 @@ export function reorderGenerationPath(id: string) {
   return `/api/generations/${id}/priority`
 }
 
+export function hasQueuePosition(job: Pick<Generation, 'status' | 'queue_position'>) {
+  const position = job.queue_position
+  return job.status === 'queued' && position !== null && Number.isSafeInteger(position) && position > 0
+}
+
 export function queueHint(
   job: Pick<Generation, 'status' | 'queue_position' | 'estimated_wait_seconds'>,
   lang: GenerationHistoryLanguage = 'en',
   paused = false,
 ) {
   const { queue_position: position, estimated_wait_seconds: wait } = job
-  if (job.status !== 'queued' || position == null || !Number.isSafeInteger(position) || position < 1) return ''
+  if (!hasQueuePosition(job)) return ''
   const copy = generationHistoryCopy[lang]
   if (paused) return `${copy.queuePosition} ${position}`
   if (wait == null || !Number.isSafeInteger(wait) || wait < 0) return ''

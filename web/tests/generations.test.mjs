@@ -5,7 +5,7 @@ import { URL } from 'node:url'
 import { applyProgress, cancelGenerationPath, followGeneration, fusionGenerationLabel, generationHistoryCopy, generationHistoryStatus,
   generationHistoryText, generationPayload, isGenerationHistory, previewNotice, providerCopy,
   generationQueuePath, queuePausePath, isQueuePause, cancelAllQueuedPath, retryFailedPath, isGenerationQueue, isQueueCancellation, isQueueRetry,
-  queueHint, replayGenerationPath, reorderGenerationPath } from '../src/generations.ts'
+  localResumeTime, queueHint, replayGenerationPath, reorderGenerationPath } from '../src/generations.ts'
 
 const { AbortController, ReadableStream, TextEncoder } = globalThis
 
@@ -188,6 +188,38 @@ test('queue pause receipts confirm only the requested transition at the next sha
     { ...after, retryable_count: 0 }, { paused: true, queued_count: 2, queue_version: 10 }]) {
     assert.equal(isQueuePause(bad, before), false)
   }
+})
+
+test('local resume choices are future calendar times and convert to a UTC instant', () => {
+  const now = new Date(2030, 0, 1, 17, 0).getTime()
+  assert.equal(localResumeTime('2030-01-01T21:30', now), new Date(2030, 0, 1, 21, 30).toISOString())
+  for (const invalid of ['', '2030-01-01T16:00', '2030-01-01T17:00', '2030-01-01T24:00',
+    '2030-02-30T20:00', '2030-01-01T21:30Z', '2030-01-01']) {
+    assert.equal(localResumeTime(invalid, now), undefined)
+  }
+})
+
+test('queue receipts bind the exact deadline, counts and version, including a manual override', () => {
+  const before = { paused: false, resume_at: null, queued_count: 2, failed_count: 1, retryable_count: 0, queue_version: 9 }
+  const requested = { paused: true, resume_at: '2030-01-01T20:00:00.000Z' }
+  const timed = { ...before, paused: true, resume_at: '2030-01-01T20:00:00Z', queue_version: 10 }
+  assert.ok(isQueuePause(timed, before, requested))
+  assert.ok(isQueuePause(timed, timed, requested))
+  assert.ok(isQueuePause({ ...timed, resume_at: null, queue_version: 11 }, timed, { paused: true }))
+  assert.ok(isQueuePause({ ...before, queue_version: 11 }, timed, { paused: false }))
+  assert.equal(isQueuePause({ ...timed, resume_at: null }, timed, { paused: true }), false)
+  assert.equal(isGenerationQueue({ ...before, resume_at: timed.resume_at }), false)
+  assert.equal(isGenerationQueue({ queued_count: 0, queue_version: 1, resume_at: null }), false)
+  for (const resume_at of [false, undefined, 0, '', '2030-02-31T00:00:00Z', '2030-01-01T20:00:00', '20:00']) {
+    assert.equal(isGenerationQueue({ ...timed, resume_at }), false)
+  }
+  for (const invalid of [{ ...timed, resume_at: null }, { ...timed, queue_version: 11 },
+    { ...timed, failed_count: 2 }, { ...timed, resume_at: '2030-01-01T20:00:00.000001Z' }]) {
+    assert.equal(isQueuePause(invalid, before, requested), false)
+  }
+  const legacy = { ...before, queue_version: 11 }
+  delete legacy.resume_at
+  assert.equal(isQueuePause(legacy, timed, { paused: false }), false)
 })
 
 test('paused previews retain a valid shared position and never promise a dispatch time', () => {

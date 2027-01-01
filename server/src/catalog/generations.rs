@@ -50,6 +50,9 @@ impl From<GenerationError> for ApiError {
             GenerationError::InvalidQueueVersion => {
                 Self::bad_request("Invalid queue version / 队列版本无效 / 佇列版本無效")
             }
+            GenerationError::InvalidResumeTime => Self::bad_request(
+                "Resume time must be in the future and requires a pause. / 仅暂停时可指定未来的恢复时间。 / 僅暫停時可指定未來的恢復時間。",
+            ),
             GenerationError::NotReorderable => Self::new(
                 StatusCode::CONFLICT,
                 "generation_not_reorderable",
@@ -99,7 +102,7 @@ pub(super) async fn queue(Session(repo): Session) -> Result<Json<GenerationQueue
     Ok(Json(repo.generation_queue().await?))
 }
 
-/// Pause or resume dispatch for the caller, leaving running attempts alone.
+/// Pause, replace the caller's resume time, or resume without interrupting running attempts.
 #[utoipa::path(post, path = "/generations/queue/pause", request_body = SetQueuePause,
     responses((status = 200, body = GenerationQueue), (status = 400, body = ErrorResponse),
         (status = 401, body = ErrorResponse), (status = 409, body = ErrorResponse),

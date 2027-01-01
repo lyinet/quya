@@ -125,8 +125,11 @@
 .generation-account-queue p { margin: 0; flex: 1 1 15rem; }
 .generation-account-queue [role] { flex-basis: 100%; }
 .generation-history-toolbar { display: flex; justify-content: flex-end; }
-.generation-history-toolbar label { display: flex; align-items: center; gap: .4rem; color: var(--muted); font-size: .8rem; }
-.generation-history-toolbar select { max-width: 100%; padding: .35rem; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; }
+.generation-history-toolbar label,
+.generation-account-queue label { display: flex; flex-wrap: wrap; min-width: 0; align-items: center; gap: .4rem; color: var(--muted); font-size: .8rem; }
+.generation-history-toolbar select,
+.generation-account-queue select,
+.generation-account-queue input { min-width: 0; max-width: 100%; padding: .35rem; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; }
 .generation-history h3 { font-size: 1rem; }
 .generation-history-item { display: grid; gap: .45rem; border: 1px solid var(--line); border-radius: 12px; padding: .75rem; }
 .generation-history-head { display: flex; justify-content: space-between; gap: .5rem; }

@@ -1,6 +1,6 @@
 # Quya · 曲芽音乐
 
-English · [简体中文](README.md) · [繁體中文佇列說明](docs/development.md#s29)
+English · [简体中文](README.md) · [繁體中文佇列說明](docs/development.md#s30)
 
 Quya is an open-source music studio. Collect an idea, develop it into a song with the producer assistant, save a draft and generate a preview. Compare versions by ear, review lyric changes and select a release. [The project overview](README.md) lists the features and their development milestones.
 
@@ -11,6 +11,20 @@ Use stable Rust, Node.js 22.13 or later, GNU Make and PostgreSQL 14. Follow the 
 ## Personal generation queue
 
 The queue and history controls default to English. You can also select Simplified or Traditional Chinese.
+
+**S30 · [Schedule a queue resume / 个人生成队列定时恢复 / 個人生成佇列定時恢復](docs/development.md#s30)**
+
+Choose **Manually** (default), **In 1 hour** or **Choose date and time**, then select **Pause my queue**. The date and time use your device’s time zone. While paused, use **Set resume time** to add or replace a timer. Choose **Manually** and **Remove timer and stay paused** to clear it, or **Resume my queue** to start dispatch now. Closing the page is safe. On its first poll at or after the deadline, the worker restores dispatch in priority order. While paused, confirmed positions stay visible and wait estimates stay hidden.
+
+选择「手动恢复」（默认）、「1 小时后」或「指定日期和时间」，再点击「暂停我的队列」。日期和时间使用设备本地时区。暂停期间可用「设置恢复时间」新增或修改定时。选择「手动恢复」并点击「取消定时并保持暂停」可清除定时，也可点击「恢复我的队列」立即恢复。关闭网页后定时仍生效。worker 到点后首次轮询即恢复按优先级调度。暂停期间保留已确认的排位，隐藏估时。
+
+選擇「手動恢復」（預設）、「1 小時後」或「指定日期和時間」，再點選「暫停我的佇列」。日期和時間使用裝置本機時區。暫停期間可用「設定恢復時間」新增或修改定時。選擇「手動恢復」並點選「取消定時並保持暫停」可清除定時，也可點選「恢復我的佇列」立即恢復。關閉網頁後定時仍生效。worker 到點後首次輪詢即恢復依優先順序排程。暫停期間保留已確認的排位，隱藏估時。
+
+After a move or automatic resume, **Waiting for an updated queue position…** means the job’s position is still unconfirmed. Move controls become available once the position refreshes. The page never resends a move automatically.
+
+调序或自动恢复后，「正在等待排队位置更新…」表示该任务的排位尚未确认。排位更新后才能再次调序，网页不会自动重发调序请求。
+
+調整順序或自動恢復後，「正在等待排隊位置更新…」表示該任務的排位尚未確認。排位更新後才能再次調整順序，網頁不會自動重送調整請求。
 
 **S29 · [Pause and resume my queue / 个人生成队列暂停与恢复 / 個人生成佇列暫停與恢復](docs/development.md#s29)**
 
@@ -33,7 +47,7 @@ If history is unavailable, **Retry history** only reloads records. Batch retry b
 
 ## Upgrade and verify
 
-Apply `0015_generation_queue.sql` → `0016_generation_queue_priority.sql` → [`0017_generation_queue_pause.sql`](server/migrations/0017_generation_queue_pause.sql). Update the API and all workers together before deploying the Web app. See [S29](docs/development.md#s29) for the authenticated API, conflict handling and PostgreSQL checks.
+Apply `0015_generation_queue.sql` → `0016_generation_queue_priority.sql` → [`0017_generation_queue_pause.sql`](server/migrations/0017_generation_queue_pause.sql) → [`0018_generation_queue_resume.sql`](server/migrations/0018_generation_queue_resume.sql). Update the API and all workers together before deploying the Web app. See [S30](docs/development.md#s30) for the authenticated API, conflict handling and PostgreSQL checks.
 
 [Offline checks / 离线回归 / 離線回歸](docs/development.md#s26-checks) · Web
 

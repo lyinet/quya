@@ -48,6 +48,10 @@ pub struct ReorderGeneration {
 pub struct GenerationQueue {
     /// Whether the worker skips this account's queued jobs across all songs.
     pub paused: bool,
+    /// Scheduled resume instant. Null for active queues and manual pauses.
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(required = true)]
+    pub resume_at: Option<OffsetDateTime>,
     /// Cancellable previews across all songs owned by this account.
     pub queued_count: i64,
     /// All historical failed previews, including superseded attempts.
@@ -61,6 +65,9 @@ pub struct GenerationQueue {
 #[serde(deny_unknown_fields)]
 pub struct SetQueuePause {
     pub paused: bool,
+    /// Future RFC 3339 instant for a pause. Omit or send null to clear the timer.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub resume_at: Option<OffsetDateTime>,
     #[schema(minimum = 0)]
     pub queue_version: i64,
 }
@@ -158,6 +165,8 @@ pub enum GenerationError {
     NotQueued,
     #[error("Invalid queue version")]
     InvalidQueueVersion,
+    #[error("Invalid queue resume time")]
+    InvalidResumeTime,
     #[error("Only queued generations can be reprioritized")]
     NotReorderable,
     #[error("The generation queue changed")]
@@ -341,11 +350,13 @@ impl Workspace {
     async fn queue_snapshot(&self, conn: &mut PgConnection) -> sqlx::Result<GenerationQueue> {
         // One statement gives even an empty account a consistent state and version.
         sqlx::query_as(&format!(
-            "SELECT EXISTS (SELECT 1 FROM generation_queue_pauses WHERE user_id=$1) AS paused,
+            "SELECT p.user_id IS NOT NULL AS paused, p.resume_at,
                     (SELECT count(*) FROM generation_jobs
                      WHERE user_id=$1 AND status='queued' AND freeze_id IS NOT NULL) AS queued_count,
                     failed_count, retryable_count, version AS queue_version
-             FROM generation_queue_state CROSS JOIN (
+             FROM generation_queue_state
+             LEFT JOIN generation_queue_pauses p ON p.user_id=$1
+             CROSS JOIN (
                  SELECT count(*) AS failed_count,
                         count(*) FILTER (WHERE retryable) AS retryable_count
                  FROM ({FAILED_PREVIEWS}) AS failures
@@ -368,15 +379,32 @@ impl Workspace {
         if lock_queue(&mut tx).await? != input.queue_version {
             return Err(GenerationError::QueueConflict);
         }
-        let change = if input.paused {
-            "INSERT INTO generation_queue_pauses (user_id) VALUES ($1) ON CONFLICT DO NOTHING"
-        } else {
-            "DELETE FROM generation_queue_pauses WHERE user_id=$1"
-        };
-        let updated = sqlx::query(change)
+        // Check database time after the lock wait, using the worker's clock.
+        if let Some(deadline) = input.resume_at
+            && (!input.paused
+                || !sqlx::query_scalar::<_, bool>("SELECT $1::timestamptz > statement_timestamp()")
+                    .bind(deadline)
+                    .fetch_one(&mut *tx)
+                    .await?)
+        {
+            return Err(GenerationError::InvalidResumeTime);
+        }
+        let updated = if input.paused {
+            sqlx::query(
+                "INSERT INTO generation_queue_pauses (user_id, resume_at) VALUES ($1, $2)
+                 ON CONFLICT (user_id) DO UPDATE SET resume_at=EXCLUDED.resume_at
+                 WHERE generation_queue_pauses.resume_at IS DISTINCT FROM EXCLUDED.resume_at",
+            )
             .bind(self.user_id)
+            .bind(input.resume_at)
             .execute(&mut *tx)
-            .await?;
+            .await?
+        } else {
+            sqlx::query("DELETE FROM generation_queue_pauses WHERE user_id=$1")
+                .bind(self.user_id)
+                .execute(&mut *tx)
+                .await?
+        };
         if updated.rows_affected() > 0 {
             bump_queue_version(&mut tx).await?;
         }

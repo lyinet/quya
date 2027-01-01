@@ -306,6 +306,17 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
         // Serialize claims with reorders and pause changes, never the provider call.
         // Expired running leases still need recovery. A requeued attempt must wait.
         lock_queue(&mut tx).await?;
+        // Expire only the current deadlines, including on empty queues. This
+        // statement sees replacements committed by the previous lock holder.
+        // A sweep changes the shared version once, independently of a claim.
+        let expired = sqlx::query(
+            "DELETE FROM generation_queue_pauses WHERE resume_at <= statement_timestamp()",
+        )
+        .execute(&mut *tx)
+        .await?;
+        if expired.rows_affected() > 0 {
+            bump_queue_version(&mut tx).await?;
+        }
         // Decode only the string we use. Legacy JSONB can contain e.g. numeric
         // metadata outside serde_json::Value's range and must not stall polling.
         let job = sqlx::query_as::<_, QueueJob>(
@@ -315,7 +326,7 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
                          WHEN jsonb_typeof(params->'prompt') = 'string' THEN params->>'prompt'
                     END AS prompt
              FROM generation_jobs
-             WHERE status IN ('queued', 'running') AND available_at <= now()
+             WHERE status IN ('queued', 'running') AND available_at <= statement_timestamp()
                AND (status = 'running' OR NOT EXISTS (
                    SELECT 1 FROM generation_queue_pauses p
                    WHERE p.user_id = generation_jobs.user_id
