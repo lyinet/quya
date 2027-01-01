@@ -934,11 +934,16 @@ function HistorySelect({ label, all, choices, value, onChange, resultsId }: {
   )
 }
 
-function historyJSON(rows: HistoryRow[]) {
+function historyExportRow({ item: { status, created_at }, title, provider, model }: HistoryRow) {
   // Never copy whole snapshots. Prompts and other parameters stay on the page.
-  return JSON.stringify(rows.map(({ item: { status, created_at }, title, provider, model }) => ({
-    title, status, provider, model, created_at,
-  })), null, 2)
+  return { title, status, provider, model, created_at }
+}
+
+type HistoryExportRow = ReturnType<typeof historyExportRow>
+const historyColumns = ['title', 'status', 'provider', 'model', 'created_at'] as const
+
+function historyJSON(rows: HistoryExportRow[]) {
+  return JSON.stringify(rows, null, 2)
 }
 
 const markdownPunctuation = new Set(['\\', '`', '*', '_', '[', ']', '{', '}', '(', ')', '#', '!', '|', '>', '~'])
@@ -948,46 +953,51 @@ function historyMarkdownText(value: string) {
     .replace(/\r\n?|\n/gu, () => '\\n')
 }
 
-function historyMarkdown(rows: HistoryRow[]) {
-  return rows.map(({ item: { status, created_at }, title, provider, model }) => {
-    const fields: [string, string | undefined][] = [
-      ['title', title], ['status', status], ['provider', provider], ['model', model], ['created_at', created_at],
-    ]
-    return fields.filter(([, value]) => value !== undefined).map(([name, value], index) => {
+function historyMarkdown(rows: HistoryExportRow[]) {
+  return rows.map(row => {
+    return historyColumns.filter(name => row[name] !== undefined).map((name, index) => {
+      const value = row[name]
       const rendered = value ? ` ${historyMarkdownText(value)}` : ''
       return `${index ? '  -' : '-'} ${name}:${rendered}`
     }).join('\n')
   }).join('\n\n')
 }
 
+function historyTSV(rows: HistoryExportRow[]) {
+  const lines = rows.map(row => historyColumns.map(name =>
+    (row[name] ?? '').replace(/\r\n|[\t\r\n]/gu, ' '),
+  ).join('\t'))
+  return [historyColumns.join('\t'), ...lines].join('\n')
+}
+
+const historyCopyFormats = [
+  { serialize: historyJSON, label: 'copyJSON', copying: 'copyingJSON', success: 'jsonCopied', failure: 'copyJSONFailed' },
+  { serialize: historyMarkdown, label: 'copyMarkdown', copying: 'copyingMarkdown', success: 'markdownCopied', failure: 'copyMarkdownFailed' },
+  { serialize: historyTSV, label: 'copyTSV', copying: 'copyingTSV', success: 'tsvCopied', failure: 'copyTSVFailed' },
+] as const
+
 function CopyHistory({ rows, lang, resultsId, format }: {
-  rows: HistoryRow[], lang: GenerationHistoryLanguage, resultsId: string, format: 'json' | 'markdown'
+  rows: HistoryExportRow[], lang: GenerationHistoryLanguage, resultsId: string, format: typeof historyCopyFormats[number]
 }) {
   const copy = generationHistoryCopy[lang]
   const { run, busy, clearError, error } = useAction()
   const [copied, setCopied] = useState<number>()
-  const markdown = format === 'markdown'
-  const content = markdown ? historyMarkdown(rows) : historyJSON(rows)
-  const buttonLabel = markdown ? copy.copyMarkdown : copy.copyJSON
-  const copyingLabel = markdown ? copy.copyingMarkdown : copy.copyingJSON
-  const copiedLabel = markdown ? copy.markdownCopied : copy.jsonCopied
-  const failedLabel = markdown ? copy.copyMarkdownFailed : copy.copyJSONFailed
 
   function copyVisible() {
     if (!rows.length) {
       clearError()
       return setCopied(0)
     }
-    void run(() => navigator.clipboard.writeText(content), () => setCopied(rows.length))
+    void run(() => navigator.clipboard.writeText(format.serialize(rows)), () => setCopied(rows.length))
   }
 
   return (
     <div className="history-copy">
       <button type="button" className="secondary-button" aria-describedby={resultsId}
-        disabled={busy} onClick={copyVisible}>{buttonLabel}</button>
-      {error ? <span role="alert" className="form-error">{failedLabel}</span>
-        : <span role="status">{busy ? copyingLabel : copied === 0 ? copy.nothingToCopy
-          : copied && `${copiedLabel} · ${copied}`}</span>}
+        disabled={busy} onClick={copyVisible}>{copy[format.label]}</button>
+      {error ? <span role="alert" className="form-error">{copy[format.failure]}</span>
+        : <span role="status">{busy ? copy[format.copying] : copied === 0 ? copy.nothingToCopy
+          : copied && `${copy[format.success]} · ${copied}`}</span>}
     </div>
   )
 }
@@ -1039,7 +1049,8 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
     : !keyword ? copy.noMatches : counts.all ? copy.noMatchesInStatus : copy.noHistoryMatches
   // Drop pending feedback when the visible export changes, but keep it through
   // polls that return the same rows and export fields.
-  const copyKey = JSON.stringify([query, filter, provider, model, order, !history.length, historyJSON(visible)])
+  const exportRows = visible.map(historyExportRow)
+  const copyKey = JSON.stringify([query, filter, provider, model, order, !history.length, exportRows])
   return (
     <section className="generation-history" aria-label={copy.title}>
       <h3>{copy.title}</h3>
@@ -1099,8 +1110,9 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
           {copy.matchingJobs} · {visible.length} / {history.length}
           {!visible.length && ' · ' + emptyMessage}
         </p>
-        <CopyHistory key={copyKey + '-json'} rows={visible} lang={lang} resultsId={resultsId} format="json" />
-        <CopyHistory key={copyKey + '-markdown'} rows={visible} lang={lang} resultsId={resultsId} format="markdown" />
+        {historyCopyFormats.map(format => (
+          <CopyHistory key={copyKey + format.label} rows={exportRows} lang={lang} resultsId={resultsId} format={format} />
+        ))}
       </div>
       {visible.map(({ item, match }) => {
         const ready = positionReady(item, queueVersion)

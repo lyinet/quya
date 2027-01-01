@@ -1573,3 +1573,19 @@ Values escape Markdown punctuation and encode line breaks as the two characters 
 值会转义 Markdown 标点，并把换行编码为两个字符 `\\n`，因此用户文本不会创建标题、链接、嵌套行或额外清单项。不可用的供应商和模型字段沿用 JSON 的省略规则。历史为空或零匹配时显示本地化的无内容提示，不调用剪贴板。复制在本地完成，不会提交任务。重复点击会串行处理，切换可见记录或账号后，迟到的成功或失败会丢弃。
 
 值會轉義 Markdown 標點，並把換行編碼為兩個字元 `\\n`，因此使用者文字不會建立標題、連結、巢狀列或額外清單項目。無法取得的供應商和模型欄位沿用 JSON 的省略規則。歷史為空或零符合時顯示本地化的無內容提示，不會呼叫剪貼簿。複製在本機完成，不會提交任務。重複點選會串行處理，切換可見紀錄或帳號後，遲到的成功或失敗會丟棄。
+
+<a id="s50"></a>
+
+### S50 · Copy visible generation history as TSV / 将可见生成历史复制为 TSV / 將可見生成歷史複製為 TSV
+
+**Copy TSV** copies the same jobs as [Copy JSON](#s47) and [Copy Markdown](#s49). Status, search, provider and model filters all apply. The five tab-separated headers are `title`, `status`, `provider`, `model` and `created_at`, in that order. Each visible job follows on its own line in [display order](#s46). The status is the live value at click time, such as `running`. The original timestamp keeps its precision and time zone offset. Prompts, lyrics and other parameters stay out of the clipboard.
+
+「复制 TSV」与[复制 JSON](#s47) 和[复制 Markdown](#s49) 使用同一批可见任务，同时应用状态、关键词、供应商和模型筛选。首行表头依次为 `title`、`status`、`provider`、`model` 和 `created_at`，用制表符分隔。之后按[显示顺序](#s46)每条任务占一行。状态取点击时的实时值，如 `running`。原始创建时间保留精度和时区偏移。提示词、歌词及其他参数不会写入剪贴板。
+
+「複製 TSV」與[複製 JSON](#s47) 和[複製 Markdown](#s49) 使用同一批可見任務，同時套用狀態、關鍵字、供應商和模型篩選。首列表頭依序為 `title`、`status`、`provider`、`model` 和 `created_at`，以定位字元分隔。之後依[顯示順序](#s46)每筆任務占一列。狀態採用點選當下的即時值，例如 `running`。原始建立時間保留精度和時區偏移。提示詞、歌詞及其他參數不會寫入剪貼簿。
+
+Missing values leave cells blank. Each embedded tab or line break (CRLF, CR or LF) becomes one space. An empty history or zero matches shows “Nothing to copy. Clipboard unchanged.” and skips the entire write, including the header. The success count excludes the header. Repeated clicks during a write have no effect. Changing filters, sort order, exported values or accounts clears feedback and discards late success or failure messages.
+
+缺失值留空。字段内每个制表符或换行（CRLF、CR 或 LF）替换为一个空格。历史为空或没有匹配项时，页面提示「没有可复制的记录，剪贴板未更改。」此时连表头也不会写入。成功条数不含表头。写入期间重复点击无效。筛选条件、排序、导出值或账号变化后，旧反馈会清除，迟到的成功或失败消息不会显示。
+
+缺少的值留空。欄位內每個定位字元或換行（CRLF、CR 或 LF）替換為一個空格。歷史為空或沒有符合的任務時，頁面提示「沒有可複製的紀錄，剪貼簿未變更。」此時連表頭也不會寫入。成功筆數不含表頭。寫入期間重複點選無效。篩選條件、排序、匯出值或帳號變更後，會清除舊提示，遲到的成功或失敗訊息不會顯示。

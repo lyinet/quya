@@ -40,6 +40,8 @@ Select **Copy JSON** beside **Matching jobs** to copy the visible jobs in their 
 
 Select **Copy Markdown** to copy the same visible jobs as a Markdown list. It uses the same fields as JSON and takes the live status at the moment you click. Markdown punctuation in titles, providers, and models is escaped, and line breaks are written as the literal `\\n` so values cannot change the list structure. An empty history or no matches leaves the clipboard unchanged. See [S49 · Copy visible generation history as Markdown](docs/development.md#s49).
 
+To paste generation history into a spreadsheet, select **Copy TSV**. A header row precedes the visible jobs in the current filter and sort order. Each row contains the title, live status, provider, model and original creation time. Missing values leave cells blank. Tabs and line breaks inside cells become spaces. An empty history or no matches leaves the clipboard unchanged. See [S50 · Copy visible generation history as TSV](docs/development.md#s50).
+
 ### 5. Compare, refine, and choose a release
 
 The **Version tree** keeps parent and child versions for a song. It supports the following review workflow.
@@ -120,7 +122,7 @@ Useful source checks are `make lint` and `QUYA_RUN_DB_TESTS=1 make test`. The da
 
 ## Status and scope
 
-The working tree includes **S49 Markdown copying for visible generation history**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
+The working tree includes **S50 TSV copying for visible generation history**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
 
 This is a source repository for a personal open-source project. There is no claim here that the planned multi-device studio, external provider generation, production audio pipeline, hosted storage, or other product-vision items are available in the current slice.
 

@@ -141,7 +141,7 @@ function historyClipboard(t) {
   const texts = []
   const clipboard = { writeText(text) {
     texts.push(text)
-    try { writes.push(JSON.parse(text)) } catch { /* Markdown writes are kept in texts. */ }
+    try { writes.push(JSON.parse(text)) } catch { /* Markdown and TSV writes are kept in texts. */ }
     return clipboard.pending?.promise ?? Promise.resolve()
   } }
   Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: clipboard })
@@ -464,6 +464,148 @@ test('history Markdown guards repeated clicks and ignores late callbacks after f
   await act(async () => first.resolve())
   assert.doesNotMatch(container.textContent, /Markdown copied|Could not copy Markdown/)
   assert.deepEqual(texts.map(text => text.match(/title: (.*)/u)?.[1]), ['First', 'First'])
+})
+
+const historyTSVHeader = 'title\tstatus\tprovider\tmodel\tcreated_at'
+
+test('history TSV follows live status, all four filters and the visible sort order', async t => {
+  const { clipboard, texts } = historyClipboard(t)
+  const rows = [
+    { ...job('current', 'queued'), params: { title: ' Z Moon ', provider: 'alpha', route_model: 'Slate', model: 'unused' } },
+    { ...job('other', 'running'), params: { direction: { title: 'A 🎶' }, prompt: 'Moon glow', provider: ' alpha ', model: ' Slate ' } },
+    { ...job('status', 'failed'), params: { title: 'Moon', provider: 'alpha', model: 'Slate' } },
+    { ...job('search', 'running'), params: { title: 'Sun', provider: 'alpha', model: 'Slate' } },
+    { ...job('provider', 'running'), params: { title: 'Moon', provider: 'beta', model: 'Slate' } },
+    { ...job('model', 'running'), params: { title: 'Moon', provider: 'alpha', model: 'Lake' } },
+  ].map((row, i) => ({ ...row, created_at: '2026-12-31T20:00:00.00000' + (6 - i) + '+02:00' }))
+  const { render, state, container, button, click } = setup(t, rows)
+  await render()
+  assert.equal(button('Copy TSV').getAttribute('type'), 'button')
+  assert.equal(button('Copy TSV').getAttribute('aria-describedby'), historySearch(container).getAttribute('aria-describedby'))
+  const queued = clipboard.pending = Promise.withResolvers()
+  await click('Copy TSV')
+  assert.match(texts[0], /Z Moon\tqueued\talpha\tSlate/u)
+  await act(async () => state.streams.at(-1).send({ job_id: 'current', status: 'running', attempts: 2 }))
+  await act(async () => queued.resolve())
+  assert.doesNotMatch(container.textContent, /TSV copied|Copying TSV/)
+  clipboard.pending = undefined
+  const reads = [state.historyReads, state.accountReads]
+  await searchHistory(container, ' mOoN ')
+  await click('Generating (4)')
+  await chooseHistory(container, 'Provider', 'alpha')
+  await chooseHistory(container, 'Model', 'Slate')
+  assert.equal(historyResults(container), 'Matching jobs · 2 / 6')
+  const z = 'Z Moon\trunning\talpha\tSlate\t2026-12-31T20:00:00.000006+02:00'
+  const a = 'A 🎶\trunning\talpha\tSlate\t2026-12-31T20:00:00.000005+02:00'
+  for (const [sort, first, second] of [['Newest first', z, a], ['Oldest first', a, z], ['Title A–Z', a, z]]) {
+    await click(sort)
+    assert.doesNotMatch(container.textContent, /TSV copied/)
+    await click('Copy TSV')
+    assert.equal(texts.at(-1), [historyTSVHeader, first, second].join('\n'))
+    assert.match(container.textContent, /TSV copied · 2/)
+  }
+  assert.equal(texts.length, 4)
+  assert.deepEqual([state.historyReads, state.accountReads], reads)
+  assert.deepEqual(state.posts, [])
+})
+
+test('history TSV keeps five columns with tabs, CRLF, CR, LF and missing fields', async t => {
+  const { texts } = historyClipboard(t)
+  const rows = [
+    { title: 'One\tTwo\r\nThree\rFour\nFive', provider: 'ex\tample', route_model: 'A\r\nB\tC' },
+    { provider: 'left\nside', model: ' ', prompt: 'omit me' },
+    { title: '🎶', provider: {}, model: 'right\rside' },
+    { title: ' ', direction: { genre: 'omit me' } },
+  ].map((params, i) => ({ ...job('row' + i, 'failed'), mock: false, params }))
+  const { render, click } = setup(t, rows, { noPreview: true })
+  await render()
+  await click('Copy TSV')
+  assert.deepEqual(texts, [[
+    historyTSVHeader,
+    'One Two Three Four Five\tfailed\tex ample\tA B C\t2026-12-31T20:00:00Z',
+    '\tfailed\tleft side\t\t2026-12-31T20:00:00Z',
+    '🎶\tfailed\t\tright side\t2026-12-31T20:00:00Z',
+    '\tfailed\t\t\t2026-12-31T20:00:00Z',
+  ].join('\n')])
+})
+
+test('history TSV reports empty history, no matches, denied access and retry in all three languages', async t => {
+  const { clipboard, texts } = historyClipboard(t)
+  const { render, state, container, language, button, click } = setup(t, [], { noPreview: true })
+  const labels = [
+    ['en', 'Copy TSV', 'No saved generations for this song yet.', 'No jobs match your search.',
+      'Nothing to copy. Clipboard unchanged.', 'Copying TSV…', 'Could not copy TSV.', 'TSV copied · 1'],
+    ['zh', '复制 TSV', '这首歌还没有保存的生成任务。', '没有匹配搜索词的任务。',
+      '没有可复制的记录，剪贴板未更改。', '正在复制 TSV…', '无法复制 TSV', '已复制 TSV · 1'],
+    ['zh-TW', '複製 TSV', '這首歌還沒有保存的生成任務。', '沒有符合搜尋詞的任務。',
+      '沒有可複製的紀錄，剪貼簿未變更。', '正在複製 TSV…', '無法複製 TSV', '已複製 TSV · 1'],
+  ]
+  const feedback = label => button(label).closest('DIV').findAll('SPAN')[0].textContent
+  await render()
+  for (const [lang, label, empty, , unchanged] of labels) {
+    await language(lang)
+    assert.ok(historyResults(container).endsWith(empty))
+    await click(label)
+    assert.equal(feedback(label), unchanged)
+  }
+  assert.deepEqual(texts, [])
+  state.rows = [job('one', 'failed')]
+  await act(async () => globalThis.document.emit('visibilitychange'))
+  for (const [lang, label, , noMatches, unchanged, pending, denied, success] of labels) {
+    await language(lang)
+    await searchHistory(container, 'missing')
+    assert.ok(historyResults(container).endsWith(noMatches))
+    const count = texts.length
+    await click(label)
+    assert.equal(feedback(label), unchanged)
+    assert.equal(texts.length, count)
+    await searchHistory(container, '')
+    clipboard.pending = Promise.withResolvers()
+    await click(label)
+    assert.equal(feedback(label), pending)
+    await act(async () => clipboard.pending.reject(new Error('Synthetic denial')))
+    assert.ok(feedback(label).startsWith(denied))
+    assert.doesNotMatch(container.textContent, /Synthetic denial/)
+    clipboard.pending = undefined
+    await click(label)
+    assert.equal(feedback(label), success)
+  }
+  assert.equal(texts.length, 6)
+  assert.ok(texts.every(text => text.startsWith(historyTSVHeader + '\n')))
+})
+
+test('history TSV ignores repeated clicks and stale results across identical views and accounts', async t => {
+  const { clipboard, texts } = historyClipboard(t)
+  const options = { noPreview: true, accountId: 'first' }
+  const { render, container, click, button } = setup(t, [job('same', 'failed')], options)
+  await render()
+  const stale = clipboard.pending = Promise.withResolvers()
+  await act(async () => {
+    button('Copy TSV').emit('click')
+    button('Copy TSV').emit('click')
+  })
+  assert.equal(texts.length, 1)
+  assert.notEqual(button('Copy TSV').getAttribute('disabled'), null)
+  await click('Failed (1)')
+  await click('All (1)')
+  await act(async () => stale.resolve())
+  assert.doesNotMatch(container.textContent, /TSV copied|Copying TSV/)
+  const first = clipboard.pending = Promise.withResolvers()
+  await click('Copy TSV')
+  options.accountId = 'second'
+  await render()
+  assert.doesNotMatch(container.textContent, /TSV copied|Copying TSV|Could not copy TSV/)
+  const second = clipboard.pending = Promise.withResolvers()
+  await click('Copy TSV')
+  await act(async () => first.reject(new Error('Previous account')))
+  assert.doesNotMatch(container.textContent, /TSV copied|Could not copy TSV/)
+  assert.match(container.textContent, /Copying TSV…/)
+  await act(async () => second.resolve())
+  assert.match(container.textContent, /TSV copied · 1/)
+  options.accountId = 'first'
+  await render()
+  assert.doesNotMatch(container.textContent, /TSV copied|Copying TSV|Could not copy TSV/)
+  assert.equal(texts.length, 3)
 })
 
 test('history JSON guards rapid clicks, reports clipboard errors locally and allows retry', async t => {
