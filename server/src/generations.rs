@@ -1,4 +1,4 @@
-//! One mock preview per saved revision. Submission and completion each have
+//! One active mock preview per saved revision. Submission and completion each have
 //! one database commit, with the existing leased queue between them.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,7 +22,7 @@ pub struct SubmitGeneration {
     draft_id: Uuid,
     #[schema(minimum = 1)]
     revision: i32,
-    /// Only an explicit retry of the latest failed job may create another hold.
+    /// Explicitly resubmit the latest failed or cancelled job for this revision.
     retry_of: Option<Uuid>,
 }
 
@@ -39,6 +39,10 @@ pub struct Generation {
     pub audio_url: Option<String>,
     pub mock: bool,
     pub mock_reason: Option<String>,
+    /// One-based position in the shared queue. Null outside the queued state.
+    pub queue_position: Option<i64>,
+    /// Approximate time to dispatch, including automatic retry delay.
+    pub estimated_wait_seconds: Option<i64>,
 }
 
 #[derive(FromRow, Serialize, ToSchema)]
@@ -54,6 +58,10 @@ pub struct GenerationHistory {
     pub audio_url: Option<String>,
     pub mock: bool,
     pub mock_reason: Option<String>,
+    /// One-based position in the shared queue. Null outside the queued state.
+    pub queue_position: Option<i64>,
+    /// Approximate time to dispatch, including automatic retry delay.
+    pub estimated_wait_seconds: Option<i64>,
     #[schema(value_type = Object)]
     pub params: Value,
     #[serde(with = "time::serde::rfc3339")]
@@ -72,14 +80,18 @@ pub enum GenerationError {
     Invalid,
     #[error("Draft revision or previous job changed")]
     Changed,
+    #[error("Only queued generations can be cancelled")]
+    NotQueued,
 }
 
 const DETAIL: &str =
     "SELECT j.id, j.status, j.source_revision AS revision, j.attempts, j.cost_credits,
             j.error_code, v.id AS version_id, v.version_number, v.audio_url,
             COALESCE(j.params->>'provider', 'mock') = 'mock' AS mock,
-            j.params->>'mock_reason' AS mock_reason
+            j.params->>'mock_reason' AS mock_reason,
+            q.queue_position, q.estimated_wait_seconds
      FROM generation_jobs j LEFT JOIN song_versions v ON v.generation_job_id = j.id
+     LEFT JOIN generation_queue_positions q ON q.id = j.id
      WHERE j.user_id = $1 AND j.id = $2 AND j.freeze_id IS NOT NULL";
 
 #[derive(FromRow)]
@@ -114,9 +126,11 @@ impl Workspace {
                     v.version_number, v.audio_url,
                     COALESCE(j.params->>'provider', 'mock') = 'mock' AS mock,
                     j.params->>'mock_reason' AS mock_reason,
+                    q.queue_position, q.estimated_wait_seconds,
                     j.params - 'sections' AS params, j.created_at
              FROM generation_jobs j
              LEFT JOIN song_versions v ON v.generation_job_id = j.id
+             LEFT JOIN generation_queue_positions q ON q.id = j.id
              WHERE j.user_id = $1 AND j.song_id = $2
                AND j.source_draft_id IS NOT NULL
              ORDER BY j.created_at DESC, j.id DESC",
@@ -160,7 +174,12 @@ impl Workspace {
         .fetch_optional(&mut *tx)
         .await?;
         let id = match previous {
-            Some((id, status)) if status != JobStatus::Failed || input.retry_of != Some(id) => id,
+            Some((id, status))
+                if !matches!(status, JobStatus::Failed | JobStatus::Cancelled)
+                    || input.retry_of != Some(id) =>
+            {
+                id
+            }
             None if input.retry_of.is_some() => return Err(GenerationError::Changed),
             _ => {
                 self.enqueue_generation(&mut tx, input.draft_id, source.revision, source.song_id, {
@@ -180,25 +199,63 @@ impl Workspace {
         Ok(result)
     }
 
-    pub async fn replay_generation(&self, id: Uuid) -> Result<Generation, GenerationError> {
+    pub async fn cancel_generation(&self, id: Uuid) -> Result<Generation, GenerationError> {
         let mut tx = self.db.begin().await?;
-        let source: ReplaySource = sqlx::query_as(
-            "SELECT j.source_draft_id AS draft_id, j.song_id, j.source_revision AS revision,
-                    j.params
-             FROM generation_jobs j
-             WHERE j.user_id = $1 AND j.id = $2
-               AND j.source_draft_id IS NOT NULL AND j.source_revision IS NOT NULL
-             FOR UPDATE",
+        // A worker claim locks this same row. Recheck the status after acquiring it.
+        let (status, hold): (JobStatus, Uuid) = sqlx::query_as(
+            "SELECT status, freeze_id FROM generation_jobs
+             WHERE user_id=$1 AND id=$2 AND freeze_id IS NOT NULL FOR UPDATE",
         )
         .bind(self.user_id)
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
+        match status {
+            JobStatus::Queued => {
+                sqlx::query(
+                    "UPDATE generation_jobs SET status='cancelled', error_code=NULL,
+                            updated_at=clock_timestamp() WHERE id=$1 AND user_id=$2",
+                )
+                .bind(id)
+                .bind(self.user_id)
+                .execute(&mut *tx)
+                .await?;
+                self.finish_generation(&mut tx, id, hold, 0, false).await?;
+            }
+            // A lost HTTP response may cause a repeat. Never close the hold twice.
+            JobStatus::Cancelled => {}
+            _ => return Err(GenerationError::NotQueued),
+        }
+        let result = sqlx::query_as(DETAIL)
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    pub async fn replay_generation(&self, id: Uuid) -> Result<Generation, GenerationError> {
+        let mut tx = self.db.begin().await?;
+        // Serialize retries with submit and with replays of other jobs for this revision.
+        let source: ReplaySource = sqlx::query_as(
+            "SELECT j.source_draft_id AS draft_id, j.song_id, j.source_revision AS revision,
+                    j.params
+             FROM generation_jobs j JOIN lyrics l ON l.draft_id = j.source_draft_id
+             WHERE j.user_id = $1 AND j.id = $2 AND j.freeze_id IS NOT NULL
+             FOR UPDATE OF l",
+        )
+        .bind(self.user_id)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        // If a cancellation owns the job lock, wait for it and recheck the
+        // active predicate before deciding whether to reserve a new hold.
         let active: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM generation_jobs
              WHERE user_id = $1 AND source_draft_id = $2 AND source_revision = $3
                AND status IN ('queued', 'running')
-             ORDER BY created_at DESC, id DESC LIMIT 1",
+             ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE",
         )
         .bind(self.user_id)
         .bind(source.draft_id)
@@ -276,8 +333,8 @@ impl Workspace {
         Ok(id)
     }
 
-    /// Called only after the worker has won the attempt/lease check, in that
-    /// same transaction. Rollback leaves the lease available for recovery.
+    /// The worker or cancellation path owns the job lock in this transaction.
+    /// A failed settlement rolls back both the state change and its event.
     pub(crate) async fn finish_generation(
         &self,
         conn: &mut PgConnection,

@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { URL } from 'node:url'
-import { followGeneration, fusionGenerationLabel, generationHistoryCopy, generationHistoryStatus,
+import { applyProgress, cancelGenerationPath, followGeneration, fusionGenerationLabel, generationHistoryCopy, generationHistoryStatus,
   generationHistoryText, generationPayload, isGenerationHistory, previewNotice, providerCopy,
-  replayGenerationPath } from '../src/generations.ts'
+  queueHint, replayGenerationPath } from '../src/generations.ts'
 
 const { AbortController, ReadableStream, TextEncoder } = globalThis
 
@@ -159,4 +159,65 @@ test('automatic retry clears the old error and final detail retains the simulati
   const job = await followGeneration(api, id, new AbortController().signal, event => errors.push(previewNotice(event).error))
   assert.deepEqual(errors, [providerCopy.en.provider_rate_limited, ''])
   assert.equal(previewNotice(job, 'zh').mode, '模拟模式 · 当前未启用真实生成。')
+})
+
+test('queue hints are one-based, localized, and hidden for invalid or stale data', () => {
+  const queued = { status: 'queued', queue_position: 3, estimated_wait_seconds: 7 }
+  assert.equal(queueHint(queued), 'Queue position 3 · Estimated wait 7 s')
+  assert.equal(queueHint(queued, 'zh'), '排队位置 3 · 预计等待 7 秒')
+  assert.equal(queueHint(queued, 'zh-Hant'), '排隊位置 3 · 預計等待 7 秒')
+  for (const status of ['running', 'succeeded', 'failed', 'cancelled']) {
+    assert.equal(queueHint({ ...queued, status }), '')
+  }
+  for (const invalid of [null, undefined, NaN, Infinity, -1, 2.1, '1', Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(queueHint({ ...queued, queue_position: invalid }), '')
+    assert.equal(queueHint({ ...queued, estimated_wait_seconds: invalid }), '')
+  }
+  assert.equal(queueHint({ ...queued, queue_position: 0 }), '')
+  assert.ok(queueHint({ ...queued, estimated_wait_seconds: 0 }))
+  for (const lang of ['en', 'zh', 'zh-Hant']) {
+    assert.deepEqual(Object.keys(generationHistoryCopy[lang]), Object.keys(generationHistoryCopy.en))
+    assert.ok(Object.values(generationHistoryCopy[lang]).every(text => text.trim()))
+  }
+})
+
+test('cancelled snapshots support explicit resubmission and stay terminal across SSE reconnects', async () => {
+  const cancelled = { id, status: 'cancelled', revision: 2, attempts: 1, error_code: null,
+    params: {}, created_at: '2026-12-31T20:00:00Z', queue_position: null, estimated_wait_seconds: null }
+  assert.equal(cancelGenerationPath(id), `/api/generations/${id}/cancel`)
+  assert.equal(generationHistoryStatus('cancelled'), 'Cancelled')
+  assert.equal(generationHistoryStatus('cancelled', 'zh-Hant'), '已取消')
+  assert.deepEqual(generationPayload(draft, cancelled), { draft_id: draft.id, revision: 2, retry_of: id })
+  assert.equal(isGenerationHistory([cancelled]), true)
+  for (const bad of [{ attempts: -1 }, { revision: 0 }, { id: '../other' }, { params: null },
+    { params: { sections: [] } }, { created_at: 'not-a-date' }]) {
+    assert.equal(isGenerationHistory([{ ...cancelled, ...bad }]), false)
+  }
+  const seen = []
+  const stream = frame('cancelled', 0, 'other') + frame('queued', 1) + frame('cancelled', 1)
+  const final = await followGeneration(async path => {
+    if (path.endsWith('/events')) return bytes(stream, 3)
+    assert.equal(path, `/api/generations/${id}`)
+    return cancelled
+  }, id, new AbortController().signal, event => seen.push(event.status))
+  assert.deepEqual(seen, ['queued'])
+  assert.equal(final, cancelled)
+  assert.equal(applyProgress(cancelled, { status: 'running', attempts: 2 }), cancelled)
+})
+
+test('older stream frames and unrelated history rows cannot rewind a claim or queued retry', () => {
+  const first = { id, status: 'queued', attempts: 0, queue_position: 4, estimated_wait_seconds: 4 }
+  const claim = applyProgress(first, { status: 'running', attempts: 1, error_code: null })
+  assert.equal(claim.status, 'running')
+  assert.equal(claim.queue_position, null)
+  assert.equal(claim.estimated_wait_seconds, null)
+  assert.equal(applyProgress(claim, first), claim)
+  const backoff = { ...first, attempts: 1, queue_position: 2, error_code: 'provider_timeout' }
+  assert.equal(applyProgress(claim, backoff), backoff)
+  assert.equal(applyProgress(backoff, claim), backoff)
+  assert.equal(applyProgress(backoff, { ...backoff, id: 'other', status: 'succeeded' }), backoff)
+  const next = applyProgress(backoff, { status: 'running', attempts: 2, error_code: null })
+  assert.equal(next.error_code, null)
+  assert.equal(next.status, 'running')
+  assert.equal(applyProgress(next, backoff), next)
 })

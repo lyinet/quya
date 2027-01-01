@@ -4,7 +4,7 @@ import type { Language } from './language'
 import type { DraftReuse } from './reuse'
 
 type Progress = {
-  status: 'queued' | 'running' | 'succeeded' | 'failed'
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   attempts: number
   error_code: string | null
 }
@@ -15,6 +15,8 @@ export interface Generation extends Progress {
   mock: boolean
   mock_reason: string | null
   cost_credits: number
+  queue_position: number | null
+  estimated_wait_seconds: number | null
   version_id: string | null
   version_number: number | null
   audio_url: string | null
@@ -30,7 +32,7 @@ export type GenerationHistoryLanguage = typeof generationHistoryLanguages[number
 
 export const generationHistoryCopy = {
   en: {
-    language: 'Generation history language', name: 'English', title: 'Generation history',
+    language: 'Queue and history language', name: 'English', title: 'Generation history',
     empty: 'No saved generations for this song yet.',
     loading: 'Loading generation history…',
     failed: 'Generation history could not be loaded.',
@@ -40,6 +42,15 @@ export const generationHistoryCopy = {
     parameters: 'Captured parameters',
     replay: 'Replay parameters',
     replaying: 'Replaying…',
+    queuePosition: 'Queue position', estimatedWait: 'Estimated wait', seconds: 's',
+    cancel: 'Cancel queued job', cancelling: 'Cancelling…', cancelled: 'Cancelled',
+    waitingRetry: 'Waiting to retry…', reconnect: 'Reconnect to progress',
+    failureRefund: 'Generation failed. Your credits were returned.',
+    refunded: 'Cancelled. Your 5 credits were returned.',
+    retryGeneration: 'Retry generation', retrying: 'Retrying…', resubmit: 'Generate again',
+    notQueued: 'This job has already left the queue. Check its latest status.',
+    actionFailed: 'Could not confirm the change. Check the job status before trying again.',
+    insufficient: 'You need 5 available credits to generate a preview.',
     queued: 'Queued',
     running: 'Generating',
     succeeded: 'Completed',
@@ -47,7 +58,7 @@ export const generationHistoryCopy = {
     unavailable: 'Unavailable',
   },
   zh: {
-    language: '生成历史语言', name: '简体中文', title: '生成历史',
+    language: '队列与生成历史语言', name: '简体中文', title: '生成历史',
     empty: '这首歌还没有保存的生成任务。',
     loading: '正在读取生成历史…',
     failed: '生成历史读取失败。',
@@ -57,6 +68,15 @@ export const generationHistoryCopy = {
     parameters: '已保存参数',
     replay: '按参数复刻',
     replaying: '正在复刻…',
+    queuePosition: '排队位置', estimatedWait: '预计等待', seconds: '秒',
+    cancel: '取消排队', cancelling: '正在取消…', cancelled: '已取消',
+    waitingRetry: '等待自动重试…', reconnect: '重新连接进度',
+    failureRefund: '生成失败，积分已退回。',
+    refunded: '已取消，5 积分已退回。',
+    retryGeneration: '重试生成', retrying: '正在重试…', resubmit: '重新生成',
+    notQueued: '任务已离开队列，请查看最新状态。',
+    actionFailed: '无法确认操作结果，请先查看任务状态再重试。',
+    insufficient: '生成试听需要 5 个可用积分。',
     queued: '排队中',
     running: '生成中',
     succeeded: '已完成',
@@ -64,7 +84,7 @@ export const generationHistoryCopy = {
     unavailable: '不可用',
   },
   'zh-Hant': {
-    language: '生成歷史語言', name: '繁體中文', title: '生成歷史',
+    language: '佇列與生成歷史語言', name: '繁體中文', title: '生成歷史',
     empty: '這首歌還沒有保存的生成任務。',
     loading: '正在讀取生成歷史…',
     failed: '生成歷史讀取失敗。',
@@ -74,6 +94,15 @@ export const generationHistoryCopy = {
     parameters: '已保存參數',
     replay: '按參數復刻',
     replaying: '正在復刻…',
+    queuePosition: '排隊位置', estimatedWait: '預計等待', seconds: '秒',
+    cancel: '取消排隊', cancelling: '正在取消…', cancelled: '已取消',
+    waitingRetry: '等待自動重試…', reconnect: '重新連線以查看進度',
+    failureRefund: '生成失敗，積分已退回。',
+    refunded: '已取消，5 積分已退回。',
+    retryGeneration: '重試生成', retrying: '正在重試…', resubmit: '重新生成',
+    notQueued: '任務已離開佇列，請查看最新狀態。',
+    actionFailed: '無法確認操作結果，請先查看任務狀態再重試。',
+    insufficient: '產生試聽需要 5 個可用積分。',
     queued: '排隊中',
     running: '生成中',
     succeeded: '已完成',
@@ -95,10 +124,46 @@ export function replayGenerationPath(id: string) {
   return `/api/generations/${id}/replay`
 }
 
+export function cancelGenerationPath(id: string) {
+  return `/api/generations/${id}/cancel`
+}
+
+export function queueHint(
+  job: Pick<Generation, 'status' | 'queue_position' | 'estimated_wait_seconds'>,
+  lang: GenerationHistoryLanguage = 'en',
+) {
+  const { queue_position: position, estimated_wait_seconds: wait } = job
+  if (job.status !== 'queued' || position == null || !Number.isSafeInteger(position) || position < 1 ||
+    wait == null || !Number.isSafeInteger(wait) || wait < 0) return ''
+  const copy = generationHistoryCopy[lang]
+  return `${copy.queuePosition} ${position} · ${copy.estimatedWait} ${wait} ${copy.seconds}`
+}
+
+export function isActive(job?: Progress) {
+  return job?.status === 'queued' || job?.status === 'running'
+}
+
+// Reconnecting replays earlier attempts. A queued retry follows the running
+// event with the same attempt count. Only a new claim increases that count.
+export function applyProgress(current: Generation, event: Progress | Generation): Generation {
+  if (!isActive(current) || event.attempts < current.attempts ||
+    (event.attempts === current.attempts && current.status === 'queued' && current.attempts > 0 &&
+      event.status === 'running')) return current
+  if ('id' in event) return event.id === current.id ? event : current
+  if (current.status === event.status && current.attempts === event.attempts) return current
+  const { status, attempts, error_code } = event
+  return { ...current, status, attempts, error_code, queue_position: null, estimated_wait_seconds: null }
+}
+
 export function isGenerationHistory(value: unknown): value is GenerationHistory[] {
   return Array.isArray(value) && value.every(item => item && typeof item === 'object' &&
-    typeof (item as GenerationHistory).id === 'string' &&
-    ['queued', 'running', 'succeeded', 'failed'].includes((item as GenerationHistory).status))
+    typeof item.id === 'string' && /^[a-z0-9_-]+$/i.test(item.id) &&
+    Number.isSafeInteger(item.revision) && item.revision > 0 &&
+    Number.isSafeInteger(item.attempts) && item.attempts >= 0 &&
+    typeof item.created_at === 'string' && Number.isFinite(Date.parse(item.created_at)) &&
+    item.params && typeof item.params === 'object' && !Array.isArray(item.params) &&
+    !Object.hasOwn(item.params, 'sections') &&
+    ['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(item.status))
 }
 
 export const providerCopy = {
@@ -186,7 +251,7 @@ export function generationPayload(draft: Pick<Draft, 'id' | 'revision'>, previou
   return {
     draft_id: draft.id,
     revision: draft.revision,
-    ...(previous?.status === 'failed' ? { retry_of: previous.id } : {}),
+    ...(previous?.status === 'failed' || previous?.status === 'cancelled' ? { retry_of: previous.id } : {}),
   }
 }
 
@@ -213,7 +278,7 @@ export async function followGeneration(
         if (!line) continue
         const event = JSON.parse(line.slice(5))
         if (event.job_id !== id) continue
-        if (event.status === 'succeeded' || event.status === 'failed') {
+        if (event.status === 'succeeded' || event.status === 'failed' || event.status === 'cancelled') {
           return api<Generation>(`/api/generations/${id}`, { signal })
         }
         if (event.status === 'queued' || event.status === 'running') progress(event)

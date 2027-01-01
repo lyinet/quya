@@ -129,6 +129,12 @@
 .generation-history-item p { color: var(--muted); margin: 0; }
 .generation-history-item pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .75rem; }
 .generation-history-item .secondary-button { justify-self: start; }
+.generation .generation-queue-hint {
+  margin: .25rem 0;
+  color: var(--focus-ink);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
 
 .generation-mode {
   display: block;

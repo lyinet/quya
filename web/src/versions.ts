@@ -95,7 +95,7 @@ export const versionCopy = {
     play: 'Play', noAudio: 'No preview', free: 'Plays saved audio at no extra cost.',
     blocked: 'Press play in the audio controls to start playback.',
     draft: 'Draft', manual: 'Manual', queued: 'Queued', running: 'Generating',
-    succeeded: 'Succeeded', failed: 'Failed', mock: 'Simulation', live: 'Live', noMode: 'Not generated',
+    succeeded: 'Succeeded', failed: 'Failed', cancelled: 'Cancelled', mock: 'Simulation', live: 'Live', noMode: 'Not generated',
   },
   zh: {
     title: '版本树', current: '当前草稿', root: '根版本', parent: '父版本',
@@ -130,7 +130,7 @@ export const versionCopy = {
     play: '试听', noAudio: '暂无试听音频', free: '播放已保存的音频，不额外扣积分。',
     blocked: '请点击音频控件中的播放按钮开始试听。',
     draft: '草稿', manual: '手动版本', queued: '排队中', running: '生成中',
-    succeeded: '已成功', failed: '已失败', mock: '模拟', live: '真实', noMode: '未生成',
+    succeeded: '已成功', failed: '已失败', cancelled: '已取消', mock: '模拟', live: '真实', noMode: '未生成',
   },
 } as const
 

@@ -65,7 +65,7 @@
 
 **S6 · [模拟供应商与异步任务队列](docs/development.md#8-s6-模拟供应商与异步任务队列)** 已实现。服务启动后自动轮询 PostgreSQL 队列，使用 Mock 生成可重复的歌词、WAV 测试音和图片，记录尝试次数和模拟成本。登录用户可通过 `GET /api/jobs/{id}/events` 订阅自己任务的进度和断线续读。内部队列保留原有行为。
 
-**S10a · [Mock preview / 模拟试听](docs/development.md#s10a)** — Open a saved draft and select **Generate preview**. Each saved revision can create one child version with a one-second test tone. The mock reserves 5 credits, charges on success and refunds on final failure. / 打开已保存的歌词草稿，点击「生成试听」。每个修订可生成一个带一秒测试音的子版本。预扣 5 积分，成功结算，最终失败全退。
+**S10a · [Mock preview / 模拟试听](docs/development.md#s10a)** — Open a saved draft and select **Generate preview**. Each successful job creates one child version with a one-second test tone. The mock reserves 5 credits, charges on success and refunds on final failure. / 打开已保存的歌词草稿，点击「生成试听」。每次生成成功都会创建一个带一秒测试音的子版本。预扣 5 积分，成功结算，最终失败全退。
 
 **S10b · [Music provider adapter / 音乐供应商适配层](docs/development.md#s10b)** — The preview panel shows **Simulation mode**. A missing provider key selects the local mock and the job records the reason. Even configured channels run locally in this slice. Retries check the previous attempt by job ID before submitting again. / 试听面板标明「模拟模式」。未配置供应商密钥时回退到本地模拟并记录原因。本阶段已配置的渠道也只在本地运行。自动重试先按任务 ID 查询上次结果，再决定是否重新提交。
 
@@ -125,7 +125,13 @@ If a save returns incomplete scores, the previous counts stay visible. **Retry s
 
 在「版本树」中输入标签，按回车或点击「添加标签」，点 × 可删除。标签会保存到服务端的个人版本目录。若无法确认是否保存，可点「重试标签修改」重发原列表，或点「重新加载版本」核对已保存的标签。任一操作成功后即可继续编辑标签。「搜索版本」可匹配版本名、版本号（如 `V12`）或已保存的歌词片段。多选标签时，版本须包含所有选中标签，还可叠加关键词和收藏或评分筛选。「清除筛选」一键恢复完整列表，保留排序和 A/B 选择。搜索与标签区域默认英文，可切换简体或繁体中文。
 
-**S24 · [Generation history and parameter replay / 生成历史与参数复刻](docs/development.md#s24)** — The existing provider adapter keeps using the built-in offline simulation when credentials are absent. Open a saved draft to see the song’s generation history, status, simulation marker and captured parameters. Choose **Replay parameters** on a completed or failed item to enqueue a new task from that server-side snapshot. / 无供应商凭据时，现有供应商适配层继续使用内置离线模拟。打开已保存草稿即可查看本歌曲的生成历史、状态、模拟来源标记和已保存参数。对已完成或失败的任务点击「按参数复刻」，即可根据服务端快照重新排队生成。
+**S24 · [Generation history and parameter replay / 生成历史与参数复刻](docs/development.md#s24)** — The existing provider adapter keeps using the built-in offline simulation when credentials are absent. Open a saved draft to see the song’s generation history, status, simulation marker and captured parameters. Choose **Replay parameters** on a completed item to enqueue a new task from that server-side snapshot. / 无供应商凭据时，现有供应商适配层继续使用内置离线模拟。打开已保存草稿即可查看本歌曲的生成历史、状态、模拟来源标记和已保存参数。对已完成的任务点击「按参数复刻」，即可根据服务端快照重新排队生成。
+
+**S25 · [Generation queue / 生成队列管理](docs/development.md#s25)** — Open a saved draft. **Music preview** and **Generation history** show the queue position and estimated wait for each queued job. Choose **Cancel queued job** before generation starts to get your 5 credits back. A cancelled job stays in history and creates no version. Choose **Retry generation** on a failed row to use its saved parameters and lyrics again. A new job reserves 5 credits. Queue controls default to English and also support Simplified and Traditional Chinese.
+
+打开已保存的草稿，在「音乐试听」和「生成历史」查看排队位置和预计等待时间。开始生成前点击「取消排队」，即可退回 5 积分，保留历史且不创建版本。点击失败记录的「重试生成」，可用原参数和歌词重新排队。新任务预扣 5 积分。队列操作默认英文，也可切换简体和繁体中文。
+
+開啟已儲存的草稿，在「音樂試聽」和「生成歷史」查看排隊位置和預計等待時間。開始生成前點選「取消排隊」，即可退回 5 積分，保留歷史且不建立版本。點選失敗紀錄的「重試生成」，可用原參數和歌詞重新排隊。新任務預扣 5 積分。
 
 管理员可通过 [S5 渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理) 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。
 

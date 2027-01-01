@@ -827,3 +827,38 @@ NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test 
 NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/*.test.mjs web/tests/ui/*.test.mjs
 rustfmt --edition 2024 --config skip_children=true --check server/src/catalog.rs server/src/catalog/generations.rs server/src/generations.rs server/src/integration/generations.rs
 ```
+
+<a id="s25"></a>
+
+### S25 · Generation queue / 生成队列管理
+
+Open a saved draft. **Music preview** tracks the selected job. **Generation history** lists this song’s jobs across drafts and revisions. The language selector switches queue controls between English (default), Simplified Chinese and Traditional Chinese. Both areas show the position and estimated wait while a job is queued. A job waiting for an automatic retry can also be cancelled.
+
+打开已保存的草稿。「音乐试听」跟踪当前任务，「生成历史」列出本歌曲各草稿和修订的任务。语言选择器可切换英文（默认）、简体中文和繁体中文。两处都会显示排队位置和预计等待时间，等待自动重试的任务也可取消。
+
+| Action / 操作 | Result / 结果 |
+| --- | --- |
+| **Cancel queued job** / **取消排队** | Returns the 5 held credits, preserves the cancelled row and creates no version. Once the worker starts, the control disappears. / 退回冻结的 5 积分，历史保留「已取消」，不创建版本。开始生成后取消按钮消失。 |
+| **Retry generation** / **重试生成** | On a failed row, retry its saved parameters and lyrics even if the draft has changed. Unsubmitted edits are excluded. The original failure stays visible. / 对失败记录使用原任务的参数和歌词重试，不带入草稿后续改动，保留原失败记录。 |
+| **Generate again** / **重新生成** | Explicitly resubmit a cancelled preview. **Replay parameters** also remains available on completed and cancelled rows. Each new job reserves 5 credits and adds its own child version only on success. / 显式重新提交已取消的试听。已完成和已取消的记录仍可「按参数复刻」。新任务各预扣 5 积分，仅在成功时添加独立子版本。 |
+
+在「生成歷史」查看排隊位置和預計等待時間。點選「取消排隊」可退回 5 積分並保留已取消的紀錄。點選失敗紀錄的「重試生成」可使用當時的參數和歌詞。已取消的試聽可點選「重新生成」。新任務預扣 5 積分，成功才會新增子版本。
+
+#### API and ordering / 接口与排队规则
+
+- Apply `0015_generation_queue.sql` before running the updated server and worker. It adds the terminal state `cancelled` and the `generation_queue_positions` view. The existing progress trigger records cancellation for `GET /api/jobs/{id}/events`. / 先应用迁移，再启动新版服务和 worker。迁移新增终态 `cancelled` 和排位视图，沿用原进度触发器向事件流写入取消事件。
+- Generation detail, song history and submission responses include `queue_position` and `estimated_wait_seconds`. Both are null outside `queued`. Position starts at 1 among all queued jobs in worker order `(available_at, created_at, id)`. A deferred retry can move behind newer ready jobs. Only the owner’s rows are returned. / 详情、歌曲历史和提交响应均带排位和预计等待秒数，非排队状态下两者均为空。共享队列按 worker 的取单顺序从 1 编号，延迟重试可排在后提交的就绪任务之后。接口只返回本人任务。
+- The estimate allows one second for dispatch and one per queued job ahead or running job. If retry backoff is longer, its remaining delay rounded up to seconds wins. Actual wait times vary with worker availability. The browser refreshes the song every two seconds while work is active and listens to the selected job’s events. / 估算按调度起步 1 秒、每个排在前面的任务和每个运行中任务各加 1 秒计算，与向上取整的剩余重试延迟取较大值。仅作本地模拟参考。存在活跃任务时，页面每两秒刷新该歌曲的历史，同时监听当前任务事件。
+- Authenticated `POST /api/generations/{id}/cancel` takes no body. The worker and cancellation lock the same row. A successful cancellation returns `200` with the job and commits the status, event and zero-cost refund together. Repeating it returns the same job without another refund. Running, failed or completed jobs return `409 generation_not_queued`. A missing, unowned or legacy job without a hold returns `404`. / 取消接口需登录，无请求体。与 worker 锁定同一行，状态、事件和全额退款在同一事务中提交。成功和重复取消均返回 `200`，仅退款一次。运行中、失败或已完成返回 `409`，不存在、非本人或未冻结积分的旧任务返回 `404`。
+- A history retry uses `POST /api/generations/{id}/replay` with no body. The server reads its snapshot and reuses an active job for the same draft revision. The current draft can explicitly resubmit its latest failed or cancelled job with `retry_of` on `POST /api/generations`. Both paths return `202` or `402` for insufficient credits. / 历史重试复用无请求体的复刻接口，读取服务端快照，同一草稿修订有活跃任务时复用它。当前草稿可在提交时用 `retry_of` 指定最新失败或取消的任务。两种方式均返回 `202`，积分不足返回 `402`。
+
+#### Offline checks / 离线检查
+
+Run from the repository root with local dependencies. The Web tests use synthetic data, in-memory streams and a simulated clock. Run database assertions only against a disposable local test database. / 在仓库根目录使用本地依赖串行执行。前端使用合成数据、内存事件流和模拟时钟。数据库断言仅在本地临时测试库中运行。
+
+```sh
+NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/generations.test.mjs web/tests/ui/generations.test.mjs
+NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/*.test.mjs web/tests/ui/*.test.mjs
+cargo test --offline --locked -j 1 --bin quya-server integration::generations::generation_endpoints_document_access_and_media -- --test-threads=1
+QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::generations::queue_order_cancel_refund_and_resubmit -- --test-threads=1
+```

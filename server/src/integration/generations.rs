@@ -15,7 +15,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::{
-    catalog::request,
+    catalog::{request, request_with_method},
     drafts::{save, start},
     user, with_database,
 };
@@ -196,7 +196,11 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
         assert!(worker.run_once().await.is_err());
         assert!(store.read(id, 1).await.is_ok());
         assert_eq!(ledger(&db, owner).await, (5,5,1,0,0));
-        assert_eq!(request(&app, &a, &detail, None, S::OK).await["status"], "running");
+        let running = request(&app, &a, &detail, None, S::OK).await;
+        assert_eq!(running["status"], "running");
+        assert!(running["queue_position"].is_null() && running["estimated_wait_seconds"].is_null());
+        request_with_method(&app, &a, "POST", &format!("{detail}/cancel"), None, S::CONFLICT).await;
+        assert_eq!(ledger(&db, owner).await, (5,5,1,0,0));
         request(&app, &a, &audio, None, S::NOT_FOUND).await;
         sqlx::query("ALTER TABLE credit_ledger DROP CONSTRAINT stop_settle").execute(&db).await.unwrap();
         let restart = Worker::with_store(db.clone(), MockProvider, store.clone());
@@ -209,6 +213,7 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
         let done = request(&app, &a, &detail, None, S::OK).await;
         assert_eq!(done["status"], "succeeded");
         assert_eq!(done["attempts"], 2);
+        request_with_method(&app, &a, "POST", &format!("{detail}/cancel"), None, S::CONFLICT).await;
         assert_eq!(done["mock_reason"], "missing_key");
         assert_eq!(done["mock"], true);
         assert_eq!(done["version_number"], 2);
@@ -259,7 +264,8 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
         assert!(history[0]["params"].get("sections").is_none());
         assert_eq!(request(&app, &b, &history_path, None, S::OK).await, json!([]));
         let replay_path = format!("{POST}/{id}/replay");
-        let replayed = request(&app, &a, &replay_path, None, S::ACCEPTED).await;
+        request_with_method(&app, &b, "POST", &replay_path, None, S::NOT_FOUND).await;
+        let replayed = request_with_method(&app, &a, "POST", &replay_path, None, S::ACCEPTED).await;
         assert_ne!(replayed["id"], queued["id"]);
         assert_eq!(replayed["status"], "queued");
         assert_eq!(replayed["mock"], true);
@@ -306,8 +312,27 @@ async fn built_in_mock_retries_storage_failure_then_refunds_and_allows_explicit_
         assert!(failed["version_id"].is_null());
         assert_eq!(ledger(&db, owner).await, (10, 0, 1, 0, 1));
         std::fs::remove_file(&root).unwrap();
+        // History retries target the failed snapshot. A duplicate click or a draft
+        // retry while the job is active must not reserve another five credits.
+        request_with_method(
+            &app,
+            &auth,
+            "POST",
+            &format!("{POST}/{id}/cancel"),
+            None,
+            S::CONFLICT,
+        )
+        .await;
+        let replay = format!("{POST}/{id}/replay");
+        let next = request_with_method(&app, &auth, "POST", &replay, None, S::ACCEPTED).await;
+        let repeated = request_with_method(&app, &auth, "POST", &replay, None, S::ACCEPTED).await;
+        assert_eq!(repeated["id"], next["id"]);
+        assert_eq!(next["queue_position"], 1);
+        assert_eq!(
+            request(&app, &auth, &format!("{POST}/{id}"), None, S::OK).await,
+            failed
+        );
         let retry = json!({"draft_id":draft,"revision":1,"retry_of":id});
-        let next = submit(&app, &auth, &retry).await;
         assert_ne!(next["id"], failed["id"]);
         assert_eq!(submit(&app, &auth, &retry).await, next);
         assert!(worker.run_once().await.unwrap());
@@ -323,15 +348,138 @@ async fn built_in_mock_retries_storage_failure_then_refunds_and_allows_explicit_
     .await;
 }
 
+#[tokio::test]
+async fn queue_order_cancel_refund_and_resubmit() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        fund(&db, owner).await;
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let worker = Worker::with_store(db.clone(), MockProvider, state.artifacts.clone());
+        let a = issue_token(&state, owner, "access", 60).unwrap();
+        let b = issue_token(&state, user(&db).await, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let draft = Uuid::new_v4();
+        let path = format!("/api/drafts/{draft}");
+        let saved = save(&app, &a, &path, &start(&app, &a).await, S::OK).await;
+        let history = format!("/api/songs/{}/generations", saved["song_id"].as_str().unwrap());
+        let body = json!({"draft_id":draft, "revision":1});
+        let first = submit(&app, &a, &body).await;
+        let id: Uuid = serde_json::from_value(first["id"].clone()).unwrap();
+        let cancel = format!("{POST}/{id}/cancel");
+        assert_eq!(first["queue_position"], 1);
+        assert_eq!(first["estimated_wait_seconds"], 1);
+        save(&app, &a, &path, &json!({"revision":1, "sections":[{"kind":"verse","text":"Revision two"}]}), S::OK).await;
+        let second_body = json!({"draft_id":draft, "revision":2});
+        let second = submit(&app, &a, &second_body).await;
+        let second_id = second["id"].as_str().unwrap();
+        assert_eq!(second["queue_position"], 2);
+        assert_eq!(second["estimated_wait_seconds"], 2);
+
+        // A retry in backoff sorts behind ready work despite its older creation time.
+        sqlx::query("UPDATE generation_jobs SET attempts=1, error_code='provider_timeout',
+                     available_at=now()+interval '1 hour' WHERE id=$1")
+            .bind(id).execute(&db).await.unwrap();
+        let rows = request(&app, &a, &history, None, S::OK).await;
+        assert_eq!(rows[0]["id"], second["id"]);
+        assert_eq!(rows[0]["queue_position"], 1);
+        assert_eq!(rows[1]["queue_position"], 2);
+        assert!(rows[1]["estimated_wait_seconds"].as_i64().unwrap() > 3500);
+        request_with_method(&app, "", "POST", &cancel, None, S::UNAUTHORIZED).await;
+        request_with_method(&app, &b, "POST", &cancel, None, S::NOT_FOUND).await;
+        assert_eq!(ledger(&db, owner).await, (0,10,2,0,0));
+
+        // Roll back status, event and refund as one unit if the ledger write fails.
+        sqlx::query("ALTER TABLE credit_ledger ADD CONSTRAINT stop_refund CHECK (kind <> 'refund') NOT VALID")
+            .execute(&db).await.unwrap();
+        request_with_method(&app, &a, "POST", &cancel, None, S::INTERNAL_SERVER_ERROR).await;
+        assert_eq!(request(&app, &a, &format!("{POST}/{id}"), None, S::OK).await["status"], "queued");
+        assert_eq!(ledger(&db, owner).await, (0,10,2,0,0));
+        sqlx::query("ALTER TABLE credit_ledger DROP CONSTRAINT stop_refund").execute(&db).await.unwrap();
+        let cancelled = request_with_method(&app, &a, "POST", &cancel, None, S::OK).await;
+        assert_eq!(cancelled["status"], "cancelled");
+        assert_eq!(cancelled["cost_credits"], 0);
+        for key in ["queue_position", "estimated_wait_seconds", "error_code", "version_id", "audio_url"] {
+            assert_eq!(cancelled.get(key), Some(&Value::Null));
+        }
+        assert_eq!(request_with_method(&app, &a, "POST", &cancel, None, S::OK).await, cancelled);
+        assert_eq!(ledger(&db, owner).await, (5,5,2,0,1));
+        let events = read(&app, &a, &format!("/api/jobs/{id}/events"), "text/event-stream").await;
+        let events = String::from_utf8(events).unwrap();
+        assert_eq!(events.matches("event: job").count(), 2);
+        assert!(events.contains("cancelled"));
+        request(&app, &a, &format!("{POST}/{id}/audio"), None, S::NOT_FOUND).await;
+        request_with_method(&app, &a, "POST", &format!("{POST}/{second_id}/cancel"), None, S::OK).await;
+        expire(&db, id).await;
+        assert!(!worker.run_once().await.unwrap());
+        assert_eq!(ledger(&db, owner).await, (10,0,2,0,2));
+        let tree = format!("/api/songs/{}/version-tree", saved["song_id"].as_str().unwrap());
+        assert_eq!(request(&app, &a, &tree, None, S::OK).await.as_array().unwrap().len(), 1);
+        assert_eq!(submit(&app, &a, &second_body).await["status"], "cancelled");
+        let retry = json!({"draft_id":draft,"revision":2,"retry_of":second_id});
+        let resubmitted = submit(&app, &a, &retry).await;
+        assert_ne!(resubmitted["id"], second["id"]);
+        assert_eq!(resubmitted["queue_position"], 1);
+        assert_eq!(submit(&app, &a, &retry).await["id"], resubmitted["id"]);
+        assert_eq!(ledger(&db, owner).await, (5,5,3,0,2));
+        let rows = request(&app, &a, &history, None, S::OK).await;
+        assert_eq!(rows.as_array().unwrap().len(), 3);
+        assert_eq!(rows[1]["status"], "cancelled");
+        assert_eq!(rows[2]["status"], "cancelled");
+
+        // The shared queue also processes older jobs without a preview hold.
+        // Even their owner cannot use the preview cancellation endpoint.
+        let legacy = Workspace::new(db.clone(), owner)
+            .create_job(None, "music", &json!({})).await.unwrap();
+        let legacy_cancel = format!("{POST}/{}/cancel", legacy.id);
+        request_with_method(&app, &a, "POST", &legacy_cancel, None, S::NOT_FOUND).await;
+        sqlx::query("UPDATE generation_jobs SET available_at=now()-interval '1 minute' WHERE id=$1")
+            .bind(legacy.id).execute(&db).await.unwrap();
+        let behind = request(&app, &a, &history, None, S::OK).await;
+        assert_eq!(behind.as_array().unwrap().len(), 3);
+        assert_eq!(behind[0]["queue_position"], 2);
+        sqlx::query("UPDATE generation_jobs SET status='running', attempts=1,
+                     available_at=now()+interval '1 minute' WHERE id=$1")
+            .bind(legacy.id).execute(&db).await.unwrap();
+        let ready = request(&app, &a, &history, None, S::OK).await;
+        assert_eq!(ready[0]["queue_position"], 1);
+        assert_eq!(ready[0]["estimated_wait_seconds"], 2);
+        assert_eq!(ledger(&db, owner).await, (5,5,3,0,2));
+    }).await;
+}
+
 #[test]
 fn generation_endpoints_document_access_and_media() {
     let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
+    let schemas = &doc["components"]["schemas"];
+    for schema in ["Generation", "GenerationHistory"] {
+        for field in ["queue_position", "estimated_wait_seconds"] {
+            assert!(schemas[schema]["properties"][field].is_object());
+        }
+    }
+    assert!(
+        schemas["JobStatus"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("cancelled"))
+    );
     for (path, method, code, mime) in [
         (POST, "post", "202", "application/json"),
         (
             "/api/generations/{id}/replay",
             "post",
             "202",
+            "application/json",
+        ),
+        (
+            "/api/generations/{id}/cancel",
+            "post",
+            "200",
+            "application/json",
+        ),
+        (
+            "/api/generations/{id}/cancel",
+            "post",
+            "409",
             "application/json",
         ),
         ("/api/generations/{id}", "get", "200", "application/json"),

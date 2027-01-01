@@ -10,10 +10,12 @@ export type RequestApi = <T>(url: string, options?: ApiOptions) => Promise<T>
 // A draft may still be open when the user switches languages after a failed save.
 class RequestError extends Error {
   readonly chinese: string
+  readonly status?: number
 
-  constructor(english: string, chinese: string) {
+  constructor(english: string, chinese: string, status?: number) {
     super(english)
     this.chinese = chinese
+    this.status = status
   }
 }
 
@@ -48,8 +50,8 @@ export function useWorkspaceApi({ session, setSession }: {
       }
     }
     if (!response.ok) {
-      if (url === '/api/generations' && response.status === 402) {
-        throw new RequestError('You need 5 available credits to generate a preview.', '生成试听需要 5 个可用积分。')
+      if (url.startsWith('/api/generations') && response.status === 402) {
+        throw new RequestError('You need 5 available credits to generate a preview.', '生成试听需要 5 个可用积分。', response.status)
       }
       if (url === '/api/generations' && response.status === 409) {
         throw new RequestError('Reopen the latest draft before generating.', '请重新打开最新草稿后再生成。')
@@ -59,7 +61,7 @@ export function useWorkspaceApi({ session, setSession }: {
           '草稿、方向或来源已更新。请先复制修改内容，再重新打开草稿或重新选择来源。')
       }
       if (response.status === 404) throw new RequestError('This item is unavailable.', '该内容不存在或无法访问。')
-      throw new RequestError('Request failed. Check your input and try again.', await apiError(response))
+      throw new RequestError('Request failed. Check your input and try again.', await apiError(response), response.status)
     }
     if (responseType === 'stream') return response.body as T
     if (responseType === 'blob') return await response.blob() as T
@@ -116,7 +118,7 @@ export function useAction() {
   const t = useText()
   const pending = useRef<AbortController | null>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<[string, string] | null>(null)
+  const [error, setError] = useState<{ messages: [string, string], status?: number } | null>(null)
   const clearError = useCallback(() => setError(null), [])
   useEffect(() => () => pending.current?.abort(), [])
 
@@ -130,11 +132,13 @@ export function useAction() {
       const result = await action(controller.signal)
       if (!controller.signal.aborted) done(result)
     } catch (reason) {
-      if (!controller.signal.aborted) setError(requestMessages(reason))
+      if (!controller.signal.aborted) {
+        setError({ messages: requestMessages(reason), status: reason instanceof RequestError ? reason.status : undefined })
+      }
     } finally {
       pending.current = null
       setBusy(false)
     }
   }
-  return { run, busy, clearError, error: error ? t(...error) : '' }
+  return { run, busy, clearError, error: error ? t(...error.messages) : '', errorStatus: error?.status }
 }

@@ -22,6 +22,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/generations", post(submit))
         .route("/generations/{id}/replay", post(replay))
+        .route("/generations/{id}/cancel", post(cancel))
         .route("/generations/{id}", get(detail))
         .route("/generations/{id}/audio", get(audio))
         .route("/songs/{song_id}/generations", get(history))
@@ -32,6 +33,11 @@ impl From<GenerationError> for ApiError {
         match error {
             GenerationError::Database(e) => e.into(),
             GenerationError::Invalid => Self::bad_request("Invalid revision / 修订号无效"),
+            GenerationError::NotQueued => Self::new(
+                StatusCode::CONFLICT,
+                "generation_not_queued",
+                "Only queued jobs can be cancelled / 仅可取消排队任务 / 僅可取消排隊任務",
+            ),
             GenerationError::Changed => Self::new(
                 StatusCode::CONFLICT,
                 "generation_changed",
@@ -63,7 +69,16 @@ pub(super) async fn submit(
     ))
 }
 
-/// Requeue a saved generation with its server-side parameter snapshot.
+/// Cancel a queued preview and refund its hold. Repeating a cancellation is safe.
+#[utoipa::path(post, path = "/generations/{id}/cancel", params(("id" = Uuid, Path)),
+    responses((status = 200, body = Generation), (status = 401, body = ErrorResponse),
+        (status = 404, body = ErrorResponse), (status = 409, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn cancel(Session(repo): Session, path: Id) -> Result<Json<Generation>, ApiError> {
+    Ok(Json(repo.cancel_generation(id(path)?).await?))
+}
+
+/// Retry or replay a saved generation with its server-side parameter snapshot.
 #[utoipa::path(post, path = "/generations/{id}/replay", params(("id" = Uuid, Path)),
     responses((status = 202, body = Generation), (status = 401, body = ErrorResponse),
         (status = 404, body = ErrorResponse), (status = 402, body = ErrorResponse)),
