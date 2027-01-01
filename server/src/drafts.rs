@@ -4,8 +4,8 @@ pub(crate) use reuse::Genes;
 pub use reuse::{DraftReuse, VersionReuse};
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-use sqlx::{FromRow, PgConnection, types::Json};
+use serde_json::{Value, json};
+use sqlx::{FromRow, PgConnection, Row, types::Json};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -32,6 +32,34 @@ pub struct LyricSection {
     pub kind: SectionKind,
     #[schema(min_length = 1, max_length = 4000)]
     pub text: String,
+}
+
+/// Saved lyrics and musical fields of the selected release only. 正式版的已存歌词与音乐字段。
+#[derive(Serialize, ToSchema)]
+pub struct ReleaseSheet {
+    song_title: String,
+    version_id: Uuid,
+    version_number: i32,
+    is_release: bool,
+    sections: Vec<LyricSection>,
+    genes: Genes,
+    #[schema(required = true, minimum = 1, maximum = 5)]
+    rating: Option<i16>,
+    blind_wins: i64,
+    blind_total: i64,
+}
+
+// Stored sections can carry annotations. Export the lyrics without exposing those
+// fields or relaxing the strict LyricSection schema for draft writes.
+fn release_section(section: Value) -> Option<LyricSection> {
+    let text = section["text"].as_str()?;
+    if !valid_text(text, 4000) {
+        return None;
+    }
+    Some(LyricSection {
+        kind: serde_json::from_value(section["kind"].clone()).ok()?,
+        text: text.to_owned(),
+    })
 }
 
 /// Choose a project by ID or give a new name. Choose a song inside it or supply a new title.
@@ -148,6 +176,41 @@ const DETAIL: &str =
      WHERE s.user_id = $1 AND l.draft_id = $2";
 
 impl Workspace {
+    pub async fn release_sheet(&self, song_id: Uuid) -> sqlx::Result<ReleaseSheet> {
+        // One snapshot, even when the release is switched or its parent draft is edited.
+        let row = sqlx::query(
+            "SELECT s.title AS song_title, v.id AS version_id, v.version_number, v.is_release,
+                    l.sections, v.genes, v.params, v.satisfaction AS rating,
+                    COALESCE(b.blind_wins, 0) AS blind_wins,
+                    COALESCE(b.blind_total, 0) AS blind_total
+             FROM songs s JOIN song_versions v ON v.song_id = s.id AND v.is_release
+             LEFT JOIN lyrics l ON l.version_id = v.id
+             LEFT JOIN blind_scores b ON b.user_id = s.user_id AND b.song_id = s.id
+                AND b.version_id = v.id
+             WHERE s.user_id = $1 AND s.id = $2",
+        )
+        .bind(self.user_id)
+        .bind(song_id)
+        .fetch_one(&self.db)
+        .await?;
+        let sections: Option<Json<Vec<Value>>> = row.try_get("sections")?;
+        Ok(ReleaseSheet {
+            song_title: row.try_get("song_title")?,
+            version_id: row.try_get("version_id")?,
+            version_number: row.try_get("version_number")?,
+            is_release: row.try_get("is_release")?,
+            sections: sections
+                .into_iter()
+                .flat_map(|items| items.0)
+                .filter_map(release_section)
+                .collect(),
+            genes: Genes::extract(&row.try_get("genes")?, &row.try_get("params")?),
+            rating: row.try_get("rating")?,
+            blind_wins: row.try_get("blind_wins")?,
+            blind_total: row.try_get("blind_total")?,
+        })
+    }
+
     pub async fn drafts(&self, page: Page) -> sqlx::Result<Vec<DraftSummary>> {
         sqlx::query_as(
             "SELECT l.draft_id AS id, p.name AS project_name, s.title AS song_title, v.version_number

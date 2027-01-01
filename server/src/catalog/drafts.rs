@@ -1,6 +1,6 @@
 //! Authenticated lyric drafts / 登录后可用的歌词草稿。
 use axum::{Json, Router, http::StatusCode, routing::get};
-use quya_server::drafts::{Draft, DraftError, DraftSummary, SaveDraft, VersionReuse};
+use quya_server::drafts::{Draft, DraftError, DraftSummary, ReleaseSheet, SaveDraft, VersionReuse};
 use uuid::Uuid;
 
 use super::Session;
@@ -9,6 +9,7 @@ use crate::{ApiError, AppState, ErrorResponse};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/songs/{song_id}/release-sheet", get(release_sheet))
         .route("/versions/{version_id}/reuse", get(reuse))
         .route("/drafts", get(list))
         .route("/drafts/{id}", get(detail).put(save))
@@ -59,6 +60,18 @@ pub(super) async fn save(
     payload: Payload<SaveDraft>,
 ) -> Result<Json<Draft>, ApiError> {
     Ok(Json(repo.save_draft(id(path)?, body(payload)?).await?))
+}
+
+/// Read the current release for export. 读取本账号歌曲的正式版发布单数据。
+#[utoipa::path(get, path = "/songs/{song_id}/release-sheet", params(("song_id" = Uuid, Path)),
+    responses((status = 200, body = ReleaseSheet), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, description = "Song or release unavailable / 歌曲或正式版不可用", body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn release_sheet(
+    Session(repo): Session,
+    path: Id,
+) -> Result<Json<ReleaseSheet>, ApiError> {
+    Ok(Json(repo.release_sheet(id(path)?).await?))
 }
 
 /// Musical fields and numbered chorus sections. 可继承的音乐字段及带原段序号的副歌。

@@ -723,3 +723,30 @@ QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integra
 ```
 
 Use synthetic versions to verify promotion, manual switching, repeated writes, stale clears, account and song isolation, and retention of the last confirmed choice on failure. / 使用合成版本验证推荐胜者设定、手动切换、重复写入、取消旧选择、账号及歌曲隔离，并确认保存失败时仍显示原选择。
+
+<a id="s21"></a>
+
+### S21 · Export a release sheet / 导出正式版发布单
+
+1. In **Version tree**, use [Set as release](#s20). Check the version next to **Release sheet**, then choose **Download Markdown** for `quya-release-vN.md` or **Copy Markdown** for the same text. If the browser blocks copying, use the download. Clearing the release disables both actions. / 在「版本树」中点击[设为正式版](#s20)。核对「发布单」旁的版本号，点击「下载 Markdown」保存为 `quya-release-vN.md`，或点击「复制 Markdown」复制相同内容。浏览器禁止复制时可改用下载。取消正式版后两项操作均禁用。
+2. The sheet uses the saved lyrics of the selected release, including a generated preview’s own snapshot. Filters, recommendations and unsaved draft edits do not change it. If the selection has changed elsewhere, choose **Reload versions** and retry. / 发布单使用正式版已保存的歌词。若正式版是生成的试听版本，则使用生成时的歌词快照。筛选、推荐和未保存的草稿编辑均不改变发布单。若在别处切换了正式版，请点击「重新加载版本」再试。
+3. Labels follow the interface language, English by default. The song title, **Release** marker and version number identify the sheet. Available musical fields appear in a list. Missing lyrics, ratings and results have separate messages. A version with zero wins in three rounds shows `0% (0 / 3)`. / 标签跟随界面语言，默认英文。发布单以歌名、「正式版」标记和版本号标明来源，列出已有的音乐字段。缺少歌词、评分或战绩时分别提示。三场零胜显示为 `0% (0 / 3)`。
+
+#### S21 data and formatting / S21 数据与格式
+
+- Authenticated `GET /api/songs/{song_id}/release-sheet` returns JSON for the signed-in owner’s current release. Invalid IDs return `400`, missing authentication returns `401`, and an inaccessible song, missing song or absent release returns `404`. There is no new migration. / 鉴权接口 `GET /api/songs/{song_id}/release-sheet` 以 JSON 返回当前账号该曲正式版数据。ID 无效返回 `400`，未认证返回 `401`，歌曲无权访问、歌曲不存在或未设正式版均返回 `404`。无需新增迁移。
+- Version detail lacks full lyrics and reuse exposes only choruses. One query reads `song_title`, `version_id`, `version_number`, `is_release`, ordered `sections`, musical `genes` with direction fallback, `rating`, `blind_wins` and `blind_total`. Raw parameters, audio links and account data stay out of the response. / 版本详情没有完整歌词，复用接口只提供副歌。一次查询读取歌名、版本 ID 与编号、正式版标记、原序歌词段落、音乐基因（可从方向补全）、评分及盲听胜场与总场次。响应不含原始参数、音频链接或账号信息。
+- The client checks the release ID and number against the full tree before formatting UTF-8 Markdown. It escapes the title and musical fields and uses code fences longer than any run of backticks in each lyric section to preserve line breaks and literal text. / 前端根据完整版本树核对正式版 ID 和编号，再生成 UTF-8 Markdown。歌名及音乐字段会转义。歌词分段使用比段内最长连续反引号更长的代码围栏，保留原文与换行。
+
+#### S21 offline regression / S21 离线回归
+
+Run serially from the project root with cached dependencies. The last command requires `QUYA_TEST_DATABASE_URL` pointing to a disposable, isolated PostgreSQL 14 database. / 依赖已缓存时，在项目根目录依次运行。最后一条要求 `QUYA_TEST_DATABASE_URL` 指向隔离、可丢弃的 PostgreSQL 14 测试库。
+
+```sh
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-name-pattern=S21 web/tests/ui/versions.test.mjs
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/*.test.mjs web/tests/ui/*.test.mjs
+cargo test --offline --locked -j 1 --bin quya-server integration::catalog::openapi_declares_catalog_security_and_payloads -- --test-threads=1
+QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::catalog::release_sheet_uses_only_the_owned_release_snapshot -- --test-threads=1
+```
+
+Synthetic tests cover missing fields, escaping, clipboard and download parity, stale reads, account boundaries and release changes. / 合成回归覆盖字段缺失、转义、复制与下载一致性、过期响应、账号隔离及正式版切换。

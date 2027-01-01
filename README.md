@@ -113,6 +113,10 @@ If a save returns incomplete scores, the previous counts stay visible. **Retry s
 
 在「版本树」中，点击「推荐胜者」旁或任意版本上的「设为正式版」，「正式版」徽标会移到所选版本。点击「取消正式版」可让这首歌暂不指定正式版。选择仅对本账号可见，盲听战绩变化不会更改它。
 
+**S21 · [Export a release sheet / 导出正式版发布单](docs/development.md#s21)** — In **Version tree**, set a release, then choose **Download Markdown** or **Copy Markdown** beside **Release sheet**. The sheet includes the song title, release badge and version number, saved lyrics, available musical genes, rating and blind win rate. It uses the selected version even when a filter hides it. Both actions stay disabled until you choose a release.
+
+在「版本树」中设定正式版后，点击「发布单」旁的「下载 Markdown」或「复制 Markdown」。发布单包含歌名、正式版标记和版本号、已保存的歌词，以及可用的音乐基因、评分与盲听胜率。即使筛选隐藏了正式版，导出的仍是该版本。未指定正式版时，两个按钮均禁用。
+
 管理员可通过 [S5 渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理) 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。
 
 后端还提供账户认证、项目与歌曲版本管理、[积分余额和流水查询](docs/development.md#6-s4-积分系统)。管理员充值、冻结、结算和退回通过内部服务调用。后续创作界面与生成链路见 [V1 路线图](docs/roadmap-v1.md)。

@@ -1,6 +1,7 @@
 import { useContext, useEffect, useEffectEvent, useReducer, useRef, useState } from 'react'
 import { BlindHistory, RecordStatus } from './BlindHistory'
 import { Locale } from './locale'
+import { ReleaseSheetActions } from './ReleaseSheetActions'
 import { useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import {
@@ -167,6 +168,7 @@ function SongVersions({ api, songId, currentId, base, latest, allowReuse, onReus
 
   const snapshotKey = result?.snapshotKey
   const nodes = result?.nodes ?? []
+  const release = nodes.find(node => node.is_release)
   const recommendedId = recommendedVersionId(nodes)
   const allRows = versionRows(nodes)
   const rows = visibleVersionRows(allRows, filter, order)
@@ -194,6 +196,9 @@ function SongVersions({ api, songId, currentId, base, latest, allowReuse, onReus
           {copy.refresh}
         </button>
       </div>
+      {/* Remount to abort a pending export when the language or saved snapshot changes. */}
+      {result?.nodes && <ReleaseSheetActions key={`${lang}:${release?.id}:${loading}:${writing}`}
+        api={api} songId={songId} release={release} disabled={writing || loading || !!result.refreshFailed} />}
       {!allowReuse && <p>{reuse.saveFirst}</p>}
       {loading && <p role="status">{copy.loading}</p>}
       {!loading && !result?.nodes && <p role="alert" className="form-error">{copy.loadFailed}</p>}

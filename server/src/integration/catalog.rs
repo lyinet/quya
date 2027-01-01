@@ -108,6 +108,7 @@ fn openapi_declares_catalog_security_and_payloads() {
     }
     for (path, method, status) in [
         ("/api/songs/{song_id}/version-tree", "get", "200"),
+        ("/api/songs/{song_id}/release-sheet", "get", "200"),
         ("/api/versions/{version_id}/favorite", "put", "204"),
         ("/api/versions/{version_id}/release", "put", "204"),
         ("/api/versions/{version_id}/rating", "put", "204"),
@@ -120,6 +121,19 @@ fn openapi_declares_catalog_security_and_payloads() {
         assert!(operation["responses"][status].is_object());
     }
     let schemas = &doc["components"]["schemas"];
+    let sheet = &doc["paths"]["/api/songs/{song_id}/release-sheet"]["get"]["responses"];
+    assert_eq!(
+        sheet["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/ReleaseSheet"
+    );
+    assert_eq!(
+        schemas["ReleaseSheet"]["properties"]["sections"]["items"]["$ref"],
+        "#/components/schemas/LyricSection"
+    );
+    assert_eq!(
+        schemas["ReleaseSheet"]["properties"]["genes"]["$ref"],
+        "#/components/schemas/Genes"
+    );
     let release = &doc["paths"]["/api/versions/{version_id}/release"]["put"];
     assert_eq!(
         release["requestBody"]["content"]["application/json"]["schema"]["$ref"],
@@ -127,25 +141,26 @@ fn openapi_declares_catalog_security_and_payloads() {
     );
     for status in ["400", "401", "404"] {
         assert!(release["responses"][status].is_object());
+        assert!(sheet[status].is_object());
     }
     assert_eq!(schemas["SetRelease"]["required"], json!(["release"]));
     assert_eq!(
         schemas["SetRelease"]["properties"]["release"]["type"],
         "boolean"
     );
-    for schema in ["VersionNode", "SongVersion"] {
+    for schema in ["VersionNode", "SongVersion", "ReleaseSheet"] {
         assert_eq!(
             schemas[schema]["properties"]["is_release"]["type"],
             "boolean"
         );
     }
     for field in ["blind_wins", "blind_total"] {
-        for schema in ["VersionNode", "BlindScore"] {
+        for schema in ["VersionNode", "BlindScore", "ReleaseSheet"] {
             assert_eq!(schemas[schema]["properties"][field]["type"], "integer");
         }
     }
     assert_eq!(schemas["SetRating"]["required"], json!(["rating"]));
-    for schema in ["SetRating", "VersionNode"] {
+    for schema in ["SetRating", "VersionNode", "ReleaseSheet"] {
         let rating = &schemas[schema]["properties"]["rating"];
         assert_eq!(rating["minimum"].as_f64(), Some(1.0));
         assert_eq!(rating["maximum"].as_f64(), Some(5.0));
@@ -484,6 +499,100 @@ async fn release_is_unique_per_song_idempotent_and_private() {
             err.as_database_error().unwrap().code().as_deref(),
             Some("23505")
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn release_sheet_uses_only_the_owned_release_snapshot() {
+    use StatusCode as S;
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        let (song, a, b) = preview_pair(&db, owner).await;
+        let (another_song, c, _) = preview_pair(&db, owner).await;
+        let repo = quya_server::repository::Workspace::new(db.clone(), owner);
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let access = issue_token(&state, owner, "access", 60).unwrap();
+        let second = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let path = format!("/api/songs/{song}/release-sheet");
+        repo.set_version_release(c, true).await.unwrap();
+        request(&app, &access, &path, None, S::NOT_FOUND).await;
+        let lyrics = json!([
+            {"kind":"verse", "text":"Line one\nLine two"},
+            {"kind":"chorus", "text":"The hook"},
+            {"kind":"outro", "text":"End"}
+        ]);
+        repo.create_lyrics(a, &json!([{"kind":"verse","text":"Other version"}]), &[])
+            .await
+            .unwrap();
+        let mut snapshot = lyrics.clone();
+        snapshot[0]["annotation"] = json!("omit");
+        snapshot
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"verse"}));
+        repo.create_lyrics(b, &snapshot, &[]).await.unwrap();
+        sqlx::query("UPDATE song_versions SET genes = $2, params = $3 WHERE id = $1")
+            .bind(b)
+            .bind(json!({"genre":"pop","extra":"omit"}))
+            .bind(json!({"direction":{"genre":"folk","mood":"bright"},"other":"omit"}))
+            .execute(&db)
+            .await
+            .unwrap();
+        repo.set_version_rating(b, Some(4)).await.unwrap();
+        repo.record_blind_result(Uuid::new_v4(), b, a)
+            .await
+            .unwrap();
+        repo.set_version_release(b, true).await.unwrap();
+        request(&app, "", &path, None, S::UNAUTHORIZED).await;
+        request(&app, &second, &path, None, S::NOT_FOUND).await;
+        request(
+            &app,
+            &access,
+            "/api/songs/invalid/release-sheet",
+            None,
+            S::BAD_REQUEST,
+        )
+        .await;
+        let sheet = request(&app, &access, &path, None, S::OK).await;
+        assert_eq!(
+            sheet,
+            json!({
+                "song_title":"Test song", "version_id":b, "version_number":2, "is_release":true,
+                "sections":lyrics, "genes":{"genre":"pop","mood":"bright"},
+                "rating":4, "blind_wins":1, "blind_total":1
+            })
+        );
+        let manual = request(
+            &app,
+            &access,
+            &format!("/api/songs/{song}/versions"),
+            Some(json!({})),
+            S::CREATED,
+        )
+        .await;
+        let id = serde_json::from_value(manual["id"].clone()).unwrap();
+        repo.set_version_release(id, true).await.unwrap();
+        let empty = request(&app, &access, &path, None, S::OK).await;
+        assert_eq!(
+            empty,
+            json!({
+                "song_title":"Test song", "version_id":id, "version_number":3, "is_release":true,
+                "sections":[], "genes":{}, "rating":null, "blind_wins":0, "blind_total":0
+            })
+        );
+        repo.set_version_release(id, false).await.unwrap();
+        request(&app, &access, &path, None, S::NOT_FOUND).await;
+        request(
+            &app,
+            &access,
+            &format!("/api/songs/{another_song}/release-sheet"),
+            None,
+            S::OK,
+        )
+        .await;
     })
     .await;
 }

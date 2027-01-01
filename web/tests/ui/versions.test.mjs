@@ -19,8 +19,10 @@ function versions(t) {
   const bytes = new WeakMap()
   const sources = new Map()
   state.audio = []
+  state.sheetReads = []
   state.revoked = []
   t.mock.method(globalThis.URL, 'createObjectURL', blob => {
+    if (blob.type.startsWith('text/markdown')) state.download = blob
     const url = 'blob:clip-' + sources.size
     sources.set(url, bytes.get(blob))
     return url
@@ -82,6 +84,16 @@ function versions(t) {
       const blob = new globalThis.Blob(['synthetic'])
       bytes.set(blob, url)
       return blob
+    }
+    if (url === `/api/songs/${state.songId}/release-sheet` && !method) {
+      state.sheetReads.push(url)
+      state.sheetSignal = signal
+      const release = nodes.find(node => node.is_release)
+      if (!release || state.sheet === null) throw new TypeError()
+      const sheet = { ...release, version_id: release.id, song_title: 'Synthetic song', ...state.sheet }
+      // Simulate an API that can return even after an abort.
+      if (state.pendingSheet) await state.pendingSheet
+      return sheet
     }
     if (url.startsWith('/api/songs/')) {
       state.reads++
@@ -1118,6 +1130,172 @@ test('S20 single pending release blocks competing choices and is discarded on ac
   assert.equal(state.writeSignal.aborted, true)
   await act(async () => pending.resolve())
   assert.deepEqual(releases(container), [])
+})
+
+function sheetClipboard(t) {
+  const writes = []
+  const clipboard = { writeText: async text => { writes.push(text) } }
+  Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: clipboard })
+  t.after(() => { delete globalThis.navigator.clipboard })
+  return writes
+}
+
+test('S21 export follows the release across filters, switches and clears, independently of the open draft', async t => {
+  const { state, show, click, button, container } = versions(t)
+  const copies = sheetClipboard(t)
+  await show()
+  assert.match(container.textContent, /Set a release to export a Markdown sheet/)
+  for (const name of ['Download Markdown', 'Copy Markdown']) {
+    assert.equal(button(name).getAttribute('disabled'), '')
+  }
+  assert.deepEqual(state.sheetReads, [])
+  await click('Set as release V34')
+  await click('Favorites')
+  assert.deepEqual(releases(container), [])
+  assert.match(container.textContent, /Release sheet · V34/)
+  state.sheet = {
+    song_title: 'First light', rating: 5, blind_wins: 2, blind_total: 3,
+    sections: [{ kind: 'verse', text: 'Wake up\r\nLook out' }, { kind: 'chorus', text: 'Daylight' }],
+    genes: { genre: 'Pop', mood: 'Bright', instruments: ['Piano', 'Bass'], vocals: 'Duet', perspective: 'I' },
+  }
+  await click('Copy Markdown')
+  assert.deepEqual(state.sheetReads, ['/api/songs/song/release-sheet'])
+  assert.match(container.textContent, /Release sheet copied/)
+  assert.equal(copies[0], [
+    '# Release sheet · First light', '', '- **Release** · V34',
+    '- Rating · 5 / 5', '- Blind win rate · 66.7% (2 / 3)', '',
+    '## Musical genes', '', '- Genre · Pop', '- Mood · Bright',
+    '- Instruments · Piano, Bass', '- Vocals · Duet', '- Perspective · I', '',
+    '## Lyrics', '', '### Verse', '', '```', 'Wake up', 'Look out', '```', '',
+    '### Chorus', '', '```', 'Daylight', '```', '',
+  ].join('\n'))
+  await click('Set as release V12')
+  assert.doesNotMatch(container.textContent, /Release sheet copied/)
+  state.lang = 'zh'
+  await show()
+  await click('复制 Markdown')
+  assert.match(copies[1], /# 发布单 · First light\n\n- \*\*正式版\*\* · V12/)
+  assert.match(copies[1], /评分 · 5 \/ 5\n- 盲听胜率 · 66.7% \(2 \/ 3\)/)
+  assert.match(copies[1], /乐器 · Piano、Bass/)
+  assert.match(copies[1], /## 歌词\n\n### 主歌[^]*### 副歌/)
+  assert.match(container.textContent, /发布单已复制/)
+  await click('取消正式版 V12')
+  assert.match(container.textContent, /请先设定正式版/)
+  assert.equal(button('复制 Markdown').getAttribute('disabled'), '')
+  assert.equal(button('下载 Markdown').getAttribute('disabled'), '')
+  assert.equal(state.writes.length, 3)
+  assert.deepEqual(state.audio, [])
+})
+
+test('S21 manual releases degrade gracefully with absent fields and distinguish zero wins from no rounds', async t => {
+  const { state, show, click } = versions(t)
+  const copies = sheetClipboard(t)
+  await show()
+  await click('Set as release V12')
+  state.sheet = { rating: null, blind_total: 0, blind_wins: 0 }
+  await click('Copy Markdown')
+  assert.equal(copies[0], [
+    '# Release sheet · Synthetic song', '', '- **Release** · V12', '- Rating · Unrated',
+    '- Blind win rate · No blind results', '', '## Lyrics', '', 'No saved lyrics.', '',
+  ].join('\n'))
+  state.lang = 'zh'
+  await show()
+  state.sheet = { song_title: '', rating: undefined, blind_total: undefined, sections: [], genes: {} }
+  await click('复制 Markdown')
+  assert.match(copies[1], /未命名歌曲[^]*未评分[^]*暂无盲听战绩[^]*暂无已保存的歌词/)
+  assert.doesNotMatch(copies[1], /undefined|null|NaN|%|音乐基因/)
+  state.sheet = { rating: 0, blind_wins: 0, blind_total: 3, genes: { mood: '平静' } }
+  await click('复制 Markdown')
+  assert.match(copies[2], /未评分\n- 盲听胜率 · 0% \(0 \/ 3\)\n\n## 音乐基因\n\n- 情绪 · 平静/)
+})
+
+test('S21 escapes Markdown and HTML, fences arbitrary lyric lines and downloads identical UTF-8 text', async t => {
+  const { state, show, click, container } = versions(t)
+  const copies = sheetClipboard(t)
+  const links = []
+  const create = globalThis.document.createElement
+  t.mock.method(globalThis.document, 'createElement', name => {
+    const element = create(name)
+    if (name === 'a') element.click = () => links.push([element.download, element.href])
+    return element
+  })
+  await show()
+  await click('Set as release V12')
+  const lyrics = '  🎵\n````\n# Heading\n\n[link](url)\n<img>\n~~~\n  end  '
+  state.sheet = {
+    song_title: 'A *song* [link](url)\r\n# <b> & \\ | `',
+    genes: { genre: 'Rock\n> _loud_', instruments: ['A|B', '![x](y)'], ignored: 'omit' },
+    sections: [{ kind: 'pre_chorus', text: lyrics }], params: { note: 'omit' },
+  }
+  await click('Copy Markdown')
+  const text = copies[0]
+  assert.equal(text.split('\n')[0], '# Release sheet · A \\*song\\* \\[link\\]\\(url\\) \\# \\<b\\> \\& \\\\ \\| \\`')
+  assert.ok(text.includes('Genre · Rock \\> \\_loud\\_'))
+  assert.ok(text.includes('Instruments · A\\|B, \\!\\[x\\]\\(y\\)'))
+  assert.ok(text.endsWith('### Pre-chorus\n\n`````\n' + lyrics + '\n`````\n'))
+  assert.doesNotMatch(text, /omit|id-12/)
+  await click('Download Markdown')
+  assert.match(container.textContent, /Download started/)
+  assert.deepEqual(links, [['quya-release-v12.md', 'blob:clip-0']])
+  assert.equal(state.download.type, 'text/markdown;charset=utf-8')
+  assert.equal(await state.download.text(), text)
+  await new Promise(resolve => globalThis.setTimeout(resolve, 0))
+  assert.deepEqual(state.revoked, ['blob:clip-0'])
+})
+
+test('S21 rejects stale, missing or failed snapshots and offers a download when the clipboard is blocked', async t => {
+  const { state, show, click, button, container } = versions(t)
+  const copies = sheetClipboard(t)
+  await show()
+  await click('Set as release V34')
+  for (const invalid of [{ is_release: false }, { version_id: 'id-12' }, { version_number: 12 }]) {
+    state.sheet = invalid
+    await click('Copy Markdown')
+    assert.match(container.textContent, /Reload versions and try again/)
+  }
+  assert.deepEqual(copies, [])
+  state.sheet = null
+  await click('Download Markdown')
+  assert.equal(state.download, undefined)
+  assert.match(container.textContent, /Release sheet unavailable/)
+  state.sheet = {}
+  globalThis.navigator.clipboard.writeText = async () => { throw new Error('Blocked') }
+  await click('Copy Markdown')
+  assert.match(container.textContent, /Could not copy. Try Download Markdown/)
+  assert.equal(button('Download Markdown').getAttribute('disabled'), null)
+  state.offline = true
+  await click('Reload versions')
+  assert.equal(button('Copy Markdown').getAttribute('disabled'), '')
+})
+
+test('S21 cancels late reads on a switch of release, song or account and blocks duplicate exports', async t => {
+  const { state, show, click, button } = versions(t)
+  const copies = sheetClipboard(t)
+  await show()
+  await click('Set as release V12')
+  for (const change of ['release', 'songId', 'account']) {
+    const pending = Promise.withResolvers()
+    state.pendingSheet = pending.promise
+    const before = state.sheetReads.length
+    await act(async () => {
+      button('Copy Markdown').emit('click')
+      button('Copy Markdown').emit('click')
+    })
+    assert.equal(state.sheetReads.length, before + 1)
+    assert.equal(button('Download Markdown').getAttribute('disabled'), '')
+    if (change === 'release') await click('Set as release V34')
+    else {
+      state[change] = 'other'
+      await show()
+      await click('Set as release V12')
+    }
+    assert.equal(state.sheetSignal.aborted, true)
+    await act(async () => pending.resolve())
+    assert.deepEqual(copies, [])
+  }
+  await click('Copy Markdown')
+  assert.equal(copies.length, 1)
+  assert.equal(state.sheetReads.at(-1), '/api/songs/other/release-sheet')
 })
 
 test('S18 scores and clear cover rounds older than the 20 visible results', async t => {
