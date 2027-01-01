@@ -11,10 +11,11 @@ use quya_server::{
     credits::CreditError,
     domain::JobStatus,
     generations::{
-        CancelQueuedGenerations, DeleteProviderProfile, DeletedProviderProfile,
-        DuplicateProviderProfile, Generation, GenerationError, GenerationHistory, GenerationQueue,
-        ProviderProfileCopy, QueueCancellation, QueueRetry, RenameProviderProfile,
-        ReorderGeneration, RetryFailedGenerations, SetQueuePause, SubmitGeneration,
+        CancelQueuedGenerations, DefaultProviderProfile, DeleteProviderProfile,
+        DeletedProviderProfile, DuplicateProviderProfile, Generation, GenerationError,
+        GenerationHistory, GenerationQueue, ProviderProfileCopy, ProviderProfiles,
+        QueueCancellation, QueueRetry, RenameProviderProfile, ReorderGeneration,
+        RetryFailedGenerations, SetQueuePause, SubmitGeneration,
     },
 };
 
@@ -24,6 +25,8 @@ use crate::{ApiError, AppState, ErrorResponse};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/provider-profiles", get(profiles))
+        .route("/provider-profiles/default", post(set_default_profile))
         .route("/provider-profiles/copies", get(profile_copies))
         .route("/provider-profiles/duplicate", post(duplicate_profile))
         .route("/provider-profiles/rename", post(rename_profile))
@@ -96,6 +99,28 @@ impl From<GenerationError> for ApiError {
             _ => Self::internal(),
         }
     }
+}
+
+/// Read the caller's copies and optional default in one snapshot.
+#[utoipa::path(get, path = "/provider-profiles",
+    responses((status = 200, body = ProviderProfiles), (status = 401, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn profiles(Session(repo): Session) -> Result<Json<ProviderProfiles>, ApiError> {
+    Ok(Json(repo.provider_profiles().await?))
+}
+
+/// Replace the caller's default for new previews with a built-in or an owned copy.
+#[utoipa::path(post, path = "/provider-profiles/default", request_body = DefaultProviderProfile,
+    responses((status = 200, body = DefaultProviderProfile), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn set_default_profile(
+    Session(repo): Session,
+    payload: Payload<DefaultProviderProfile>,
+) -> Result<Json<DefaultProviderProfile>, ApiError> {
+    Ok(Json(
+        repo.set_default_provider_profile(body(payload)?).await?,
+    ))
 }
 
 /// List the caller's saved copies. The three built-in profiles are always available.

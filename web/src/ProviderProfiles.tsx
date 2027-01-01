@@ -1,9 +1,10 @@
 import { createContext, useContext, useEffect, useEffectEvent, useId, useRef, useState } from 'react'
-import { useAction } from './WorkspaceApi'
+import { RequestError, useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import {
-  deleteProfilePath, generationHistoryCopy, profileCopiesPath, profileId, profileName, profileNameIssue,
-  profileReference, profileSeconds, providerProfile, providerProfiles, readProfileCopies, trimProfileName,
+  defaultProfilePath, deleteProfilePath, generationHistoryCopy, profileId, profileName, profileNameIssue,
+  profileReference, profilesPath, profileSeconds, providerProfile, providerProfiles, readDefaultProfileId,
+  readProfileCopies, readProviderProfiles, trimProfileName,
 } from './generations'
 import type { ProfileSelection } from './generations'
 
@@ -24,12 +25,13 @@ function savedProfile(key: string) {
 export function useProviderProfiles(api: RequestApi) {
   const account = useContext(ProfileAccount)
   const key = account ? `${profileKey}:${account}` : profileKey
-  const [choice, setChoice] = useState(() => savedProfile(key))
+  const [choice, setChoice] = useState(() => ({ id: savedProfile(key), manual: false }))
+  const [defaultId, setDefaultId] = useState<string>()
   const [copies, setCopies] = useState<ProfileSelection[]>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [reload, setReload] = useState(0)
   const [needsReload, setNeedsReload] = useState(false)
-  const [operation, setOperation] = useState<'duplicate' | 'rename' | 'delete'>('duplicate')
+  const [operation, setOperation] = useState<'duplicate' | 'rename' | 'delete' | 'default'>('duplicate')
   const [confirming, setConfirming] = useState(false)
   // Retain the target through ambiguous receipts and failed read-only checks.
   const [deleteTarget, setDeleteTarget] = useState<ProfileSelection>()
@@ -37,17 +39,17 @@ export function useProviderProfiles(api: RequestApi) {
   const [draft, setDraft] = useState<string>()
   const [issue, setIssue] = useState<ReturnType<typeof profileNameIssue>>()
   // Async receipts must honor the latest choice, including switching away and back.
-  const latestChoice = useRef({ id: choice })
+  const latestChoice = useRef(choice)
   const { run, busy, error, errorStatus, errorCode, clearError } = useAction()
   const rejectedName = operation === 'rename' && (errorStatus === 400 || errorStatus === 409)
-  const load = useEffectEvent((signal: AbortSignal) => api<unknown>(profileCopiesPath, { signal }))
+  const load = useEffectEvent((signal: AbortSignal) => api<unknown>(profilesPath, { signal }))
   const acceptList = useEffectEvent(replaceCopies)
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    load(signal).then(readProfileCopies).then(items => {
+    load(signal).then(readProviderProfiles).then(({ copies, defaultId }) => {
       if (signal.aborted) return
-      acceptList(items)
+      acceptList(copies, defaultId)
       setDeleteTarget(undefined)
       setNeedsReload(false)
       setStatus('ready')
@@ -59,15 +61,19 @@ export function useProviderProfiles(api: RequestApi) {
 
   // Never send a stored copy number until the current account confirms it.
   const options = [...builtIns, ...copies]
-  const selected: ProfileSelection = options.find(item => profileId(item) === choice) ??
-    { provider_profile: providerProfile(choice.split(':')[0]) }
+  const selected: ProfileSelection = options.find(item => profileId(item) === choice.id) ??
+    { provider_profile: providerProfile(choice.id.split(':')[0]) }
+
+  function select(id: string, manual: boolean) {
+    latestChoice.current = { id, manual }
+    setChoice(latestChoice.current)
+  }
 
   function choose(item: ProfileSelection, replacing?: string) {
     setConfirming(false)
     editName(undefined)
     const id = profileId(item)
-    latestChoice.current = { id }
-    setChoice(id)
+    select(id, !replacing)
     try {
       // Automatic fallback is local if another tab has already saved a newer choice.
       if (!replacing || window.localStorage.getItem(key) === replacing) window.localStorage.setItem(key, id)
@@ -76,12 +82,21 @@ export function useProviderProfiles(api: RequestApi) {
     }
   }
 
-  function replaceCopies(items: ProfileSelection[]) {
+  function replaceCopies(items: ProfileSelection[], nextDefault: string | undefined) {
     setCopies(items)
-    const { id } = latestChoice.current
-    if (id.includes(':') && !items.some(item => profileId(item) === id)) {
+    setDefaultId(nextDefault)
+    const { id, manual } = latestChoice.current
+    const missing = id.includes(':') && !items.some(item => profileId(item) === id)
+    // The account preference outranks browser storage, never a later user click.
+    if (nextDefault && (!manual || missing)) {
+      select(nextDefault, false)
+    } else if (missing) {
       choose({ provider_profile: providerProfile(id.split(':')[0]) }, id)
     }
+  }
+
+  function removeCopy(id: string) {
+    replaceCopies(copies.filter(c => profileId(c) !== id), defaultId === id ? undefined : defaultId)
   }
 
   function beginChange(next: typeof operation) {
@@ -89,6 +104,30 @@ export function useProviderProfiles(api: RequestApi) {
     if (error && !rejectedName) setNeedsReload(true)
     setOperation(next)
     setSaved(undefined)
+  }
+
+  function setDefault() {
+    const id = profileId(selected)
+    if (id === defaultId || status !== 'ready' || busy || draft !== undefined || confirming || deleteTarget) return
+    beginChange('default')
+    void run(async signal => {
+      const receipt = await api<unknown>(defaultProfilePath, {
+        method: 'POST', redirect: 'error', signal, body: JSON.stringify(profileReference(selected)),
+      }).catch((reason: unknown) => {
+        // Another tab may have deleted the copy. A generic 404 proves nothing about it.
+        if (!signal.aborted && selected.provider_profile_copy && reason instanceof RequestError &&
+          reason.status === 404 && reason.code === 'profile_copy_not_found') {
+          removeCopy(id)
+        }
+        throw reason
+      })
+      if (readDefaultProfileId(receipt) !== id) throw new TypeError('Unconfirmed default profile')
+      return selected
+    }, item => {
+      // Mark the confirmed target without overriding a more recent selection.
+      setDefaultId(id)
+      setSaved(item)
+    })
   }
 
   function duplicate() {
@@ -164,7 +203,7 @@ export function useProviderProfiles(api: RequestApi) {
       return selected
     }, item => {
       setDeleteTarget(undefined)
-      replaceCopies(copies.filter(c => profileId(c) !== profileId(item)))
+      removeCopy(profileId(item))
       setSaved(item)
     })
   }
@@ -181,11 +220,12 @@ export function useProviderProfiles(api: RequestApi) {
 
   // A late validation error belongs to the editor that submitted the name.
   function failureMessage(): ReturnType<typeof profileNameIssue> | 'duplicateFailed' | 'renameFailed' |
-    'deleteProfileFailed' | 'profileCopyMissing' {
+    'deleteProfileFailed' | 'defaultProfileFailed' | 'profileCopyMissing' {
     if (!error || (rejectedName && draft === undefined)) return
     if (operation === 'duplicate') return 'duplicateFailed'
-    if (operation === 'delete') {
-      return errorStatus === 404 && errorCode === 'profile_copy_not_found' ? 'profileCopyMissing' : 'deleteProfileFailed'
+    if (operation === 'delete' || operation === 'default') {
+      if (errorStatus === 404 && errorCode === 'profile_copy_not_found') return 'profileCopyMissing'
+      return operation === 'delete' ? 'deleteProfileFailed' : 'defaultProfileFailed'
     }
     if (errorStatus === 409) return 'profileNameTaken'
     if (errorStatus === 400) return 'invalidProfileName'
@@ -193,7 +233,8 @@ export function useProviderProfiles(api: RequestApi) {
   }
   const failure = failureMessage()
   const canReload = status === 'failed' || (status === 'ready' && !busy && (needsReload || !!failure))
-  return { options, selected, choose, duplicate, operation, saved, busy, status, retryLoad,
+  return { options, selected, choose, duplicate, operation, saved, busy, status, retryLoad, defaultId, setDefault,
+    awaitingDefault: status === 'loading' && !choice.manual,
     draft, editName, rename, issue: issue ?? failure, canReload, confirming, setConfirming, confirmDelete,
     deleteTarget, selectedPendingDeletion: !!deleteTarget && profileId(deleteTarget) === profileId(selected) }
 }
@@ -204,7 +245,11 @@ export function ProfilePicker({ profiles, lang }: {
   const copy = generationHistoryCopy[lang]
   const { selected, busy, operation, draft, saved, issue, confirming, deleteTarget } = profiles
   const disabled = busy || profiles.status !== 'ready' || !!deleteTarget
-  const success = { rename: copy.profileRenamed, duplicate: copy.profileCreated, delete: copy.profileDeleted }
+  const isDefault = profiles.defaultId === profileId(selected)
+  const success = {
+    rename: copy.profileRenamed, duplicate: copy.profileCreated, delete: copy.profileDeleted,
+    default: copy.defaultProfileSaved,
+  }
   const seconds = profileSeconds[selected.provider_profile]
   const promptId = useId()
   const hintId = useId()
@@ -218,8 +263,13 @@ export function ProfilePicker({ profiles, lang }: {
           <button type="button" className="secondary-button" key={profileId(item)}
             aria-pressed={profileId(selected) === profileId(item)} onClick={() => profiles.choose(item)}>
             {profileName(item, lang)}
+            {profiles.defaultId === profileId(item) && <span className="profile-default"> {copy.defaultProfile}</span>}
           </button>
         ))}
+        <button type="button" className="secondary-button" onClick={profiles.setDefault}
+          disabled={disabled || isDefault || draft !== undefined || confirming}>
+          {busy && operation === 'default' ? copy.settingDefaultProfile : copy.setDefaultProfile}
+        </button>
         <button type="button" className="secondary-button duplicate-profile" onClick={profiles.duplicate}
           disabled={disabled || draft !== undefined || confirming}>
           {busy && operation === 'duplicate' ? copy.duplicatingProfile : copy.duplicateProfile}
@@ -244,7 +294,8 @@ export function ProfilePicker({ profiles, lang }: {
           onKeyDown={event => {
             if (event.key === 'Escape') profiles.setConfirming(false)
           }}>
-          <p id={promptId}>{copy.deleteProfilePrompt.replace('{name}', () => profileName(selected, lang))}</p>
+          <p id={promptId}>{copy.deleteProfilePrompt.replace('{name}', () => profileName(selected, lang))}
+            {isDefault && ' ' + copy.deleteDefaultNotice}</p>
           <button type="button" className="secondary-button" autoFocus
             onClick={() => profiles.setConfirming(false)}>{copy.cancelDeleteProfile}</button>
           <button type="button" className="primary-button" disabled={disabled}

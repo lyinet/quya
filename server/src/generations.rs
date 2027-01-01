@@ -2,8 +2,8 @@
 //! one database commit, with the existing leased queue between them.
 mod profiles;
 pub use profiles::{
-    DeleteProviderProfile, DeletedProviderProfile, DuplicateProviderProfile, ProviderProfileCopy,
-    RenameProviderProfile,
+    DefaultProviderProfile, DeleteProviderProfile, DeletedProviderProfile,
+    DuplicateProviderProfile, ProviderProfileCopy, ProviderProfiles, RenameProviderProfile,
 };
 
 use std::collections::BTreeMap;
@@ -44,15 +44,26 @@ impl From<Option<String>> for ProviderProfile {
     }
 }
 
+// An omitted field can inherit a preference. Explicit null is still invalid.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubmitGeneration {
     draft_id: Uuid,
     #[schema(minimum = 1)]
     revision: i32,
-    /// Defaults to balanced. A retry always uses the original job's profile.
-    #[serde(default)]
-    provider_profile: ProviderProfile,
+    /// Omit both fields for the account default, falling back to Balanced.
+    /// A retry always uses the original job's profile.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = ProviderProfile, required = false)]
+    provider_profile: Option<ProviderProfile>,
     /// Optional account-scoped copy of the chosen tier.
     #[schema(minimum = 1)]
     provider_profile_copy: Option<i32>,
@@ -441,15 +452,17 @@ impl Workspace {
             previous => {
                 let (profile, copy, name) = if let Some(saved) = previous {
                     (saved.profile, saved.copy_number, saved.custom_name)
+                } else if input.provider_profile.is_none() && input.provider_profile_copy.is_none()
+                {
+                    self.default_profile_snapshot(&mut tx).await?
                 } else {
+                    // Legacy copy-only submissions refer to a Balanced copy.
+                    let profile = input.provider_profile.unwrap_or_default();
                     let name = match input.provider_profile_copy {
-                        Some(number) => {
-                            self.require_profile_copy(&mut tx, input.provider_profile, number)
-                                .await?
-                        }
+                        Some(number) => self.require_profile_copy(&mut tx, profile, number).await?,
                         None => None,
                     };
-                    (input.provider_profile, input.provider_profile_copy, name)
+                    (profile, input.provider_profile_copy, name)
                 };
                 let id = self
                     .enqueue_generation(
@@ -1030,13 +1043,10 @@ mod tests {
     fn provider_profile_defaults_and_rejects_unknown_submissions() {
         let mut body = json!({"draft_id": Uuid::nil(), "revision": 1});
         let parse = |value| serde_json::from_value::<SubmitGeneration>(value);
-        assert_eq!(
-            parse(body.clone()).unwrap().provider_profile,
-            ProviderProfile::Balanced
-        );
+        assert_eq!(parse(body.clone()).unwrap().provider_profile, None);
         for name in ["fast", "balanced", "high_quality"] {
             body["provider_profile"] = json!(name);
-            let profile = parse(body.clone()).unwrap().provider_profile;
+            let profile = parse(body.clone()).unwrap().provider_profile.unwrap();
             assert_eq!(json!(profile), name);
             assert_eq!(ProviderProfile::from(Some(name.to_owned())), profile);
         }

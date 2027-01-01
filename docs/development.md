@@ -1225,17 +1225,17 @@ The initial check and manual refresh use the same public `GET /api/providers/sta
 
 ### S35 · Provider profiles for simulated generation / 模拟生成供应商档位 / 模擬生成供應商檔位
 
-In **Music preview**, choose **Fast**, **Balanced** (default) or **High quality** before generating. Simulated processing takes 0.5, 1 or 2 seconds respectively. Each preview still produces a one-second test tone for 5 credits. Your browser remembers the choice. The queue and history show each job’s original profile, including after a retry or replay. If the provider status check returns 503, you can still generate with your chosen profile.
+In **Music preview**, choose **Fast**, **Balanced** (initial fallback) or **High quality** before generating. Simulated processing takes 0.5, 1 or 2 seconds respectively. Each preview still produces a one-second test tone for 5 credits. Your browser remembers the choice. The queue and history show each job’s original profile, including after a retry or replay. If the provider status check returns 503, you can still generate with your chosen profile.
 
-在「音乐试听」中，生成前可选「快速」「均衡」（默认）或「高质量」，模拟处理分别耗时 0.5、1 或 2 秒。每次试听仍为一秒测试音，成功扣 5 积分。浏览器会记住选择。队列和历史显示各任务提交时的档位，重试或复刻也沿用原档位。供应商状态检查返回 503 时，仍可按所选档位生成。
+在「音乐试听」中，生成前可选「快速」「均衡」（初始选择）或「高质量」，模拟处理分别耗时 0.5、1 或 2 秒。每次试听仍为一秒测试音，成功扣 5 积分。浏览器会记住选择。队列和历史显示各任务提交时的档位，重试或复刻也沿用原档位。供应商状态检查返回 503 时，仍可按所选档位生成。
 
-在「音樂試聽」中，生成前可選「快速」「均衡」（預設）或「高品質」，模擬處理分別耗時 0.5、1 或 2 秒。每次試聽仍為一秒測試音，成功扣 5 點積分。瀏覽器會記住選擇。佇列和歷史顯示各任務送出時的檔位，重試或復刻也沿用原檔位。供應商狀態檢查回傳 503 時，仍可依所選檔位生成。
+在「音樂試聽」中，生成前可選「快速」「均衡」（初始選擇）或「高品質」，模擬處理分別耗時 0.5、1 或 2 秒。每次試聽仍為一秒測試音，成功扣 5 點積分。瀏覽器會記住選擇。佇列和歷史顯示各任務送出時的檔位，重試或復刻也沿用原檔位。供應商狀態檢查回傳 503 時，仍可依所選檔位生成。
 
-The Web client saves the preference under `quya.providerProfile` in local storage. For a new job, `POST /api/generations` accepts `provider_profile` with values `fast`, `balanced` or `high_quality`. Omission and older jobs default to `balanced`. An unknown value in a request is rejected. The server records the choice in the job’s `params` and returns it on the receipt, job detail and song history. A duplicate submission returns the existing job. The original profile also applies to `retry_of`, batch retries and parameter replay.
+The Web client stores each account’s choice under `quya.providerProfile:<user_id>` in local storage. Only built-in tiers carry over from the old `quya.providerProfile` key. For a new job, `POST /api/generations` accepts `provider_profile` with values `fast`, `balanced` or `high_quality`. If both profile fields are omitted, new jobs use the [account default](#s40) or `balanced`. Older jobs with no profile still use `balanced`. An unknown value in a request is rejected. The server records the choice in the job’s `params` and returns it on the receipt, job detail and song history. A duplicate submission returns the existing job. The original profile also applies to `retry_of`, batch retries and parameter replay.
 
-网页把偏好保存在本地存储的 `quya.providerProfile`。新任务通过 `POST /api/generations` 提交 `provider_profile`，可选 `fast`、`balanced` 或 `high_quality`。请求省略该字段或旧任务缺少该字段时默认 `balanced`，请求传入未知值会被拒绝。服务端将选择写入任务的 `params`，并在回执、详情和歌曲生成历史中返回档位。重复提交返回已有任务。显式重试（`retry_of`）、批量重试和按参数复刻都沿用原档位。
+网页按账号将选择保存在本地存储的 `quya.providerProfile:<user_id>`，只从旧键 `quya.providerProfile` 沿用内置档位。新任务通过 `POST /api/generations` 提交 `provider_profile`，可选 `fast`、`balanced` 或 `high_quality`。新任务省略档位和副本编号时使用[账号默认档位](#s40)，没有设置时使用 `balanced`。旧任务缺少档位时仍用 `balanced`。请求传入未知值会被拒绝。服务端将选择写入任务的 `params`，并在回执、详情和歌曲生成历史中返回档位。重复提交返回已有任务。显式重试（`retry_of`）、批量重试和按参数复刻都沿用原档位。
 
-網頁將偏好儲存在本機儲存空間的 `quya.providerProfile`。新任務透過 `POST /api/generations` 送出 `provider_profile`，可選 `fast`、`balanced` 或 `high_quality`。請求省略該欄位或舊任務缺少該欄位時預設為 `balanced`，請求傳入未知值會被拒絕。伺服器將選擇寫入任務的 `params`，並在回執、詳細資料和歌曲生成歷史中回傳檔位。重複送出會傳回既有任務。個別重試（`retry_of`）、批次重試和按參數復刻都沿用原檔位。
+網頁依帳號將選擇儲存在本機儲存空間的 `quya.providerProfile:<user_id>`，僅從舊鍵 `quya.providerProfile` 沿用內建檔位。新任務透過 `POST /api/generations` 送出 `provider_profile`，可選 `fast`、`balanced` 或 `high_quality`。新任務省略檔位和副本編號時使用[帳號預設檔位](#s40)，未設定時使用 `balanced`。舊任務缺少檔位時仍用 `balanced`。請求傳入未知值會被拒絕。伺服器將選擇寫入任務的 `params`，並在回執、詳細資料和歌曲生成歷史中回傳檔位。重複送出會傳回既有任務。個別重試（`retry_of`）、批次重試和按參數復刻都沿用原檔位。
 
 Only the interactive mock worker’s delay changes. The wait estimate still refers to queue dispatch. No provider key is needed. The progress stages, one-shot failure, cancellation and refund rules stay the same. If submission itself fails, the panel retains the selection for a manual retry.
 
@@ -1368,14 +1368,50 @@ Only a 404 with `profile_copy_not_found` identifies a missing copy. A generic 40
 
 僅當 404 帶有 `profile_copy_not_found` 時，介面才提示副本不存在。一般 404 或 202 表示結果尚未確認。重新載入時，只有完整的 200 清單能確認目前選擇，不能根據 206 部分回覆判定副本已刪除。切換帳號會關閉原確認框。自動切換至內建檔位時，會保留其他分頁剛儲存的新選擇。
 
-While deletion is pending or unconfirmed, you can use another profile for new previews. Retries and replays stay available. If the response is lost or mismatched, each **Reload copies** click sends one `GET /api/provider-profiles/copies`. An invalid list leaves the last confirmed choices in place. The client never resends the deletion, even after session renewal. If the copy still exists, deleting it requires a new confirmation.
+While deletion is pending or unconfirmed, you can use another profile for new previews. Retries and replays stay available. If the response is lost or mismatched, each **Reload copies** click sends one `GET /api/provider-profiles`. An invalid list leaves the last confirmed choices in place. The client never resends the deletion, even after session renewal. If the copy still exists, deleting it requires a new confirmation.
 
-删除结果未确认前，可选择其他档位生成新试听，重试和复刻仍可使用。回执丢失或不匹配时，每次点击「重新加载副本」只发送一次 `GET /api/provider-profiles/copies`。列表无效时保留上次确认的选项。即使登录会话已刷新，客户端也不会自动重发删除请求。若副本仍在，须重新确认才能删除。
+删除结果未确认前，可选择其他档位生成新试听，重试和复刻仍可使用。回执丢失或不匹配时，每次点击「重新加载副本」只发送一次 `GET /api/provider-profiles`。列表无效时保留上次确认的选项。即使登录会话已刷新，客户端也不会自动重发删除请求。若副本仍在，须重新确认才能删除。
 
-刪除結果尚未確認時，可選擇其他檔位產生新試聽，重試和復刻仍可使用。回覆遺失或不符時，每次按「重新載入副本」只送出一次 `GET /api/provider-profiles/copies`。清單無效時保留上次確認的選項。即使登入工作階段已更新，用戶端也不會自動重送刪除請求。若副本仍在，須重新確認才能刪除。
+刪除結果尚未確認時，可選擇其他檔位產生新試聽，重試和復刻仍可使用。回覆遺失或不符時，每次按「重新載入副本」只送出一次 `GET /api/provider-profiles`。清單無效時保留上次確認的選項。即使登入工作階段已更新，用戶端也不會自動重送刪除請求。若副本仍在，須重新確認才能刪除。
 
 Migration `0021_provider_profile_counters.sql` initializes the last number for each account and tier from existing copies. Deleting a row frees its name and permanently retires its number. New submissions check the live copy. Existing jobs read the tier, number and name from their saved parameters.
 
 迁移 `0021_provider_profile_counters.sql` 用现有副本的最大编号初始化各账户、各档位的计数器。删除记录后名称可复用，编号不再分配。新提交须核实副本仍存在。既有任务从已保存的参数读取档位、编号和名称。
 
 遷移 `0021_provider_profile_counters.sql` 用現有副本的最大編號初始化各帳號、各檔位的計數器。刪除紀錄後名稱可重用，編號不再分配。新提交須確認副本仍存在。既有任務從已儲存的參數讀取檔位、編號和名稱。
+
+<a id="s40"></a>
+
+### S40 · Default provider profile / 默认供应商档位 / 預設供應商檔位
+
+In **Music preview**, select a built-in profile or one of your copies and choose **Set as default**. A **Default** badge marks the only default for your account. Setting another profile as default moves the badge. New previews start with your default selected. You can still choose a different profile for the current preview. Deleting the default copy clears the default and selects its built-in tier. Without a default, the browser restores your previous choice or starts with **Balanced**.
+
+在「音乐试听」中选中内置档位或自己的副本，点击「设为默认档位」。列表用「默认」标记当前账号唯一的默认项。改设其他档位会移走旧标记。打开新试听时优先选中默认档位，你仍可为本次试听手动改选。删除默认副本会清空默认设置，当前选择回到对应内置档位。没有默认时，网页沿用浏览器记住的选择，首次使用选中「均衡」。
+
+在「音樂試聽」中選取內建檔位或自己的副本，按「設為預設檔位」。每個帳號只會有一個「預設」標記。新試聽會優先選取預設檔位，仍可手動改選。刪除預設副本會清除設定，並選取對應的內建檔位。未設定時，網頁會沿用瀏覽器記住的選擇，首次使用選取「均衡」。
+
+Both endpoints use the signed-in account. `GET /api/provider-profiles` returns `copies` and an optional `default_profile` in one snapshot. The older `GET /api/provider-profiles/copies` still returns an array. Send only the tier and, for a copy, its positive number. Setting the same default twice is safe.
+
+两个接口都使用登录账号。`GET /api/provider-profiles` 一次返回副本列表 `copies` 和可选的 `default_profile`。原有 `GET /api/provider-profiles/copies` 仍返回数组。设置默认时只提交档位，选用副本时加上正整数编号。重复设置同一档位结果不变。
+
+兩個介面都使用登入帳號。`GET /api/provider-profiles` 一次回傳副本清單 `copies` 和選填的 `default_profile`。原有 `GET /api/provider-profiles/copies` 仍回傳陣列。設定預設時只送出檔位，選用副本時加上正整數編號。重複設定同一檔位結果不變。
+
+```http
+POST /api/provider-profiles/default
+Content-Type: application/json
+
+{"provider_profile":"fast","provider_profile_copy":1}
+```
+
+| HTTP | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| 200 | Saved tier and optional copy number | 已保存的档位和可选的副本编号 | 已儲存的檔位和選填的副本編號 |
+| 400 `invalid_request` | Invalid tier, number or extra field | 档位、编号无效或有多余字段 | 檔位、編號無效或有多餘欄位 |
+| 401 `unauthorized` | Sign-in required | 需要登录 | 需要登入 |
+| 404 `profile_copy_not_found` | Copy unavailable in this account | 当前账号下找不到该副本 | 目前帳號下找不到該副本 |
+
+Migration `0022_provider_profile_defaults.sql` starts existing accounts without a default. Renaming a copy preserves its reference. Duplicating it leaves the original default in place. New previews snapshot the selected name. Changing or deleting the default leaves submitted jobs, retries and replays intact.
+
+迁移 `0022_provider_profile_defaults.sql` 不为旧账号指定默认项。重命名保留默认引用，复制也不会转移默认标记。新试听在提交时保存所选档位名称。改设或删除默认项不影响已提交任务、重试和复刻。
+
+遷移 `0022_provider_profile_defaults.sql` 不為舊帳號指定預設項目。重新命名保留預設參照，複製也不會轉移預設標記。新試聽在送出時儲存所選檔位名稱。變更或刪除預設項目不影響已送出的任務、重試和復刻。

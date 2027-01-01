@@ -1,9 +1,52 @@
-//! Account-scoped copies of the three immutable simulation profiles.
+//! Account-scoped copies and defaults for the three immutable simulation profiles.
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use utoipa::ToSchema;
 
 use super::{GenerationError, ProviderProfile, Workspace};
+
+/// An account's single default. Omit the copy number for a built-in tier.
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultProviderProfile {
+    provider_profile: ProviderProfile,
+    #[serde(
+        default,
+        deserialize_with = "super::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = i32, required = false, minimum = 1)]
+    provider_profile_copy: Option<i32>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ProviderProfiles {
+    copies: Vec<ProviderProfileCopy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_profile: Option<DefaultProviderProfile>,
+}
+
+impl ProviderProfiles {
+    fn from_rows(rows: Vec<(String, Option<i32>, Option<String>, bool)>) -> Self {
+        let mut copies = Vec::new();
+        let mut default_profile = None;
+        for (tier, number, name, is_default) in rows {
+            let provider_profile = ProviderProfile::from(Some(tier));
+            if is_default {
+                default_profile = Some(DefaultProviderProfile {
+                    provider_profile,
+                    provider_profile_copy: number,
+                });
+            } else if let Some(number) = number {
+                copies.push(provider_profile.named_copy(number, name));
+            }
+        }
+        Self {
+            copies,
+            default_profile,
+        }
+    }
+}
 
 /// Only identify the source. A missing copy number selects a built-in profile.
 #[derive(Deserialize, ToSchema)]
@@ -129,17 +172,71 @@ impl ProviderProfile {
 
 impl Workspace {
     pub async fn provider_profile_copies(&self) -> sqlx::Result<Vec<ProviderProfileCopy>> {
-        let rows: Vec<(String, i32, Option<String>)> = sqlx::query_as(
-            "SELECT provider_profile, copy_number, custom_name FROM provider_profile_copies
-             WHERE user_id = $1 ORDER BY provider_profile, copy_number",
+        Ok(self.provider_profiles().await?.copies)
+    }
+
+    pub async fn provider_profiles(&self) -> sqlx::Result<ProviderProfiles> {
+        // One statement keeps the list and preference consistent even during deletion.
+        let rows = sqlx::query_as(
+            "SELECT provider_profile, copy_number, custom_name, FALSE AS is_default
+             FROM provider_profile_copies WHERE user_id = $1
+             UNION ALL
+             SELECT provider_profile, copy_number, NULL, TRUE
+             FROM provider_profile_defaults WHERE user_id = $1
+             ORDER BY provider_profile, copy_number",
         )
         .bind(self.user_id)
         .fetch_all(&self.db)
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(tier, number, name)| ProviderProfile::from(Some(tier)).named_copy(number, name))
-            .collect())
+        Ok(ProviderProfiles::from_rows(rows))
+    }
+
+    pub async fn set_default_provider_profile(
+        &self,
+        target: DefaultProviderProfile,
+    ) -> Result<DefaultProviderProfile, GenerationError> {
+        if target.provider_profile_copy.is_some_and(|n| n < 1) {
+            return Err(GenerationError::InvalidProfileCopy);
+        }
+        // The composite FK checks ownership in the same write. A stale copy
+        // cannot clear the current default, even if another tab just deleted it.
+        sqlx::query(
+            "INSERT INTO provider_profile_defaults (user_id, provider_profile, copy_number)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (user_id) DO UPDATE
+             SET provider_profile = excluded.provider_profile, copy_number = excluded.copy_number",
+        )
+        .bind(self.user_id)
+        .bind(target.provider_profile.key())
+        .bind(target.provider_profile_copy)
+        .execute(&self.db)
+        .await
+        .map_err(|error| match error {
+            sqlx::Error::Database(ref db) if db.is_foreign_key_violation() => {
+                GenerationError::ProfileCopyNotFound
+            }
+            other => GenerationError::Database(other),
+        })?;
+        Ok(target)
+    }
+
+    pub(super) async fn default_profile_snapshot(
+        &self,
+        conn: &mut PgConnection,
+    ) -> sqlx::Result<(ProviderProfile, Option<i32>, Option<String>)> {
+        // Resolve the name at submission, never when the worker claims the job.
+        let row: Option<(String, Option<i32>, Option<String>)> = sqlx::query_as(
+            "SELECT d.provider_profile, d.copy_number, c.custom_name
+             FROM provider_profile_defaults d
+             LEFT JOIN provider_profile_copies c USING (user_id, provider_profile, copy_number)
+             WHERE d.user_id = $1",
+        )
+        .bind(self.user_id)
+        .fetch_optional(conn)
+        .await?;
+        Ok(row
+            .map(|(tier, number, name)| (ProviderProfile::from(Some(tier)), number, name))
+            .unwrap_or_default())
     }
 
     pub async fn rename_provider_profile(
@@ -259,6 +356,58 @@ impl Workspace {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn default_profile_is_a_strict_reference_and_absent_for_legacy_accounts() {
+        let parse = |body| serde_json::from_value::<DefaultProviderProfile>(body);
+        for body in [
+            json!({"provider_profile":"balanced"}),
+            json!({"provider_profile":"fast","provider_profile_copy":1}),
+        ] {
+            assert_eq!(json!(parse(body.clone()).unwrap()), body);
+        }
+        for body in [
+            json!({}),
+            json!({"provider_profile":"unknown"}),
+            json!({"provider_profile":"fast","provider_profile_copy":null}),
+            json!({"provider_profile":"fast","provider_profile_copy":1.5}),
+            json!({"provider_profile":"fast","provider_profile_copy":"1"}),
+            json!({"provider_profile":"fast","name":"Other"}),
+            json!({"provider_profile":"fast","user_id":"other"}),
+        ] {
+            assert!(parse(body).is_err());
+        }
+        assert_eq!(
+            json!(ProviderProfiles::from_rows(vec![])),
+            json!({"copies":[]})
+        );
+    }
+
+    #[test]
+    fn default_profile_list_keeps_a_single_reference_separate_from_copies() {
+        let named = ("fast".into(), Some(1), Some("Orbit".into()), false);
+        let builtin = ("balanced".into(), None, None, true);
+        let copy = ("fast".into(), Some(1), None, true);
+        let legacy = json!(ProviderProfiles::from_rows(vec![named.clone()]));
+        assert_eq!(
+            legacy,
+            json!({"copies":[{
+                "provider_profile":"fast", "provider_profile_copy":1, "name":"Orbit", "renamed":true
+            }]})
+        );
+        let list = json!(ProviderProfiles::from_rows(vec![builtin, named.clone()]));
+        assert_eq!(list["copies"], legacy["copies"]);
+        assert_eq!(
+            list["default_profile"],
+            json!({"provider_profile":"balanced"})
+        );
+        let switched = json!(ProviderProfiles::from_rows(vec![named, copy]));
+        assert_eq!(switched["copies"], legacy["copies"]);
+        assert_eq!(
+            switched["default_profile"],
+            json!({"provider_profile":"fast","provider_profile_copy":1})
+        );
+    }
 
     #[test]
     fn provider_profile_copy_names_and_fields_are_deterministic() {

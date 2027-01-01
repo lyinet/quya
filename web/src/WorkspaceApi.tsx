@@ -4,7 +4,9 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { apiError, clearSession, refreshSession } from './auth'
 import type { AuthSession } from './auth'
-import { cancelAllQueuedPath, deleteProfilePath, profileCopiesPath, queuePausePath, retryFailedPath } from './generations'
+import {
+  cancelAllQueuedPath, defaultProfilePath, deleteProfilePath, profilesPath, queuePausePath, retryFailedPath,
+} from './generations'
 
 export type ServerTimeSample = { utc: number, receivedAt: number }
 type ApiOptions = RequestInit & {
@@ -14,7 +16,7 @@ type ApiOptions = RequestInit & {
 export type RequestApi = <T>(url: string, options?: ApiOptions) => Promise<T>
 
 // A draft may still be open when the user switches languages after a failed save.
-class RequestError extends Error {
+export class RequestError extends Error {
   readonly chinese: string
   readonly status?: number
   readonly code?: string
@@ -84,13 +86,14 @@ export function useWorkspaceApi({ session, setSession }: {
           '草稿、方向或来源已更新。请先复制修改内容，再重新打开草稿或重新选择来源。')
       }
       if (response.status === 404) {
-        const detail = url === deleteProfilePath ? await response.json().catch(() => null) : undefined
+        const detail = url === deleteProfilePath || url === defaultProfilePath
+          ? await response.json().catch(() => null) : undefined
         throw new RequestError('This item is unavailable.', '该内容不存在或无法访问。', response.status, detail?.error?.code)
       }
       throw new RequestError('Request failed. Check your input and try again.', await apiError(response), response.status)
     }
-    // Neither an accepted request nor a partial list proves that a copy is gone.
-    if ((url === deleteProfilePath || url === profileCopiesPath) && response.status !== 200) {
+    // Neither an accepted request nor a partial list confirms a profile change.
+    if ((url === deleteProfilePath || url === profilesPath || url === defaultProfilePath) && response.status !== 200) {
       throw new TypeError('Incomplete profile response')
     }
     if (onServerTime) {

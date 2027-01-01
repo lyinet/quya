@@ -30,6 +30,7 @@ function fixture(t, beforeCounters) {
   db.exec(server('migrations/0020_provider_profile_names.sql'))
   beforeCounters?.(db)
   db.exec(server('migrations/0021_provider_profile_counters.sql'))
+  db.exec(server('migrations/0022_provider_profile_defaults.sql'))
   const statement = prefix => {
     const sql = repository.split('"' + prefix)[1]?.split('"')[0]
     assert.ok(sql, 'Missing query ' + prefix)
@@ -38,11 +39,17 @@ function fixture(t, beforeCounters) {
   const allocate = statement('INSERT INTO provider_profile_counters')
   const insert = statement('INSERT INTO provider_profile_copies')
   const remove = statement('DELETE FROM provider_profile_copies')
-  const list = statement('SELECT provider_profile, copy_number, custom_name FROM provider_profile_copies')
+  const list = statement('SELECT provider_profile, copy_number, custom_name, FALSE AS is_default')
+  const saveDefault = statement('INSERT INTO provider_profile_defaults')
+  const defaultSnapshot = statement('SELECT d.provider_profile, d.copy_number, c.custom_name')
   const check = statement('SELECT custom_name FROM provider_profile_copies')
   const update = statement('UPDATE provider_profile_copies SET custom_name')
   return {
     db,
+    setDefault: (user, tier, number = null) => saveDefault.run({ $1: user, $2: tier, $3: number }),
+    defaults: user => list.all({ $1: user }).filter(row => row.is_default)
+      .map(row => [row.provider_profile, row.copy_number]),
+    defaultSnapshot: user => defaultSnapshot.get({ $1: user }),
     duplicate: (user, tier) => {
       const number = allocate.get({ $1: user, $2: tier }).last_number
       insert.run({ $1: user, $2: tier, $3: number })
@@ -52,11 +59,60 @@ function fixture(t, beforeCounters) {
     rename: (user, tier, number, name) => update.get({ $1: user, $2: tier, $3: number, $4: name })?.custom_name,
     snapshot: (user, tier, number) => check.get({ $1: user, $2: tier, $3: number })?.custom_name,
     exists: (user, tier, number) => !!check.get({ $1: user, $2: tier, $3: number }),
-    names: user => list.all({ $1: user }).map(row => profileName({
+    names: user => list.all({ $1: user }).filter(row => !row.is_default).map(row => profileName({
       provider_profile: row.provider_profile, provider_profile_copy: row.copy_number, provider_profile_name: row.custom_name,
     })),
   }
 }
+
+test('default profile upgrades without inferring a default and switches atomically per account', t => {
+  const { db, duplicate, setDefault, defaults, defaultSnapshot, names } = fixture(t)
+  assert.deepEqual(defaults('legacy'), [])
+  assert.equal(defaultSnapshot('legacy'), undefined)
+  assert.deepEqual(names('legacy'), ['Fast (copy)'])
+  setDefault('a', 'high_quality')
+  assert.deepEqual(defaults('a'), [['high_quality', null]])
+  assert.deepEqual({ ...defaultSnapshot('a') }, { provider_profile: 'high_quality', copy_number: null, custom_name: null })
+  for (const [tier, number] of [['live', null], ['fast', 0], ['fast', -1], ['fast', 1]]) {
+    // Even though legacy owns Fast (copy), 'a' cannot reference it.
+    assert.throws(() => setDefault('a', tier, number), /constraint failed/i)
+    assert.deepEqual(defaults('a'), [['high_quality', null]])
+  }
+  duplicate('a', 'fast')
+  setDefault('a', 'fast', 1)
+  setDefault('a', 'fast', 1)
+  assert.deepEqual(defaults('a'), [['fast', 1]])
+  assert.deepEqual(names('a'), ['Fast (copy)'])
+  assert.deepEqual(defaults('b'), [])
+  setDefault('a', 'balanced')
+  assert.deepEqual(defaults('a'), [['balanced', null]])
+  db.exec("DELETE FROM users WHERE id = 'a'")
+  assert.deepEqual(defaults('a'), [])
+})
+
+test('default copy follows renames, ignores unrelated deletes and clears only for the owning account', t => {
+  const { duplicate, setDefault, defaults, defaultSnapshot, remove, rename } = fixture(t)
+  for (const user of ['a', 'b']) {
+    duplicate(user, 'fast')
+    setDefault(user, 'fast', 1)
+    rename(user, 'fast', 1, 'Orbit ' + user)
+  }
+  const frozen = defaultSnapshot('a')
+  assert.equal(frozen.custom_name, 'Orbit a')
+  assert.equal(defaultSnapshot('b').custom_name, 'Orbit b')
+  rename('a', 'fast', 1, 'New name')
+  assert.equal(defaultSnapshot('a').custom_name, 'New name')
+  duplicate('a', 'balanced')
+  remove('a', 'balanced', 1)
+  assert.deepEqual(defaults('a'), [['fast', 1]])
+  assert.equal(remove('a', 'fast', 1), 1)
+  assert.deepEqual(defaults('a'), [])
+  assert.equal(defaultSnapshot('a'), undefined)
+  assert.equal(duplicate('a', 'fast'), 2)
+  assert.deepEqual(defaults('a'), [])
+  assert.deepEqual(defaults('b'), [['fast', 1]])
+  assert.equal(frozen.custom_name, 'Orbit a')
+})
 
 test('profile copies allocate unique suffixes per owner and tier and check the full source identity', t => {
   const { duplicate, exists, names } = fixture(t)

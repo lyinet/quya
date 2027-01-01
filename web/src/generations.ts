@@ -184,6 +184,10 @@ const historyTranslations = {
     retryNeedsHistory: 'Batch retry is unavailable. “Retry history” only reloads records and never submits jobs.',
     revision: 'Revision',
     profileChoice: 'Provider profile for new previews', taskProfile: 'Task profile',
+    defaultProfile: 'Default', setDefaultProfile: 'Set as default', settingDefaultProfile: 'Setting default…',
+    defaultProfileSaved: 'New previews will use “{name}” unless you choose another profile.',
+    defaultProfileFailed: 'Could not confirm the default. Reload copies to check which profile is marked as default.',
+    deleteDefaultNotice: 'Deleting this copy will leave your account without a default profile.',
     duplicateProfile: 'Duplicate profile', duplicatingProfile: 'Duplicating…',
     renameProfile: 'Rename copy', profileLabel: 'Copy name', saveProfile: 'Save name', cancelRename: 'Cancel',
     renamingProfile: 'Saving name…', profileRenamed: 'Renamed to {name}.',
@@ -266,6 +270,10 @@ const historyTranslations = {
     retryNeedsHistory: '批量重试暂不可用。「重试读取历史」只会重新读取记录，不会提交任务。',
     revision: '修订',
     profileChoice: '新试听的供应商档位', taskProfile: '任务档位',
+    defaultProfile: '默认', setDefaultProfile: '设为默认档位', settingDefaultProfile: '正在设置默认档位…',
+    defaultProfileSaved: '已将「{name}」设为默认档位。新试听时仍可手动选择其他档位。',
+    defaultProfileFailed: '无法确认默认档位。请重新加载副本，查看默认标记。',
+    deleteDefaultNotice: '删除此副本后，当前账号将没有默认档位。',
     duplicateProfile: '复制配置', duplicatingProfile: '正在复制…',
     renameProfile: '重命名副本', profileLabel: '副本名称', saveProfile: '保存名称', cancelRename: '取消',
     renamingProfile: '正在保存名称…', profileRenamed: '已重命名为「{name}」。',
@@ -347,6 +355,10 @@ const historyTranslations = {
     retryNeedsHistory: '批次重試暫不可用。「重試讀取歷史」只會重新讀取紀錄，不會提交任務。',
     revision: '修訂',
     profileChoice: '新試聽的供應商檔位', taskProfile: '任務檔位',
+    defaultProfile: '預設', setDefaultProfile: '設為預設檔位', settingDefaultProfile: '正在設定預設檔位…',
+    defaultProfileSaved: '已將「{name}」設為預設檔位。新試聽時仍可手動選擇其他檔位。',
+    defaultProfileFailed: '無法確認預設檔位。請重新載入副本，查看預設標記。',
+    deleteDefaultNotice: '刪除此副本後，目前帳號將沒有預設檔位。',
     duplicateProfile: '複製設定', duplicatingProfile: '正在複製…',
     renameProfile: '重新命名副本', profileLabel: '副本名稱', saveProfile: '儲存名稱', cancelRename: '取消',
     renamingProfile: '正在儲存名稱…', profileRenamed: '已重新命名為「{name}」。',
@@ -459,7 +471,8 @@ export function profileId(item: ProfileSelection) {
   return item.provider_profile_copy ? `${item.provider_profile}:${item.provider_profile_copy}` : item.provider_profile
 }
 
-export const profileCopiesPath = '/api/provider-profiles/copies'
+export const profilesPath = '/api/provider-profiles'
+export const defaultProfilePath = '/api/provider-profiles/default'
 export const deleteProfilePath = '/api/provider-profiles/delete'
 
 // Names are display data. Copy operations and submissions use the stable reference.
@@ -483,6 +496,30 @@ export function readProfileCopies(value: unknown): ProfileSelection[] {
     if (item.renamed !== undefined || item.name !== profileName(reference)) throw new TypeError('Invalid copy name')
     return reference
   })
+}
+
+export function readDefaultProfileId(value: unknown): string {
+  if (!value || typeof value !== 'object' || !('provider_profile' in value)) {
+    throw new TypeError('Invalid default profile')
+  }
+  const tier = providerProfiles.find(tier => tier === value.provider_profile)
+  if (!tier) throw new TypeError('Invalid default tier')
+  if (!('provider_profile_copy' in value)) return tier
+  if (!validCopyNumber(value.provider_profile_copy)) throw new TypeError('Invalid default copy')
+  return profileId({ provider_profile: tier, provider_profile_copy: value.provider_profile_copy })
+}
+
+export function readProviderProfiles(value: unknown) {
+  // Older lists have only copies. Never infer a default from list order or a name.
+  if (Array.isArray(value)) return { copies: readProfileCopies(value), defaultId: undefined }
+  if (!value || typeof value !== 'object' || !('copies' in value)) throw new TypeError('Invalid profile list')
+  const copies = readProfileCopies(value.copies)
+  const defaultId = 'default_profile' in value && value.default_profile != null
+    ? readDefaultProfileId(value.default_profile) : undefined
+  if (defaultId?.includes(':') && !copies.some(item => profileId(item) === defaultId)) {
+    throw new TypeError('Missing default profile copy')
+  }
+  return { copies, defaultId }
 }
 
 export function generationHistoryText(lang: keyof typeof generationHistoryCopy, key: keyof typeof generationHistoryCopy.en) {

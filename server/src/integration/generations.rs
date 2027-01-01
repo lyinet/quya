@@ -21,6 +21,8 @@ use super::{
 };
 use crate::{ApiDoc, AppState, OpenApi, app_with_state, issue_token};
 
+const PROFILES: &str = "/api/provider-profiles";
+const DEFAULT_PROFILE: &str = "/api/provider-profiles/default";
 const COPIES: &str = "/api/provider-profiles/copies";
 const RENAME: &str = "/api/provider-profiles/rename";
 const DELETE_COPY: &str = "/api/provider-profiles/delete";
@@ -1487,6 +1489,132 @@ async fn delete_requires_a_session_and_reports_a_missing_copy() {
 }
 
 #[tokio::test]
+async fn default_profile_requires_a_session() {
+    let app = app_with_state(AppState::unconfigured());
+    request(&app, "", PROFILES, None, S::UNAUTHORIZED).await;
+    request(
+        &app,
+        "",
+        DEFAULT_PROFILE,
+        Some(json!({"provider_profile":"fast"})),
+        S::UNAUTHORIZED,
+    )
+    .await;
+    request(&app, "", DEFAULT_PROFILE, Some(json!({})), S::UNAUTHORIZED).await;
+}
+
+#[tokio::test]
+async fn default_profile_is_private_and_applies_only_to_new_implicit_previews() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        fund_amount(&db, owner, 15).await;
+        keyless_channel(&db).await;
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let a = issue_token(&state, owner, "access", 60).unwrap();
+        let b = issue_token(&state, user(&db).await, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let high = json!({"provider_profile":"high_quality"});
+        let copy = json!({"provider_profile":"fast", "provider_profile_copy":1});
+        assert_eq!(
+            request(&app, &a, PROFILES, None, S::OK).await,
+            json!({"copies":[]})
+        );
+        for invalid in [
+            json!({"provider_profile":"fast","provider_profile_copy":0}),
+            json!({"provider_profile":"fast","provider_profile_copy":-1}),
+            json!({"provider_profile":"fast","user_id":owner}),
+        ] {
+            request(&app, &a, DEFAULT_PROFILE, Some(invalid), S::BAD_REQUEST).await;
+        }
+        request(
+            &app,
+            &a,
+            DUPLICATE,
+            Some(json!({"provider_profile":"fast"})),
+            S::CREATED,
+        )
+        .await;
+        request(&app, &b, DEFAULT_PROFILE, Some(high.clone()), S::OK).await;
+        request(&app, &b, DEFAULT_PROFILE, Some(copy.clone()), S::NOT_FOUND).await;
+        assert_eq!(
+            request(&app, &b, PROFILES, None, S::OK).await,
+            json!({"copies":[], "default_profile":high})
+        );
+        for target in [&high, &copy, &copy] {
+            assert_eq!(
+                request(&app, &a, DEFAULT_PROFILE, Some(target.clone()), S::OK).await,
+                *target
+            );
+        }
+        let mut rename = copy.clone();
+        rename["name"] = json!("Orbit");
+        let named = request(&app, &a, RENAME, Some(rename), S::OK).await;
+        assert_eq!(
+            request(&app, &a, PROFILES, None, S::OK).await,
+            json!({"copies":[named],"default_profile":copy})
+        );
+        let draft = Uuid::new_v4();
+        save(
+            &app,
+            &a,
+            &format!("/api/drafts/{draft}"),
+            &start(&app, &a).await,
+            S::OK,
+        )
+        .await;
+        let body = json!({"draft_id":draft,"revision":1});
+        let job = submit(&app, &a, &body).await;
+        assert_eq!(job["provider_profile"], "fast");
+        assert_eq!(job["provider_profile_copy"], 1);
+        assert_eq!(job["provider_profile_name"], "Orbit");
+        request(&app, &a, DELETE_COPY, Some(copy), S::OK).await;
+        assert_eq!(
+            request(&app, &a, PROFILES, None, S::OK).await,
+            json!({"copies":[]})
+        );
+        assert_eq!(
+            submit(&app, &a, &body).await["provider_profile_name"],
+            "Orbit"
+        );
+        assert_eq!(
+            request(&app, &b, PROFILES, None, S::OK).await["default_profile"],
+            high
+        );
+        let fallback = Uuid::new_v4();
+        save(
+            &app,
+            &a,
+            &format!("/api/drafts/{fallback}"),
+            &start(&app, &a).await,
+            S::OK,
+        )
+        .await;
+        let implicit = json!({"draft_id":fallback, "revision":1});
+        let preview = submit(&app, &a, &implicit).await;
+        assert_eq!(preview["provider_profile"], "balanced");
+        assert!(preview["provider_profile_copy"].is_null());
+        assert!(preview["provider_profile_name"].is_null());
+
+        request(&app, &a, DEFAULT_PROFILE, Some(high), S::OK).await;
+        let other = Uuid::new_v4();
+        save(
+            &app,
+            &a,
+            &format!("/api/drafts/{other}"),
+            &start(&app, &a).await,
+            S::OK,
+        )
+        .await;
+        let explicit = json!({"draft_id":other,"revision":1,"provider_profile":"balanced"});
+        assert_eq!(
+            submit(&app, &a, &explicit).await["provider_profile"],
+            "balanced"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn duplicate_simulation_tiers_are_private_and_frozen() {
     with_database(|db| async move {
         let owner = user(&db).await;
@@ -1723,6 +1851,19 @@ fn generation_endpoints_document_access_and_media() {
         schemas["ProviderProfile"]["enum"],
         json!(["fast", "balanced", "high_quality"])
     );
+    let default = &doc["paths"][DEFAULT_PROFILE]["post"];
+    for code in ["400", "401", "404"] {
+        assert!(default["responses"][code].is_object());
+    }
+    assert_eq!(
+        default["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/DefaultProviderProfile"
+    );
+    assert_eq!(
+        doc["paths"][PROFILES]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+            ["$ref"],
+        "#/components/schemas/ProviderProfiles"
+    );
     let duplicate = &doc["paths"][DUPLICATE]["post"];
     assert_eq!(
         duplicate["requestBody"]["content"]["application/json"]["schema"]["$ref"],
@@ -1801,6 +1942,7 @@ fn generation_endpoints_document_access_and_media() {
         "SubmitGeneration",
         "Generation",
         "GenerationHistory",
+        "DefaultProviderProfile",
         "DuplicateProviderProfile",
         "DeleteProviderProfile",
         "RenameProviderProfile",
@@ -1839,6 +1981,8 @@ fn generation_endpoints_document_access_and_media() {
             .contains(&json!("cancelled"))
     );
     for (path, method, code, mime) in [
+        (PROFILES, "get", "200", "application/json"),
+        (DEFAULT_PROFILE, "post", "200", "application/json"),
         (COPIES, "get", "200", "application/json"),
         (DUPLICATE, "post", "201", "application/json"),
         (RENAME, "post", "200", "application/json"),

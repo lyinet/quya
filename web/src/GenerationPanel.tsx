@@ -34,7 +34,7 @@ export function GenerationPanel(props: Props) {
   const { generation_id: id, revision } = props.draft
   const matchesDraft = useCallback((value: unknown): value is Generation =>
     isGenerationSnapshot(value) && value.id === id && value.revision === revision, [id, revision])
-  if (!id) return <Preview key={account} {...props} />
+  if (!id) return <Preview key={`${account}:${props.draft.id}:${revision}`} {...props} />
   return (
     <Load<Generation> key={`${account}:${id}`} api={props.api} url={`/api/generations/${id}`} validate={matchesDraft}
       loading={t('Loading preview…', '正在读取试听…')}>
@@ -535,7 +535,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
   const { account, pauseSnapshot } = queue
   const paused = pauseSnapshot?.paused === true
   // Retries use a job snapshot, so only fresh previews depend on the live copy.
-  const submitDisabled = busy || dirty || (!job && profiles.selectedPendingDeletion)
+  const submitDisabled = busy || dirty || (!job && (profiles.awaitingDefault || profiles.selectedPendingDeletion))
   const submitting = busy && !command
   const retrying = submitting || (pending?.kind === 'retry' && pending.id === job?.id)
   const cancellingAll = busy && command === 'cancelAll'

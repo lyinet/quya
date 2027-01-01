@@ -23,10 +23,10 @@ use quya_server::{
         Project, Song, SongVersion, VersionNode,
     },
     generations::{
-        CancelQueuedGenerations, DuplicateProviderProfile, Generation, GenerationHistory,
-        GenerationQueue, ProviderProfile, ProviderProfileCopy, QueueCancellation, QueueMove,
-        QueueRetry, RenameProviderProfile, ReorderGeneration, RetryFailedGenerations,
-        SetQueuePause, SubmitGeneration,
+        CancelQueuedGenerations, DefaultProviderProfile, DuplicateProviderProfile, Generation,
+        GenerationHistory, GenerationQueue, ProviderProfile, ProviderProfileCopy, ProviderProfiles,
+        QueueCancellation, QueueMove, QueueRetry, RenameProviderProfile, ReorderGeneration,
+        RetryFailedGenerations, SetQueuePause, SubmitGeneration,
     },
     repository::Workspace,
 };
@@ -548,7 +548,8 @@ impl Modify for BearerAuth {
         version_tree, search_versions, set_tags, set_favorite, set_release, set_rating,
         blind_results, record_blind_result, clear_blind_results,
         drafts::list, drafts::detail, drafts::save, drafts::reuse, drafts::release_sheet, drafts::lyric_pair,
-        generations::profile_copies, generations::duplicate_profile, generations::rename_profile,
+        generations::profiles, generations::set_default_profile, generations::profile_copies,
+        generations::duplicate_profile, generations::rename_profile,
         generations::delete_profile,
         generations::submit, generations::queue, generations::set_pause, generations::cancel_all, generations::retry_failed, generations::cancel,
         generations::reorder, generations::replay, generations::history,
@@ -559,7 +560,7 @@ impl Modify for BearerAuth {
     components(schemas(CreateProject, CreateSong, NewVersion, Project, Song, SongVersion,
         VersionNode, VersionSearch, SetVersionTags, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,
         CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, Generation, GenerationHistory, ReorderGeneration, QueueMove, SubmitGeneration, ProviderProfile, DuplicateProviderProfile, ProviderProfileCopy, RenameProviderProfile,
-        GenerationQueue, SetQueuePause, CancelQueuedGenerations, QueueCancellation, RetryFailedGenerations, QueueRetry)),
+        ProviderProfiles, DefaultProviderProfile, GenerationQueue, SetQueuePause, CancelQueuedGenerations, QueueCancellation, RetryFailedGenerations, QueueRetry)),
     modifiers(&BearerAuth, &InspirationPatchSchema)
 )]
 pub(super) struct CatalogDoc;

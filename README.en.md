@@ -61,6 +61,8 @@ The **Providers** panel in Music preview shows the registered simulation and liv
 
 The simulation picker offers **Fast**, **Balanced**, and **High quality**. They change the simulated processing delay to 0.5, 1, and 2 seconds. The preview remains a one-second test tone and costs 5 credits. Each account can duplicate a profile, rename its own copy with a unique one-line name of 1–40 Unicode code points, and delete a copy after confirmation. Built-in profiles cannot be deleted. Submitted jobs, history, retries, and replays retain the profile snapshot and name from submission. See [S33–S34 · Provider status](docs/development.md#s33), [S35 · Profiles](docs/development.md#s35), [S36 · Duplicate](docs/development.md#s36), [S37 · Rename](docs/development.md#s37), and [S38 · Delete](docs/development.md#s38).
 
+In **Music preview**, select a built-in profile or one of your copies and choose **Set as default**. A **Default** badge marks the only default for your account. Setting another profile as default moves the badge. New previews start with your default selected. You can still choose a different profile for the current preview. Deleting the default copy clears the default and selects its built-in tier. Without a default, the browser restores your previous choice or starts with **Balanced**. See [S40 · Default profile](docs/development.md#s40).
+
 ## Credits, channels, and models
 
 Each account exposes a credit balance and ledger. Preview generation uses a five-credit reservation with settlement or refund, and the queue keeps those accounting outcomes with the job history. The service also contains administrator-only channel and model management APIs. An administrator can create, update, enable, disable, and delete channels, store channel credentials encrypted with `QUYA_CHANNEL_ENCRYPTION_KEY`, manage model names, capabilities, priority, and weight, check an upstream model-list health endpoint, and preview route selection. See [S4 · Credits](docs/development.md#6-s4-积分系统) and [S5 · Channels and model capabilities](docs/development.md#7-s5-渠道与模型能力管理).
@@ -96,7 +98,7 @@ Useful source checks are `make lint` and `QUYA_RUN_DB_TESTS=1 make test`. The da
 
 ## Status and scope
 
-The current main branch is at **S38**, with the latest commit `181e82c` titled `feat(generations): delete provider profile copies (S38)`. Implemented slices span account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile copies.
+The working tree includes **S40 default profiles**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
 
 This is a source repository for a personal open-source project. There is no claim here that the planned multi-device studio, external provider generation, production audio pipeline, hosted storage, or other product-vision items are available in the current slice.
 

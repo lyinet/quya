@@ -6,7 +6,7 @@ import { applyProgress, cancelGenerationPath, followGeneration, fusionGeneration
   generationHistoryText, generationPayload, profileId, profileName, profileNameIssue, profileReference, readProfileCopies, trimProfileName, providerProfile, profileSeconds, withKnownProfile, isGenerationHistory, previewNotice, providerCopy,
   generationQueuePath, queuePausePath, isQueuePause, cancelAllQueuedPath, retryFailedPath, isGenerationQueue, isQueueCancellation, isQueueRetry,
   createQueueClock, localResumeTime, queueHint, replayGenerationPath, reorderGenerationPath,
-  resumeCountdown } from '../src/generations.ts'
+  readDefaultProfileId, readProviderProfiles, resumeCountdown } from '../src/generations.ts'
 
 const { AbortController, ReadableStream, TextEncoder } = globalThis
 
@@ -41,6 +41,27 @@ test('provider profiles snapshot fresh submissions and survive progress, retries
   }
   for (const invalid of [undefined, null, 'live', 'constructor', 1]) assert.equal(providerProfile(invalid), 'balanced')
   assert.equal(generationPayload(draft, { id, status: 'failed' }, false, 'fast').provider_profile, 'balanced')
+})
+
+test('default profile accepts legacy lists and only resolves a valid tier or an exact listed copy', () => {
+  const ref = { provider_profile: 'fast', provider_profile_copy: 1 }
+  const copies = [{ ...ref, name: 'Fast (copy)' }]
+  for (const list of [copies, { copies }, { copies, default_profile: null }]) {
+    assert.deepEqual(readProviderProfiles(list), { copies: [ref], defaultId: undefined })
+  }
+  assert.equal(readProviderProfiles({ copies, default_profile: ref }).defaultId, 'fast:1')
+  for (const tier of ['fast', 'balanced', 'high_quality']) {
+    assert.equal(readProviderProfiles({ copies: [], default_profile: { provider_profile: tier } }).defaultId, tier)
+  }
+  for (const value of [undefined, null, {}, { provider_profile: 'live' }, { provider_profile_copy: 1 }]) {
+    assert.throws(() => readDefaultProfileId(value), TypeError)
+  }
+  for (const number of [null, 0, -1, 1.5, '1', 2147483648]) {
+    assert.throws(() => readDefaultProfileId({ ...ref, provider_profile_copy: number }), TypeError)
+  }
+  for (const missing of [{ ...ref, provider_profile: 'balanced' }, { ...ref, provider_profile_copy: 2 }]) {
+    assert.throws(() => readProviderProfiles({ copies, default_profile: missing }), TypeError)
+  }
 })
 
 test('profile copies use localized unique names and carry only the tier and ordinal', () => {

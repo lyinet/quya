@@ -7,7 +7,8 @@ const queuePath = base + '/queue'
 const pausePath = queuePath + '/pause'
 const cancelAllPath = queuePath + '/cancel-all'
 const retryFailedPath = queuePath + '/retry-failed'
-const copiesPath = '/api/provider-profiles/copies'
+const copiesPath = '/api/provider-profiles'
+const defaultPath = '/api/provider-profiles/default'
 const duplicatePath = '/api/provider-profiles/duplicate'
 const renamePath = '/api/provider-profiles/rename'
 const deletePath = '/api/provider-profiles/delete'
@@ -2245,6 +2246,179 @@ const fastRef = { provider_profile: 'fast', provider_profile_copy: 1 }
 const namedFast = name => ({ ...fastRef, name, renamed: true })
 const deletedFast = { ...fastRef, deleted: true }
 
+test('default profile switches from a built-in to a copy, localizes and survives a browser override', async t => {
+  const storage = profileStorage(t, 'balanced')
+  const options = { noPreview: true, accountId: 'a' }
+  const panel = setup(t, [], options)
+  const { state, click, button, container, language } = panel
+  const list = { copies: [namedFast('Orbit $&'), secondFast] }
+  state.copies = () => list
+  state.respond = path => {
+    assert.equal(path, defaultPath)
+    list.default_profile = state.posts.at(-1)[1]
+    return list.default_profile
+  }
+  await panel.render()
+  await click('High quality')
+  await click('Set as default')
+  assert.equal(button('High quality Default').getAttribute('aria-pressed'), 'true')
+  assert.notEqual(button('Set as default').getAttribute('disabled'), null)
+  await click('Orbit $&')
+  assert.equal(button('High quality Default').getAttribute('aria-pressed'), 'false')
+  await click('Set as default')
+  assert.equal(button('High quality').getAttribute('aria-pressed'), 'false')
+  assert.equal(button('Orbit $& Default').getAttribute('aria-pressed'), 'true')
+  assert.match(container.textContent, /New previews will use “Orbit \$&”/)
+  assert.deepEqual(state.posts, [[defaultPath, { provider_profile: 'high_quality' }], [defaultPath, fastRef]])
+  for (const [lang, badge, label] of [
+    ['zh', '默认', '设为默认档位'], ['zh-TW', '預設', '設為預設檔位'], ['zh-Hant', '預設', '設為預設檔位'],
+  ]) {
+    await language(lang)
+    assert.equal(button('Orbit $& ' + badge).getAttribute('aria-pressed'), 'true')
+    assert.notEqual(button(label).getAttribute('disabled'), null)
+  }
+  await language('en')
+  await click('Balanced')
+  state.respond = () => ({ ...job('manual', 'queued'), provider_profile: 'balanced' })
+  await click('Generate preview')
+  assert.deepEqual(state.posts.at(-1), [base, { draft_id: draft.id, revision: 2, provider_profile: 'balanced' }])
+  assert.equal(storage.get('quya.providerProfile:a'), 'balanced')
+  const next = setup(t, [], options)
+  next.state.copies = () => list
+  next.state.respond = () => ({ ...job('auto', 'queued'), ...fastRef, provider_profile_name: 'Orbit $&' })
+  await next.render()
+  assert.equal(next.button('Orbit $& Default').getAttribute('aria-pressed'), 'true')
+  await next.click('Generate preview')
+  assert.deepEqual(next.state.posts, [[base, { draft_id: draft.id, revision: 2, ...fastRef }]])
+  assert.match(next.container.textContent, /Task profile · Orbit \$&/)
+})
+
+test('default profile clears on confirmed deletion without marking the fallback or sending a stale number', async t => {
+  const { render, state, click, button, container } = setup(t, [], { noPreview: true })
+  state.copies = () => ({ copies: [firstFast, secondFast], default_profile: fastRef })
+  state.respond = () => deletedFast
+  await render()
+  assert.equal(button('Fast (copy) Default').getAttribute('aria-pressed'), 'true')
+  await click('Delete copy')
+  assert.match(container.textContent, /without a default profile/)
+  await click('Confirm deletion')
+  assert.doesNotMatch(container.textContent, /Default|without a default profile|Could not/)
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  assert.equal(button('Set as default').getAttribute('disabled'), null)
+  state.respond = () => ({ ...job('fresh', 'queued'), provider_profile: 'fast' })
+  await click('Generate preview')
+  assert.deepEqual(state.posts, [[deletePath, fastRef], [base, {
+    draft_id: draft.id, revision: 2, provider_profile: 'fast',
+  }]])
+})
+
+test('default profile follows rename and stays on the original after duplicating and deleting a different copy', async t => {
+  const { render, state, click, button, container } = setup(t, [], { noPreview: true })
+  state.copies = () => ({ copies: [firstFast], default_profile: fastRef })
+  await render()
+  await click('Rename copy')
+  await enterCopyName(container, 'Orbit')
+  state.respond = () => namedFast('Orbit')
+  await click('Save name')
+  assert.equal(button('Orbit Default').getAttribute('aria-pressed'), 'true')
+  state.respond = () => secondFast
+  await click('Duplicate profile')
+  assert.equal(button('Orbit Default').getAttribute('aria-pressed'), 'false')
+  assert.equal(button('Fast (copy 2)').getAttribute('aria-pressed'), 'true')
+  await click('Delete copy')
+  assert.doesNotMatch(container.textContent, /without a default profile/)
+  state.respond = () => ({ ...deletedFast, provider_profile_copy: 2 })
+  await click('Confirm deletion')
+  assert.equal(button('Orbit Default').getAttribute('aria-pressed'), 'true')
+  assert.deepEqual(state.posts, [
+    [renamePath, { ...fastRef, name: 'Orbit' }], [duplicatePath, fastRef],
+    [deletePath, { ...fastRef, provider_profile_copy: 2 }],
+  ])
+})
+
+test('default profile never changes the frozen identity of a retry', async t => {
+  const failed = { ...job('current', 'failed'), ...fastRef, provider_profile_name: 'Original' }
+  const { render, state, click, button, container } = setup(t, [failed])
+  state.copies = () => ({ copies: [], default_profile: { provider_profile: 'high_quality' } })
+  await render()
+  assert.equal(button('High quality Default').getAttribute('aria-pressed'), 'true')
+  assert.match(container.textContent, /Task profile · Original/)
+  state.respond = () => ({ ...job('second', 'queued'), ...fastRef, provider_profile_name: 'Original' })
+  await click('Retry generation')
+  assert.deepEqual(state.posts, [[base, { draft_id: draft.id, revision: draft.revision, retry_of: 'current', ...fastRef }]])
+})
+
+test('default profile honors later choices during a slow list and a slow save', async t => {
+  const { render, state, click, button } = setup(t, [], { noPreview: true })
+  const load = Promise.withResolvers()
+  state.copies = () => load.promise
+  await render()
+  assert.notEqual(button('Generate preview').getAttribute('disabled'), null)
+  await click('High quality')
+  assert.equal(button('Generate preview').getAttribute('disabled'), null)
+  await act(async () => load.resolve({ copies: [firstFast], default_profile: fastRef }))
+  assert.equal(button('High quality').getAttribute('aria-pressed'), 'true')
+  assert.equal(button('Fast (copy) Default').getAttribute('aria-pressed'), 'false')
+  const save = Promise.withResolvers()
+  state.respond = () => save.promise
+  await click('Set as default')
+  assert.notEqual(button('Setting default…').getAttribute('disabled'), null)
+  await click('Balanced')
+  await act(async () => save.resolve({ provider_profile: 'high_quality' }))
+  assert.equal(button('Balanced').getAttribute('aria-pressed'), 'true')
+  assert.equal(button('High quality Default').getAttribute('aria-pressed'), 'false')
+  assert.deepEqual(state.posts, [[defaultPath, { provider_profile: 'high_quality' }]])
+})
+
+test('default profile ignores mismatched receipts, reloads read-only and preserves later manual choices', async t => {
+  const { render, state, click, button, container } = setup(t, [], { noPreview: true })
+  const list = { copies: [firstFast, secondFast], default_profile: { provider_profile: 'balanced' } }
+  state.copies = () => list
+  state.respond = () => ({ ...fastRef, provider_profile_copy: 2 })
+  await render()
+  await click('Fast (copy)')
+  await click('Set as default')
+  assert.match(container.textContent, /Could not confirm the default/)
+  assert.equal(button('Balanced Default').getAttribute('aria-pressed'), 'false')
+  await click('High quality')
+  list.default_profile = fastRef
+  await click('Reload copies')
+  assert.equal(button('Fast (copy) Default').getAttribute('aria-pressed'), 'false')
+  assert.equal(button('High quality').getAttribute('aria-pressed'), 'true')
+  assert.deepEqual(state.posts, [[defaultPath, fastRef]])
+})
+
+test('default profile and outstanding requests are isolated across account switches with matching ordinals', async t => {
+  const options = { noPreview: true, accountId: 'a' }
+  const { render, state, click, button, container } = setup(t, [], options)
+  state.copies = () => ({ copies: [namedFast('Orbit A')], default_profile: fastRef })
+  const pending = Promise.withResolvers()
+  state.respond = () => pending.promise
+  await render()
+  await click('Fast')
+  await click('Set as default')
+  options.accountId = 'b'
+  state.copies = () => ({ copies: [namedFast('Orbit B')] })
+  await render()
+  await act(async () => pending.resolve({ provider_profile: 'fast' }))
+  assert.doesNotMatch(container.textContent, /Orbit A|Default|New previews will use/)
+  assert.equal(button('Balanced').getAttribute('aria-pressed'), 'true')
+  assert.equal(button('Orbit B').getAttribute('aria-pressed'), 'false')
+})
+
+test('default profile rejects unconfirmed copy references and accepts a repair from an older list', async t => {
+  const { render, state, click, container, button } = setup(t, [], { noPreview: true })
+  state.copies = () => ({ copies: [secondFast], default_profile: fastRef })
+  await render()
+  assert.match(container.textContent, /Saved copies are unavailable/)
+  assert.notEqual(button('Set as default').getAttribute('disabled'), null)
+  state.copies = () => [firstFast]
+  await click('Reload copies')
+  assert.equal(button('Fast (copy)').getAttribute('aria-pressed'), 'false')
+  assert.equal(button('Set as default').getAttribute('disabled'), null)
+  assert.deepEqual(state.posts, [])
+})
+
 test('delete copy requires a second action, supports cancellation and dismisses when the choice changes', async t => {
   const { render, state, container, click, button, language } = setup(t, [], { noPreview: true })
   state.copies = () => [namedFast('Night $&'), secondFast]
@@ -2585,6 +2759,91 @@ function ProfileWorkspace({ setSession = assert.fail }) {
   const api = useWorkspaceApi({ session: {}, setSession })
   return h(GenerationPanel, { api, draft: { ...draft, generation_id: null }, dirty: false, onVersion: assert.fail })
 }
+
+test('default profile requires HTTP 200 and reconciles an unavailable copy without repeating the write', async t => {
+  const { render, click, container, button } = mount(t)
+  let status = 202
+  let missing = false
+  const writes = []
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === providerStatusPath) return Response.json(providerSnapshot)
+    if (path === historyPath) return Response.json([])
+    if (path === queuePath) return Response.json(accountQueue([]))
+    if (path === copiesPath) return Response.json({ copies: missing ? [] : [firstFast] })
+    writes.push([path, options.method, options.redirect, JSON.parse(options.body)])
+    const code = missing ? 'profile_copy_not_found' : 'not_found'
+    return Response.json(status === 404 ? { error: { code } } : fastRef, { status })
+  })
+  await render(h(ProfileWorkspace))
+  await click('Fast (copy)')
+  await click('Set as default')
+  assert.match(container.textContent, /Could not confirm the default/)
+  assert.equal(button('Fast (copy)').getAttribute('aria-pressed'), 'true')
+  await click('Reload copies')
+  status = 404
+  await click('Set as default')
+  assert.match(container.textContent, /Could not confirm the default/)
+  assert.equal(button('Fast (copy)').getAttribute('aria-pressed'), 'true')
+  await click('Reload copies')
+  missing = true
+  await click('Set as default')
+  assert.match(container.textContent, /not found in your account/)
+  assert.doesNotMatch(container.textContent, /Fast \(copy\)/)
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  await click('Reload copies')
+  assert.doesNotMatch(container.textContent, /Fast \(copy\)|not found in your account|Default/)
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  assert.deepEqual(writes, Array(3).fill([defaultPath, 'POST', 'error', fastRef]))
+})
+
+test('default profile keeps a later selection and the old badge when a missing copy is confirmed', async t => {
+  const { render, click, container, button } = mount(t)
+  const pending = Promise.withResolvers()
+  const writes = []
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === providerStatusPath) return Response.json(providerSnapshot)
+    if (path === historyPath) return Response.json([])
+    if (path === queuePath) return Response.json(accountQueue([]))
+    if (path === copiesPath) return Response.json({ copies: [firstFast, secondFast], default_profile: fastRef })
+    writes.push([path, JSON.parse(options.body)])
+    if (path === defaultPath) return pending.promise
+    return Response.json({ ...job('fresh', 'queued'), provider_profile: 'balanced' })
+  })
+  await render(h(ProfileWorkspace))
+  await click('Fast (copy 2)')
+  await click('Set as default')
+  await click('Balanced')
+  await act(async () => pending.resolve(Response.json({ error: { code: 'profile_copy_not_found' } }, { status: 404 })))
+  assert.match(container.textContent, /not found in your account/)
+  assert.doesNotMatch(container.textContent, /Fast \(copy 2\)/)
+  assert.equal(button('Fast (copy) Default').getAttribute('aria-pressed'), 'false')
+  assert.equal(button('Balanced').getAttribute('aria-pressed'), 'true')
+  await click('Generate preview')
+  assert.deepEqual(writes, [
+    [defaultPath, { ...fastRef, provider_profile_copy: 2 }],
+    [base, { draft_id: draft.id, revision: 2, provider_profile: 'balanced' }],
+  ])
+})
+
+test('default profile clears after a lost delete receipt and a complete read, without repeating the write', async t => {
+  const { render, state, click, button, container } = setup(t, [], { noPreview: true })
+  state.copies = () => ({ copies: [firstFast], default_profile: fastRef })
+  state.respond = () => { throw new TypeError('Lost receipt') }
+  await render()
+  await click('Delete copy')
+  await click('Confirm deletion')
+  assert.notEqual(button('Generate preview').getAttribute('disabled'), null)
+  state.copies = () => ({ copies: [], default_profile: fastRef })
+  await click('Reload copies')
+  assert.equal(button('Fast (copy) Default').getAttribute('aria-pressed'), 'true')
+  assert.notEqual(button('Generate preview').getAttribute('disabled'), null)
+  state.copies = () => ({ copies: [] })
+  await click('Reload copies')
+  assert.doesNotMatch(container.textContent, /Default|Fast \(copy\)/)
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  assert.equal(button('Generate preview').getAttribute('disabled'), null)
+  assert.deepEqual(state.posts, [[deletePath, fastRef]])
+})
 
 test('delete copy treats a generic 404 as unconfirmed and identifies the target after switching', async t => {
   const { render, click, container, button } = mount(t)
