@@ -11,10 +11,10 @@ use quya_server::{
     credits::CreditError,
     domain::JobStatus,
     generations::{
-        CancelQueuedGenerations, DuplicateProviderProfile, Generation, GenerationError,
-        GenerationHistory, GenerationQueue, ProviderProfileCopy, QueueCancellation, QueueRetry,
-        RenameProviderProfile, ReorderGeneration, RetryFailedGenerations, SetQueuePause,
-        SubmitGeneration,
+        CancelQueuedGenerations, DeleteProviderProfile, DeletedProviderProfile,
+        DuplicateProviderProfile, Generation, GenerationError, GenerationHistory, GenerationQueue,
+        ProviderProfileCopy, QueueCancellation, QueueRetry, RenameProviderProfile,
+        ReorderGeneration, RetryFailedGenerations, SetQueuePause, SubmitGeneration,
     },
 };
 
@@ -27,6 +27,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/provider-profiles/copies", get(profile_copies))
         .route("/provider-profiles/duplicate", post(duplicate_profile))
         .route("/provider-profiles/rename", post(rename_profile))
+        .route("/provider-profiles/delete", post(delete_profile))
         .route("/generations", post(submit))
         .route("/generations/queue", get(queue))
         .route("/generations/queue/pause", post(set_pause))
@@ -46,6 +47,11 @@ impl From<GenerationError> for ApiError {
             GenerationError::Database(e) => e.into(),
             GenerationError::InvalidProfileCopy => Self::bad_request(
                 "Invalid profile copy number / 配置副本编号无效 / 設定副本編號無效",
+            ),
+            GenerationError::ProfileCopyNotFound => Self::new(
+                StatusCode::NOT_FOUND,
+                "profile_copy_not_found",
+                "Profile copy not found in this account. / 当前账户下无此档位副本。 / 目前帳號下無此檔位副本。",
             ),
             GenerationError::InvalidProfileName => Self::bad_request(
                 "Use 1–40 characters on one line after trimming. / 去掉首尾空白后请输入 1～40 个字符，限单行。 / 去除首尾空白後請輸入 1～40 個字元，限單行。",
@@ -128,6 +134,18 @@ pub(super) async fn rename_profile(
     payload: Payload<RenameProviderProfile>,
 ) -> Result<Json<ProviderProfileCopy>, ApiError> {
     Ok(Json(repo.rename_provider_profile(body(payload)?).await?))
+}
+
+/// Delete a copy in the caller's account. Job snapshots are independent.
+#[utoipa::path(post, path = "/provider-profiles/delete", request_body = DeleteProviderProfile,
+    responses((status = 200, body = DeletedProviderProfile), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn delete_profile(
+    Session(repo): Session,
+    payload: Payload<DeleteProviderProfile>,
+) -> Result<Json<DeletedProviderProfile>, ApiError> {
+    Ok(Json(repo.delete_provider_profile(body(payload)?).await?))
 }
 
 /// Reserve 5 credits for a saved revision. 重复请求返回同一任务。

@@ -191,6 +191,11 @@ const historyTranslations = {
     invalidProfileName: 'Enter 1–40 characters on one line after trimming spaces.',
     profileNameTaken: 'This name is taken or reserved. Choose a different name.',
     renameFailed: 'Could not confirm the new name. Reload copies to check what was saved.',
+    deleteProfile: 'Delete copy', confirmDeleteProfile: 'Confirm deletion', cancelDeleteProfile: 'Cancel',
+    deleteProfilePrompt: 'Permanently delete “{name}”? Submitted previews and their history will keep this profile.',
+    deletingProfile: 'Deleting…', profileDeleted: 'Deleted “{name}”.',
+    deleteProfileFailed: 'Could not confirm deletion. Reload copies to check whether the copy is still available.',
+    profileCopyMissing: 'This copy was not found in your account. Reload copies to update the list.',
     copySuffix: ' (copy)', numberedCopySuffix: ' (copy {number})',
     profileCreated: 'Created {name}.', duplicateFailed: 'Could not confirm the copy. Reload copies before trying again.',
     loadingCopies: 'Loading saved copies…',
@@ -268,6 +273,11 @@ const historyTranslations = {
     invalidProfileName: '去除首尾空白后请输入 1～40 个字符，限单行。',
     profileNameTaken: '此名称已被使用或为保留名称，请换一个名称。',
     renameFailed: '无法确认新名称。请重新加载副本，查看保存结果。',
+    deleteProfile: '删除副本', confirmDeleteProfile: '确认删除', cancelDeleteProfile: '取消',
+    deleteProfilePrompt: '确定要永久删除「{name}」吗？已提交的试听任务和历史记录会保留原档位。',
+    deletingProfile: '正在删除…', profileDeleted: '已删除「{name}」。',
+    deleteProfileFailed: '无法确认是否已删除。请重新加载副本，查看该副本是否仍在列表中。',
+    profileCopyMissing: '当前账户下找不到此副本。请重新加载副本以更新列表。',
     copySuffix: '（副本）', numberedCopySuffix: '（副本 {number}）',
     profileCreated: '已创建「{name}」。', duplicateFailed: '无法确认是否已复制。请先重新加载副本，再决定是否重试。',
     loadingCopies: '正在加载副本…',
@@ -344,6 +354,11 @@ const historyTranslations = {
     invalidProfileName: '去除首尾空白後請輸入 1～40 個字元，限單行。',
     profileNameTaken: '此名稱已被使用或為保留名稱，請換個名稱。',
     renameFailed: '無法確認新名稱。請重新載入副本，查看儲存結果。',
+    deleteProfile: '刪除副本', confirmDeleteProfile: '確認刪除', cancelDeleteProfile: '取消',
+    deleteProfilePrompt: '確定要永久刪除「{name}」嗎？已提交的試聽任務和歷史紀錄會保留原檔位。',
+    deletingProfile: '正在刪除…', profileDeleted: '已刪除「{name}」。',
+    deleteProfileFailed: '無法確認是否已刪除。請重新載入副本，查看該副本是否仍在清單中。',
+    profileCopyMissing: '目前帳號下找不到此副本。請重新載入副本以更新清單。',
     copySuffix: '（副本）', numberedCopySuffix: '（副本 {number}）',
     profileCreated: '已建立「{name}」。', duplicateFailed: '無法確認是否已複製。請先重新載入副本，再決定是否重試。',
     loadingCopies: '正在載入副本…',
@@ -444,7 +459,10 @@ export function profileId(item: ProfileSelection) {
   return item.provider_profile_copy ? `${item.provider_profile}:${item.provider_profile_copy}` : item.provider_profile
 }
 
-// Names are display data. Duplicate and submit use only the stable reference.
+export const profileCopiesPath = '/api/provider-profiles/copies'
+export const deleteProfilePath = '/api/provider-profiles/delete'
+
+// Names are display data. Copy operations and submissions use the stable reference.
 export function profileReference({ provider_profile, provider_profile_copy }: ProfileSelection) {
   return { provider_profile, provider_profile_copy }
 }

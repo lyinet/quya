@@ -1,7 +1,10 @@
 //! One active mock preview per saved revision. Submission and completion each have
 //! one database commit, with the existing leased queue between them.
 mod profiles;
-pub use profiles::{DuplicateProviderProfile, ProviderProfileCopy, RenameProviderProfile};
+pub use profiles::{
+    DeleteProviderProfile, DeletedProviderProfile, DuplicateProviderProfile, ProviderProfileCopy,
+    RenameProviderProfile,
+};
 
 use std::collections::BTreeMap;
 
@@ -207,6 +210,8 @@ pub enum GenerationError {
     Credit(#[from] CreditError),
     #[error("Invalid provider profile copy number")]
     InvalidProfileCopy,
+    #[error("Profile copy not found in this account")]
+    ProfileCopyNotFound,
     #[error("Invalid provider profile name")]
     InvalidProfileName,
     #[error("Provider profile name taken or reserved")]

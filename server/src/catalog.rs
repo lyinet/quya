@@ -549,6 +549,7 @@ impl Modify for BearerAuth {
         blind_results, record_blind_result, clear_blind_results,
         drafts::list, drafts::detail, drafts::save, drafts::reuse, drafts::release_sheet, drafts::lyric_pair,
         generations::profile_copies, generations::duplicate_profile, generations::rename_profile,
+        generations::delete_profile,
         generations::submit, generations::queue, generations::set_pause, generations::cancel_all, generations::retry_failed, generations::cancel,
         generations::reorder, generations::replay, generations::history,
         generations::detail, generations::audio,

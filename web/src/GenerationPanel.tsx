@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useEffectEvent, useRef, useState } from 'react'
-import { ProfilePicker, useProviderProfiles } from './ProviderProfiles'
+import { ProfileAccount, ProfilePicker, useProviderProfiles } from './ProviderProfiles'
 import { AudioPreview } from './AudioPreview'
 import { Load, useAction } from './WorkspaceApi'
 import type { RequestApi, ServerTimeSample } from './WorkspaceApi'
@@ -28,12 +28,15 @@ type Props = {
 
 export function GenerationPanel(props: Props) {
   const t = useText()
+  // Copy numbers can collide across accounts. Drop pending confirmations,
+  // requests and cached job details when the same panel changes owners.
+  const account = useContext(ProfileAccount)
   const { generation_id: id, revision } = props.draft
   const matchesDraft = useCallback((value: unknown): value is Generation =>
     isGenerationSnapshot(value) && value.id === id && value.revision === revision, [id, revision])
-  if (!id) return <Preview {...props} />
+  if (!id) return <Preview key={account} {...props} />
   return (
-    <Load<Generation> key={id} api={props.api} url={`/api/generations/${id}`} validate={matchesDraft}
+    <Load<Generation> key={`${account}:${id}`} api={props.api} url={`/api/generations/${id}`} validate={matchesDraft}
       loading={t('Loading preview…', '正在读取试听…')}>
       {job => <Preview {...props} initial={job} />}
     </Load>
@@ -531,6 +534,8 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
 
   const { account, pauseSnapshot } = queue
   const paused = pauseSnapshot?.paused === true
+  // Retries use a job snapshot, so only fresh previews depend on the live copy.
+  const submitDisabled = busy || dirty || (!job && profiles.selectedPendingDeletion)
   const submitting = busy && !command
   const retrying = submitting || (pending?.kind === 'retry' && pending.id === job?.id)
   const cancellingAll = busy && command === 'cancelAll'
@@ -591,10 +596,10 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
       </button>}
       {!queue.replacement && (!job || job.status === 'failed' || job.status === 'cancelled') && (
         <div className="generation-submit" lang={lang}>
-          <button type="button" className="primary-button" disabled={busy || dirty} onClick={() => submit()}>
+          <button type="button" className="primary-button" disabled={submitDisabled} onClick={() => submit()}>
             {!job ? copy.generate : retrying ? copy.retrying : job.status === 'failed' ? copy.retryGeneration : copy.resubmit}
           </button>
-          {!job && <button type="button" className="secondary-button" disabled={busy || dirty} onClick={() => submit(true)}>
+          {!job && <button type="button" className="secondary-button" disabled={submitDisabled} onClick={() => submit(true)}>
             {copy.simulateFailure}
           </button>}
         </div>

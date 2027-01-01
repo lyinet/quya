@@ -23,6 +23,7 @@ use crate::{ApiDoc, AppState, OpenApi, app_with_state, issue_token};
 
 const COPIES: &str = "/api/provider-profiles/copies";
 const RENAME: &str = "/api/provider-profiles/rename";
+const DELETE_COPY: &str = "/api/provider-profiles/delete";
 const DUPLICATE: &str = "/api/provider-profiles/duplicate";
 const POST: &str = "/api/generations";
 const QUEUE: &str = "/api/generations/queue";
@@ -1471,6 +1472,21 @@ async fn rename_requires_a_session_before_processing_the_copy() {
 }
 
 #[tokio::test]
+async fn delete_requires_a_session_and_reports_a_missing_copy() {
+    use quya_server::generations::GenerationError;
+
+    let app = app_with_state(AppState::unconfigured());
+    let body = json!({"provider_profile":"fast","provider_profile_copy":1});
+    request(&app, "", DELETE_COPY, Some(body), S::UNAUTHORIZED).await;
+    request(&app, "", DELETE_COPY, Some(json!({})), S::UNAUTHORIZED).await;
+    let missing = crate::ApiError::from(GenerationError::ProfileCopyNotFound);
+    assert_eq!(
+        (missing.status, missing.code),
+        (S::NOT_FOUND, "profile_copy_not_found")
+    );
+}
+
+#[tokio::test]
 async fn duplicate_simulation_tiers_are_private_and_frozen() {
     with_database(|db| async move {
         let owner = user(&db).await;
@@ -1537,12 +1553,36 @@ async fn duplicate_simulation_tiers_are_private_and_frozen() {
         assert_eq!(job["provider_profile_name"], "夜曲 🎧");
         let mut change = rename;
         change["name"] = json!("Sunrise");
-        request(&app, &a, RENAME, Some(change), S::OK).await;
+        request(&app, &a, RENAME, Some(change.clone()), S::OK).await;
         let detail = format!("{POST}/{}", job["id"].as_str().unwrap());
         assert_eq!(request(&app, &a, &detail, None, S::OK).await["provider_profile_name"], "夜曲 🎧");
         let copies = request(&app, &a, COPIES, None, S::OK).await;
         assert_eq!(copies[0]["name"], "Balanced (copy)");
         assert_eq!(copies[2]["name"], "Sunrise");
+        let target = json!({"provider_profile":"fast","provider_profile_copy":2});
+        for invalid in [
+            json!({"provider_profile":"fast"}),
+            json!({"provider_profile":"fast","provider_profile_copy":0}),
+            json!({"provider_profile":"fast","provider_profile_copy":-1}),
+            json!({"provider_profile":"fast","provider_profile_copy":2,"user_id":owner}),
+        ] {
+            request(&app, &a, DELETE_COPY, Some(invalid), S::BAD_REQUEST).await;
+        }
+        request(&app, &b, DELETE_COPY, Some(target.clone()), S::NOT_FOUND).await;
+        assert_eq!(request(&app, &a, COPIES, None, S::OK).await, copies);
+        assert_eq!(request(&app, &a, DELETE_COPY, Some(target.clone()), S::OK).await,
+            json!({"provider_profile":"fast","provider_profile_copy":2,"deleted":true}));
+        assert_eq!(request(&app, &a, COPIES, None, S::OK).await, json!([copies[0], first]));
+        request(&app, &a, RENAME, Some(change), S::NOT_FOUND).await;
+        request(&app, &a, DUPLICATE, Some(target.clone()), S::NOT_FOUND).await;
+        let fresh = request(&app, &a, DUPLICATE, Some(json!({"provider_profile":"fast"})), S::CREATED).await;
+        assert_eq!(fresh["provider_profile_copy"], 3);
+        request(&app, &a, DELETE_COPY, Some(target), S::NOT_FOUND).await;
+        assert_eq!(request(&app, &a, &detail, None, S::OK).await["provider_profile_name"], "夜曲 🎧");
+        let another = Uuid::new_v4();
+        save(&app, &a, &format!("/api/drafts/{another}"), &start(&app, &a).await, S::OK).await;
+        body["draft_id"] = json!(another);
+        request(&app, &a, POST, Some(body), S::NOT_FOUND).await;
         let path = format!("{POST}/{}/cancel", job["id"].as_str().unwrap());
         request_with_method(&app, &a, "POST", &path, None, S::OK).await;
         // The saved snapshot wins over a different choice on the retry request.
@@ -1706,6 +1746,26 @@ fn generation_endpoints_document_access_and_media() {
             .len(),
         4
     );
+    let delete = &doc["paths"][DELETE_COPY]["post"];
+    assert_eq!(
+        delete["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/DeleteProviderProfile"
+    );
+    assert_eq!(
+        delete["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/DeletedProviderProfile"
+    );
+    for code in ["400", "401", "404"] {
+        assert!(delete["responses"][code].is_object());
+    }
+    let reference = &schemas["DeleteProviderProfile"];
+    assert_eq!(reference["properties"].as_object().unwrap().len(), 2);
+    assert!(
+        reference["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("provider_profile_copy"))
+    );
     let rename = &doc["paths"][RENAME]["post"];
     assert_eq!(
         rename["requestBody"]["content"]["application/json"]["schema"]["$ref"],
@@ -1742,6 +1802,7 @@ fn generation_endpoints_document_access_and_media() {
         "Generation",
         "GenerationHistory",
         "DuplicateProviderProfile",
+        "DeleteProviderProfile",
         "RenameProviderProfile",
         "ProviderProfileCopy",
     ] {
@@ -1781,6 +1842,7 @@ fn generation_endpoints_document_access_and_media() {
         (COPIES, "get", "200", "application/json"),
         (DUPLICATE, "post", "201", "application/json"),
         (RENAME, "post", "200", "application/json"),
+        (DELETE_COPY, "post", "200", "application/json"),
         (POST, "post", "202", "application/json"),
         (QUEUE, "get", "200", "application/json"),
         (PAUSE, "post", "200", "application/json"),

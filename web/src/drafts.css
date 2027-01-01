@@ -120,6 +120,8 @@
 .generation-profiles button { max-width: 100%; padding: .45rem .8rem; font-size: .85rem; white-space: normal; }
 .generation-profiles, .generation-task-profile { overflow-wrap: anywhere; }
 .generation-profiles .profile-rename { align-items: end; }
+.generation-profiles .profile-delete { padding: .65rem; border: 1px solid var(--focus-ink); border-radius: .6rem; }
+.generation-profiles .profile-delete p { flex-basis: 100%; color: inherit; }
 .profile-rename label { display: grid; gap: .25rem; flex: 1 1 14rem; min-width: 0; font-size: .85rem; }
 .profile-rename input { width: 100%; min-width: 0; padding: .45rem .65rem; font: inherit; }
 .generation-profiles button[aria-pressed="true"] {

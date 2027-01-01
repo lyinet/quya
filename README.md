@@ -198,6 +198,14 @@ After a move or automatic resume, **Waiting for an updated queue position…** m
 
 調整順序或自動恢復後，「正在等待排隊位置更新…」表示該任務的排位尚未確認。排位更新後才能再次調整順序，網頁不會自動重送調整請求。
 
+**S38 · [Delete a profile copy / 删除档位副本 / 刪除檔位副本](docs/development.md#s38)**
+
+In **Music preview**, select a copy you own and click **Delete copy**. Check the name, then choose **Confirm deletion** or **Cancel**. Deletion permanently removes the copy from the list and picker. If it was still selected, the picker returns to the matching built-in profile. Any later selection takes priority. Submitted jobs, history, retries and replays keep the original profile and name. If the result is unclear, click **Reload copies** to check the list without repeating the deletion.
+
+在「音乐试听」中选中当前账户的副本，点击「删除副本」。核对名称后点击「确认删除」或「取消」。删除后无法恢复，副本会从列表和选择器中消失。若删除时仍选中该副本，选择器会回退到对应的内置档位。若已切换档位，则保留新选择。已提交任务、历史、重试和复刻保留原档位和名称。若结果不明确，点击「重新加载副本」只会读取列表，不会再次删除。
+
+在「音樂試聽」中選取目前帳號的副本，按「刪除副本」。核對名稱後按「確認刪除」或「取消」。刪除後無法復原，副本會從清單和選擇器中消失。若刪除時仍選取該副本，選擇器會回到對應的內建檔位。若已切換檔位，則保留新選擇。已提交的任務、歷史紀錄、重試和復刻保留原檔位和名稱。若結果不明確，按「重新載入副本」只會讀取清單，不會再次刪除。
+
 **S37 · [Rename a profile copy / 重命名档位副本 / 重新命名檔位副本](docs/development.md#s37)**
 
 In **Music preview**, select a copy from your account and click **Rename copy**. Built-in profiles have fixed names. Enter a name and click **Save name** or press Enter. Press Esc to cancel. After trimming leading and trailing whitespace, the name must fit on one line and contain 1–40 Unicode code points. Names are case-sensitive and must be unique across all tiers in your account. The new name applies to future previews. Submitted tasks, history, retries and replays keep the original label. Renaming costs no credits and leaves simulated processing time unchanged. If you miss the confirmation, click **Reload copies** to check the result without submitting again.

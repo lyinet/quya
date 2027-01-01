@@ -26,6 +26,22 @@ pub struct RenameProviderProfile {
     name: String,
 }
 
+/// A built-in has no copy number and cannot be deleted.
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteProviderProfile {
+    provider_profile: ProviderProfile,
+    #[schema(minimum = 1)]
+    provider_profile_copy: i32,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct DeletedProviderProfile {
+    #[serde(flatten)]
+    reference: DeleteProviderProfile,
+    deleted: bool,
+}
+
 fn checked_name(input: &str) -> Result<&str, GenerationError> {
     let name = input.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
     if name.is_empty()
@@ -156,6 +172,32 @@ impl Workspace {
             .named_copy(input.provider_profile_copy, Some(saved)))
     }
 
+    pub async fn delete_provider_profile(
+        &self,
+        reference: DeleteProviderProfile,
+    ) -> Result<DeletedProviderProfile, GenerationError> {
+        if reference.provider_profile_copy < 1 {
+            return Err(GenerationError::InvalidProfileCopy);
+        }
+        // A single scoped write. Existing jobs read their own params, never this row.
+        let result = sqlx::query(
+            "DELETE FROM provider_profile_copies
+             WHERE user_id = $1 AND provider_profile = $2 AND copy_number = $3",
+        )
+        .bind(self.user_id)
+        .bind(reference.provider_profile.key())
+        .bind(reference.provider_profile_copy)
+        .execute(&self.db)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(GenerationError::ProfileCopyNotFound);
+        }
+        Ok(DeletedProviderProfile {
+            reference,
+            deleted: true,
+        })
+    }
+
     pub(super) async fn require_profile_copy(
         &self,
         conn: &mut PgConnection,
@@ -186,21 +228,27 @@ impl Workspace {
         if let Some(number) = source.provider_profile_copy {
             self.require_profile_copy(&mut tx, tier, number).await?;
         }
-        // Serialize naming per account, including the first copy when no copy
-        // row exists yet. A copy of a copy uses the same base name and sequence.
-        sqlx::query("SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE")
-            .bind(self.user_id)
-            .fetch_one(&mut *tx)
-            .await?;
-        let next = sqlx::query_scalar(
-            "INSERT INTO provider_profile_copies (user_id, provider_profile, copy_number)
-             SELECT $1, $2, COALESCE(MAX(copy_number), 0) + 1
-             FROM provider_profile_copies WHERE user_id = $1 AND provider_profile = $2
-             RETURNING copy_number",
+        // The upsert serializes allocation per owner and tier, including the
+        // first copy. Deleting a copy never rolls its number back.
+        let next: i32 = sqlx::query_scalar(
+            "INSERT INTO provider_profile_counters (user_id, provider_profile, last_number)
+             VALUES ($1, $2, 1)
+             ON CONFLICT (user_id, provider_profile) DO UPDATE
+             SET last_number = provider_profile_counters.last_number + 1
+             RETURNING last_number",
         )
         .bind(self.user_id)
         .bind(tier.key())
         .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO provider_profile_copies (user_id, provider_profile, copy_number)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(self.user_id)
+        .bind(tier.key())
+        .bind(next)
+        .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(tier.named_copy(next, None))
@@ -292,6 +340,35 @@ mod tests {
             "simulate_failure",
             "renamed",
         ] {
+            let mut invalid = body.clone();
+            invalid[key] = json!(null);
+            assert!(parse(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn delete_requires_an_exact_copy_reference_and_confirms_its_identity() {
+        let parse = serde_json::from_value::<DeleteProviderProfile>;
+        let body = json!({"provider_profile":"fast", "provider_profile_copy":2});
+        let reference = parse(body.clone()).unwrap();
+        assert_eq!(
+            json!(DeletedProviderProfile {
+                reference,
+                deleted: true
+            }),
+            json!({"provider_profile":"fast", "provider_profile_copy":2, "deleted":true})
+        );
+        for invalid in [
+            json!({"provider_profile":"fast"}),
+            json!({"provider_profile_copy":1}),
+            json!({"provider_profile":"unknown","provider_profile_copy":1}),
+            json!({"provider_profile":"fast","provider_profile_copy":null}),
+            json!({"provider_profile":"fast","provider_profile_copy":1.5}),
+            json!({"provider_profile":"fast","provider_profile_copy":"1"}),
+        ] {
+            assert!(parse(invalid).is_err());
+        }
+        for key in ["user_id", "name", "deleted", "renamed"] {
             let mut invalid = body.clone();
             invalid[key] = json!(null);
             assert!(parse(invalid).is_err());

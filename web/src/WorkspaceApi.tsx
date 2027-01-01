@@ -4,7 +4,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { apiError, clearSession, refreshSession } from './auth'
 import type { AuthSession } from './auth'
-import { cancelAllQueuedPath, queuePausePath, retryFailedPath } from './generations'
+import { cancelAllQueuedPath, deleteProfilePath, profileCopiesPath, queuePausePath, retryFailedPath } from './generations'
 
 export type ServerTimeSample = { utc: number, receivedAt: number }
 type ApiOptions = RequestInit & {
@@ -56,6 +56,10 @@ export function useWorkspaceApi({ session, setSession }: {
       const next = await refreshSession(session, options.signal)
       if (next) {
         setSession(next)
+        // A deletion always needs fresh user confirmation, even after session renewal.
+        if (url === deleteProfilePath) {
+          throw new RequestError('Reload copies to check the list.', '请重新加载副本以核对列表。', 401)
+        }
         response = await send(next)
       }
       if (response.status === 401) {
@@ -79,8 +83,15 @@ export function useWorkspaceApi({ session, setSession }: {
         throw new RequestError('The draft, direction or source has changed. Copy your edits before reopening the draft or choosing the source again.',
           '草稿、方向或来源已更新。请先复制修改内容，再重新打开草稿或重新选择来源。')
       }
-      if (response.status === 404) throw new RequestError('This item is unavailable.', '该内容不存在或无法访问。')
+      if (response.status === 404) {
+        const detail = url === deleteProfilePath ? await response.json().catch(() => null) : undefined
+        throw new RequestError('This item is unavailable.', '该内容不存在或无法访问。', response.status, detail?.error?.code)
+      }
       throw new RequestError('Request failed. Check your input and try again.', await apiError(response), response.status)
+    }
+    // Neither an accepted request nor a partial list proves that a copy is gone.
+    if ((url === deleteProfilePath || url === profileCopiesPath) && response.status !== 200) {
+      throw new TypeError('Incomplete profile response')
     }
     if (onServerTime) {
       // The body may arrive much later than the response headers.

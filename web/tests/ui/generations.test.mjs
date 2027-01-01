@@ -10,6 +10,7 @@ const retryFailedPath = queuePath + '/retry-failed'
 const copiesPath = '/api/provider-profiles/copies'
 const duplicatePath = '/api/provider-profiles/duplicate'
 const renamePath = '/api/provider-profiles/rename'
+const deletePath = '/api/provider-profiles/delete'
 const providerStatusPath = '/api/providers/status'
 const providerSnapshot = {
   revision: 1,
@@ -2242,6 +2243,455 @@ const secondFast = { provider_profile: 'fast', provider_profile_copy: 2, name: '
 
 const fastRef = { provider_profile: 'fast', provider_profile_copy: 1 }
 const namedFast = name => ({ ...fastRef, name, renamed: true })
+const deletedFast = { ...fastRef, deleted: true }
+
+test('delete copy requires a second action, supports cancellation and dismisses when the choice changes', async t => {
+  const { render, state, container, click, button, language } = setup(t, [], { noPreview: true })
+  state.copies = () => [namedFast('Night $&'), secondFast]
+  const present = text => container.findAll('BUTTON').some(b => b.textContent === text)
+  await render()
+  for (const tier of ['Balanced', 'Fast', 'High quality']) {
+    await click(tier)
+    assert.equal(present('Delete copy'), false)
+  }
+  await click('Night $&')
+  await click('Delete copy')
+  assert.match(container.textContent, /Permanently delete “Night \$&”\?/)
+  assert.notEqual(button('Duplicate profile').getAttribute('disabled'), null)
+  assert.equal(present('Rename copy'), false)
+  await click('Cancel')
+  assert.equal(present('Confirm deletion'), false)
+  await click('Delete copy')
+  await act(async () => button('Confirm deletion').emit('keydown', { key: 'Escape' }))
+  assert.equal(present('Confirm deletion'), false)
+  await click('Delete copy')
+  await click('Fast (copy 2)')
+  assert.equal(present('Confirm deletion'), false)
+  await click('Rename copy')
+  assert.equal(present('Delete copy'), false)
+  await click('Cancel')
+  await language('zh')
+  await click('删除副本')
+  assert.match(container.textContent, /确定要永久删除「快速（副本 2）」/)
+  await language('zh-Hant')
+  assert.match(container.textContent, /確定要永久刪除「快速（副本 2）」/)
+  await click('取消')
+  assert.equal(button('刪除副本').getAttribute('disabled'), null)
+  assert.deepEqual(state.posts, [])
+})
+
+test('delete copy removes only its reference, persists the matching built-in and submits without the number', async t => {
+  const storage = profileStorage(t, 'balanced')
+  storage.set('quya.providerProfile:b', 'fast:1')
+  const { render, state, container, click, button, language } = setup(t, [], { noPreview: true, accountId: 'a' })
+  state.copies = () => [namedFast('Moon $&'), secondFast, { ...namedFast('Day'), provider_profile: 'balanced' }]
+  state.respond = () => deletedFast
+  await render()
+  await click('Moon $&')
+  await click('Delete copy')
+  assert.deepEqual(state.posts, [])
+  await click('Confirm deletion')
+  assert.match(container.textContent, /Deleted “Moon \$&”\./)
+  assert.equal(container.findAll('BUTTON').some(b => ['Moon $&', 'Delete copy'].includes(b.textContent)), false)
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  for (const label of ['Fast (copy 2)', 'Day']) assert.equal(button(label).getAttribute('aria-pressed'), 'false')
+  assert.equal(storage.get('quya.providerProfile:a'), 'fast')
+  assert.equal(storage.get('quya.providerProfile:b'), 'fast:1')
+  assert.equal(storage.get('quya.providerProfile'), 'balanced')
+  await language('zh')
+  assert.match(container.textContent, /已删除「Moon \$&」。/)
+  await language('zh-TW')
+  assert.match(container.textContent, /已刪除「Moon \$&」。/)
+  state.respond = () => ({ ...job('fresh', 'queued'), provider_profile: 'fast' })
+  await click('生成試聽')
+  assert.deepEqual(state.posts, [
+    [deletePath, fastRef], [base, { draft_id: draft.id, revision: 2, provider_profile: 'fast' }],
+  ])
+})
+
+test('delete copy ignores double confirmation and a late receipt respects a later choice and other accounts', async t => {
+  const pending = Promise.withResolvers()
+  const storage = profileStorage(t)
+  const a = setup(t, [], { noPreview: true, accountId: 'a' })
+  a.state.copies = () => [firstFast, secondFast]
+  a.state.respond = () => pending.promise
+  await a.render()
+  await a.click('Fast (copy)')
+  await a.click('Delete copy')
+  const confirm = a.button('Confirm deletion')
+  await act(async () => { confirm.emit('click'); confirm.emit('click') })
+  assert.notEqual(a.button('Deleting…').getAttribute('disabled'), null)
+  await a.click('Fast (copy 2)')
+  const b = setup(t, [], { noPreview: true, accountId: 'b' })
+  b.state.copies = () => [firstFast]
+  await b.render()
+  await b.click('Fast (copy)')
+  await act(async () => pending.resolve(deletedFast))
+  assert.equal(a.button('Fast (copy 2)').getAttribute('aria-pressed'), 'true')
+  assert.equal(a.container.findAll('BUTTON').some(item => item.textContent === 'Fast (copy)'), false)
+  assert.equal(b.button('Fast (copy)').getAttribute('aria-pressed'), 'true')
+  assert.equal(storage.get('quya.providerProfile:a'), 'fast:2')
+  assert.equal(storage.get('quya.providerProfile:b'), 'fast:1')
+  assert.deepEqual(a.state.posts, [[deletePath, fastRef]])
+  assert.deepEqual(b.state.posts, [])
+})
+
+test('delete copy cannot carry an open confirmation or a pending receipt across accounts in one panel', async t => {
+  const storage = profileStorage(t)
+  const options = { noPreview: true, accountId: 'a' }
+  const { state, render, click, container, button } = setup(t, [], options)
+  const pending = Promise.withResolvers()
+  state.copies = () => [namedFast(options.accountId === 'a' ? 'First label' : 'Second label')]
+  state.respond = () => pending.promise
+  await render()
+  await click('First label')
+  await click('Delete copy')
+  options.accountId = 'b'
+  await render()
+  assert.doesNotMatch(container.textContent, /First label|Confirm deletion/)
+  assert.equal(button('Balanced').getAttribute('aria-pressed'), 'true')
+  await click('Second label')
+  assert.deepEqual(state.posts, [])
+  options.accountId = 'a'
+  await render()
+  assert.equal(button('First label').getAttribute('aria-pressed'), 'true')
+  await click('Delete copy')
+  await click('Confirm deletion')
+  options.accountId = 'b'
+  await render()
+  await act(async () => pending.resolve(deletedFast))
+  assert.doesNotMatch(container.textContent, /First label|Deleted|Reload copies/)
+  assert.equal(button('Second label').getAttribute('aria-pressed'), 'true')
+  assert.equal(storage.get('quya.providerProfile:b'), 'fast:1')
+  assert.deepEqual(state.posts, [[deletePath, fastRef]])
+})
+
+test('delete copy fallback does not overwrite a newer choice saved by another tab', async t => {
+  const storage = profileStorage(t)
+  const key = 'quya.providerProfile:a'
+  storage.set(key, 'fast:1')
+  const pending = Promise.withResolvers()
+  const { state, render, click, button } = setup(t, [], { noPreview: true, accountId: 'a' })
+  state.copies = () => [firstFast, secondFast]
+  state.respond = () => pending.promise
+  await render()
+  await click('Delete copy')
+  await click('Confirm deletion')
+  storage.set(key, 'fast:2')
+  await act(async () => pending.resolve(deletedFast))
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  assert.equal(storage.get(key), 'fast:2')
+  await click('Balanced')
+  assert.equal(storage.get(key), 'balanced')
+  assert.deepEqual(state.posts, [[deletePath, fastRef]])
+})
+
+test('delete copy rejects incomplete or mismatched receipts and checks the list before another confirmation', async t => {
+  const { render, state, container, click, button } = setup(t, [], { noPreview: true })
+  state.copies = () => [firstFast, secondFast]
+  await render()
+  await click('Fast (copy)')
+  const reads = []
+  state.copies = (_signal, method) => { reads.push(method); return [firstFast, secondFast] }
+  for (const response of [null, fastRef, { ...deletedFast, deleted: false },
+    { ...deletedFast, provider_profile: 'balanced' }, { ...deletedFast, provider_profile_copy: 2 },
+    { ...deletedFast, provider_profile_copy: '1' }]) {
+    state.respond = () => response
+    await click('Delete copy')
+    await click('Confirm deletion')
+    assert.match(container.textContent, /Could not confirm deletion/)
+    assert.equal(button('Fast (copy)').getAttribute('aria-pressed'), 'true')
+    assert.notEqual(button('Delete copy').getAttribute('disabled'), null)
+    assert.equal(reads.length, state.posts.length - 1)
+    await click('Reload copies')
+    assert.doesNotMatch(container.textContent, /Confirm deletion|Could not confirm deletion/)
+    assert.equal(button('Fast (copy)').getAttribute('aria-pressed'), 'true')
+    assert.equal(reads.length, state.posts.length)
+  }
+  assert.deepEqual(reads, Array(6).fill('GET'))
+  assert.deepEqual(state.posts, Array(6).fill([deletePath, fastRef]))
+})
+
+test('delete copy blocks fresh submissions only for the uncertain reference until a valid list arrives', async t => {
+  const pending = Promise.withResolvers()
+  const { render, state, click, button } = setup(t, [], { noPreview: true })
+  state.copies = () => [firstFast, secondFast]
+  state.respond = () => pending.promise
+  const check = blocked => {
+    for (const text of ['Generate preview', 'Simulate one failure']) {
+      assert.equal(button(text).getAttribute('disabled') !== null, blocked, text)
+    }
+  }
+  await render()
+  await click('Fast (copy)')
+  await click('Delete copy')
+  await click('Confirm deletion')
+  check(true)
+  await click('Fast (copy 2)')
+  check(false)
+  await click('Fast (copy)')
+  await act(async () => pending.reject(new TypeError()))
+  check(true)
+  state.copies = () => null
+  await click('Reload copies')
+  check(true)
+  await click('Balanced')
+  check(false)
+  await click('Fast (copy)')
+  state.copies = () => [firstFast]
+  await click('Reload copies')
+  check(false)
+  assert.equal(button('Fast (copy)').getAttribute('aria-pressed'), 'true')
+  assert.deepEqual(state.posts, [[deletePath, fastRef]])
+})
+
+test('delete copy in another tab clears a stale stored number only after the first confirmed list', async t => {
+  const storage = profileStorage(t)
+  storage.set('quya.providerProfile:a', 'high_quality:3')
+  const { render, state, button, click } = setup(t, [], { noPreview: true, accountId: 'a' })
+  state.copies = () => { throw new TypeError() }
+  await render()
+  assert.equal(storage.get('quya.providerProfile:a'), 'high_quality:3')
+  state.copies = () => [firstFast]
+  await click('Reload copies')
+  assert.equal(storage.get('quya.providerProfile:a'), 'high_quality')
+  assert.equal(button('High quality').getAttribute('aria-pressed'), 'true')
+  assert.deepEqual(state.posts, [])
+})
+
+test('delete copy recovers a lost response across a bad list and a valid GET without resending', async t => {
+  const storage = profileStorage(t, 'fast:1')
+  const { render, state, container, click, button, language } = setup(t, [], { noPreview: true })
+  state.copies = () => [firstFast]
+  state.respond = () => { throw new TypeError() }
+  await render()
+  const reads = []
+  state.copies = (_signal, method) => { reads.push(method); return [secondFast, secondFast] }
+  await language('zh')
+  await click('删除副本')
+  await click('确认删除')
+  assert.match(container.textContent, /无法确认是否已删除/)
+  assert.deepEqual(reads, [])
+  await language('zh-TW')
+  assert.match(container.textContent, /無法確認是否已刪除/)
+  await click('重新載入副本')
+  assert.match(container.textContent, /暫時無法載入副本/)
+  assert.equal(button('快速（副本）').getAttribute('aria-pressed'), 'true')
+  assert.equal(storage.get('quya.providerProfile'), 'fast:1')
+  state.copies = (_signal, method) => { reads.push(method); return [secondFast] }
+  await click('重新載入副本')
+  assert.equal(button('快速').getAttribute('aria-pressed'), 'true')
+  assert.equal(button('快速（副本 2）').getAttribute('aria-pressed'), 'false')
+  assert.equal(storage.get('quya.providerProfile'), 'fast')
+  assert.doesNotMatch(container.textContent, /無法確認|暫時無法|快速（副本）|重新載入副本/)
+  assert.deepEqual(reads, ['GET', 'GET'])
+  assert.deepEqual(state.posts, [[deletePath, fastRef]])
+})
+
+test('delete copy recovery honors a changed selection while the read is pending', async t => {
+  const storage = profileStorage(t, 'fast:1')
+  const pending = Promise.withResolvers()
+  const { render, state, click, button } = setup(t, [], { noPreview: true })
+  state.copies = () => [firstFast]
+  state.respond = () => { throw new TypeError() }
+  await render()
+  await click('Delete copy')
+  await click('Confirm deletion')
+  state.copies = () => pending.promise
+  await click('Reload copies')
+  await click('High quality')
+  await act(async () => pending.resolve([]))
+  assert.equal(button('High quality').getAttribute('aria-pressed'), 'true')
+  assert.equal(storage.get('quya.providerProfile'), 'high_quality')
+  assert.deepEqual(state.posts, [[deletePath, fastRef]])
+})
+
+test('delete copy during a queued preview keeps the stream, named snapshot and older numbered label', async t => {
+  const active = { ...job('current', 'queued'), ...fastRef, provider_profile_name: 'Dawn' }
+  const older = { ...job('old', 'succeeded', 1), ...fastRef, version_number: 2 }
+  const { render, state, click, container, button, language } = setup(t, [active, older])
+  state.copies = () => [namedFast('Noon')]
+  state.respond = () => deletedFast
+  await render()
+  const stream = state.streams.at(-1)
+  await click('Noon')
+  await click('Delete copy')
+  await click('Confirm deletion')
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  assert.equal(state.streams.at(-1), stream)
+  assert.equal(stream.signal.aborted, false)
+  await act(async () => stream.send({ job_id: 'current', status: 'running', attempts: 1 }))
+  assert.equal(container.findAll('PROGRESS')[0].getAttribute('value'), '2')
+  assert.match(container.textContent, /Task profile · Dawn/)
+  await language('zh-TW')
+  const [named, numbered] = container.findAll('ARTICLE')
+  assert.match(named.textContent, /模擬供應商 · Dawn/)
+  assert.match(numbered.textContent, /模擬供應商 · 快速（副本）/)
+  assert.doesNotMatch(numbered.textContent, /Dawn|Noon/)
+  assert.deepEqual(state.posts, [[deletePath, fastRef]])
+})
+
+test('delete copy keeps submitted snapshots in partial detail, history and retry', async t => {
+  const detail = { ...job('current', 'failed'), ...fastRef, error_code: 'simulated_failure' }
+  const row = { ...detail, provider_profile_name: 'Frozen' }
+  const { render, state, container, click, button } = setup(t, [row])
+  state.detail = () => detail
+  state.copies = () => [namedFast('Today')]
+  const pending = Promise.withResolvers()
+  state.respond = () => pending.promise
+  await render()
+  await click('Today')
+  await click('Delete copy')
+  await click('Confirm deletion')
+  assert.equal(button('Retry generation').getAttribute('disabled'), null)
+  await act(async () => pending.resolve(deletedFast))
+  assert.match(container.textContent, /Task profile · Frozen/)
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Frozen/)
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  state.respond = () => {
+    state.rows = [{ ...job('retry', 'queued'), ...fastRef, provider_profile_name: 'Frozen' }, row]
+    return state.rows[0]
+  }
+  await click('Retry generation')
+  assert.deepEqual(state.posts, [
+    [deletePath, fastRef], [base, { draft_id: draft.id, revision: 2, retry_of: 'current', ...fastRef }],
+  ])
+  assert.match(container.textContent, /Task profile · Frozen/)
+  assert.deepEqual(container.findAll('ARTICLE').map(item => item.textContent.includes('Frozen')), [true, true])
+})
+
+test('delete copy preserves the replay snapshot independently of the next preview choice', async t => {
+  const source = { ...job('old', 'succeeded', 1), ...fastRef, provider_profile_name: 'Dawn', version_number: 2 }
+  const { render, state, container, click, button } = setup(t, [source], { noPreview: true })
+  state.copies = () => [namedFast('Dawn')]
+  state.respond = () => deletedFast
+  await render()
+  await click('Dawn')
+  await click('Delete copy')
+  await click('Confirm deletion')
+  await click('Balanced')
+  state.respond = () => {
+    state.rows = [{ ...job('replay', 'queued', 1), ...fastRef, provider_profile_name: 'Dawn' }, source]
+    return state.rows[0]
+  }
+  await click('Replay parameters · Revision 1')
+  assert.equal(button('Balanced').getAttribute('aria-pressed'), 'true')
+  assert.match(container.textContent, /Task profile · Dawn/)
+  assert.deepEqual(container.findAll('ARTICLE').map(item => item.textContent.includes('Dawn')), [true, true])
+  assert.deepEqual(state.posts, [[deletePath, fastRef], [base + '/old/replay', undefined]])
+})
+
+function ProfileWorkspace({ setSession = assert.fail }) {
+  const api = useWorkspaceApi({ session: {}, setSession })
+  return h(GenerationPanel, { api, draft: { ...draft, generation_id: null }, dirty: false, onVersion: assert.fail })
+}
+
+test('delete copy treats a generic 404 as unconfirmed and identifies the target after switching', async t => {
+  const { render, click, container, button } = mount(t)
+  const pending = Promise.withResolvers()
+  const posts = []
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === copiesPath) return Response.json([namedFast('Original'), secondFast])
+    if (path === providerStatusPath) return Response.json(providerSnapshot)
+    if (path === historyPath) return Response.json([])
+    if (path === queuePath) return Response.json(accountQueue([]))
+    posts.push([path, options.method, JSON.parse(options.body)])
+    return pending.promise
+  })
+  await render(h(ProfileWorkspace))
+  await click('Original')
+  await click('Delete copy')
+  await click('Confirm deletion')
+  await click('Fast (copy 2)')
+  await act(async () => pending.resolve(Response.json({ error: { code: 'not_found' } }, { status: 404 })))
+  const alert = container.findAll('P').find(p => p.getAttribute('role') === 'alert')
+  assert.match(alert.textContent, /Could not confirm deletion/)
+  assert.match(alert.textContent, /Original/)
+  assert.doesNotMatch(container.textContent, /not found in your account/)
+  await click('Reload copies')
+  assert.equal(button('Fast (copy 2)').getAttribute('aria-pressed'), 'true')
+  assert.deepEqual(posts, [[deletePath, 'POST', fastRef]])
+})
+
+test('delete copy requires a final 200 receipt and a full 200 list to reconcile', async t => {
+  const storage = profileStorage(t, 'fast:1')
+  const { render, click, container, button } = mount(t)
+  const requests = []
+  let listStatus = 200
+  let copies = [firstFast]
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === providerStatusPath) return Response.json(providerSnapshot)
+    if (path === historyPath) return Response.json([])
+    if (path === queuePath) return Response.json(accountQueue([]))
+    requests.push([path, options.method ?? 'GET', options.redirect])
+    if (path === copiesPath) return Response.json(copies, { status: listStatus })
+    return Response.json(deletedFast, { status: 202 })
+  })
+  await render(h(ProfileWorkspace))
+  requests.length = 0
+  await click('Delete copy')
+  await click('Confirm deletion')
+  assert.match(container.textContent, /Could not confirm deletion/)
+  copies = []
+  listStatus = 206
+  await click('Reload copies')
+  assert.match(container.textContent, /Saved copies are unavailable/)
+  assert.equal(button('Fast (copy)').getAttribute('aria-pressed'), 'true')
+  assert.notEqual(button('Generate preview').getAttribute('disabled'), null)
+  assert.equal(storage.get('quya.providerProfile'), 'fast:1')
+  listStatus = 200
+  await click('Reload copies')
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  assert.equal(storage.get('quya.providerProfile'), 'fast')
+  assert.deepEqual(requests, [
+    [deletePath, 'POST', 'error'], [copiesPath, 'GET', undefined], [copiesPath, 'GET', undefined],
+  ])
+})
+
+test('delete copy reports a missing reference and never resends after session renewal', async t => {
+  profileStorage(t)
+  const { render, click, container, button } = mount(t)
+  const posts = []
+  const reads = []
+  let status = 401
+  let copies = [firstFast]
+  let renewed = 0
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === copiesPath) { reads.push(options.method ?? 'GET'); return Response.json(copies) }
+    if (path === providerStatusPath) return Response.json(providerSnapshot)
+    if (path === historyPath) return Response.json([])
+    if (path === queuePath) return Response.json(accountQueue([]))
+    if (path === '/api/auth/refresh') return Response.json({
+      user: { id: 'a', email: 'a@example.invalid', display_name: 'Test' },
+      access_token: 'synthetic', refresh_token: 'synthetic',
+    })
+    posts.push([path, options.method, JSON.parse(options.body)])
+    return Response.json({ error: { code: status === 401 ? 'unauthorized' : 'profile_copy_not_found' } }, { status })
+  })
+  await render(h(ProfileWorkspace, { setSession: next => { if (next) renewed++ } }))
+  reads.length = 0
+  await click('Fast (copy)')
+  await click('Delete copy')
+  await click('Confirm deletion')
+  assert.equal(renewed, 1)
+  assert.deepEqual(posts, [[deletePath, 'POST', fastRef]])
+  assert.match(container.textContent, /Could not confirm deletion/)
+  await click('Reload copies')
+  status = 404
+  await click('Delete copy')
+  await click('Confirm deletion')
+  assert.match(container.textContent, /This copy was not found in your account/)
+  await changeLanguage(container, 'zh')
+  assert.match(container.textContent, /快速（副本） · 当前账户下找不到此副本/)
+  await changeLanguage(container, 'zh-TW')
+  assert.match(container.textContent, /快速（副本） · 目前帳號下找不到此副本/)
+  await changeLanguage(container, 'en')
+  copies = []
+  await click('Reload copies')
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  assert.deepEqual(reads, ['GET', 'GET'])
+  assert.deepEqual(posts, Array(2).fill([deletePath, 'POST', fastRef]))
+})
 
 function copyNameInput(container) {
   const input = container.findAll('INPUT').find(node =>

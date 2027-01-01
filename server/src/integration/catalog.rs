@@ -65,6 +65,9 @@ pub(super) async fn request_with_method(
         let code = match status {
             StatusCode::BAD_REQUEST => "invalid_request",
             StatusCode::UNAUTHORIZED => "unauthorized",
+            StatusCode::NOT_FOUND if path == "/api/provider-profiles/delete" => {
+                "profile_copy_not_found"
+            }
             StatusCode::NOT_FOUND => "not_found",
             StatusCode::PAYMENT_REQUIRED => "insufficient_credits",
             StatusCode::CONFLICT if path == "/api/generations" => "generation_changed",

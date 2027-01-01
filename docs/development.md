@@ -1322,3 +1322,60 @@ If a rename goes unconfirmed, **Reload copies** stays available even after you r
 如果未收到改名确认，即使随后成功重命名了另一个副本，仍可点击「重新加载副本」。每次点击只发一次 GET，不重发 POST。请求失败或列表无效时，界面保留上次确认的名称。重新加载成功后，只要当前选中的副本仍在，就会保留选择。
 
 如果未收到重新命名的確認，即使之後成功重新命名了另一個副本，仍可按「重新載入副本」。每次只送出一次 GET，不重送 POST。請求失敗或清單無效時，介面保留上次確認的名稱。重新載入成功後，只要目前選取的副本仍在，就會保留選擇。
+
+<a id="s38"></a>
+
+### S38 · Delete a profile copy / 删除档位副本 / 刪除檔位副本
+
+In **Music preview**, select a copy you own and click **Delete copy**. Check the name, then choose **Confirm deletion** or **Cancel**. Deletion permanently removes the copy from the list and picker. If it was still selected, the picker returns to the matching built-in profile. Any later selection takes priority. Submitted jobs, history, retries and replays keep the original profile and name. If the result is unclear, click **Reload copies** to check the list without repeating the deletion.
+
+在「音乐试听」中选中当前账户的副本，点击「删除副本」。核对名称后点击「确认删除」或「取消」。删除后无法恢复，副本会从列表和选择器中消失。若删除时仍选中该副本，选择器会回退到对应的内置档位。若已切换档位，则保留新选择。已提交任务、历史、重试和复刻保留原档位和名称。若结果不明确，点击「重新加载副本」只会读取列表，不会再次删除。
+
+在「音樂試聽」中選取目前帳號的副本，按「刪除副本」。核對名稱後按「確認刪除」或「取消」。刪除後無法復原，副本會從清單和選擇器中消失。若刪除時仍選取該副本，選擇器會回到對應的內建檔位。若已切換檔位，則保留新選擇。已提交的任務、歷史紀錄、重試和復刻保留原檔位和名稱。若結果不明確，按「重新載入副本」只會讀取清單，不會再次刪除。
+
+English (`en`) is the default. Simplified Chinese (`zh`) and Traditional Chinese (`zh-TW`, also `zh-Hant`) translate the controls and automatic names. Custom names stay as entered. Selecting another profile closes the confirmation. A response that arrives later preserves the new selection.
+
+界面默认英文（`en`），支持简体中文（`zh`）和繁体中文（`zh-TW`，兼容 `zh-Hant`）。控件和自动名称随语言切换，自定义名称保留原文。切换档位会关闭确认提示。若已发送删除请求，随后收到的回执会保留新选择。
+
+介面預設英文（`en`），支援簡體中文（`zh`）和繁體中文（`zh-TW`，相容於 `zh-Hant`）。控制項和自動名稱會隨語言切換，自訂名稱保留原文。切換檔位會關閉確認提示。若已送出刪除請求，之後收到的回覆會保留新選擇。
+
+`POST /api/provider-profiles/delete` uses the signed-in account. Send only the tier and a positive integer copy number. Built-in profiles have no copy number. A 200 response confirms the exact reference and `deleted: true`.
+
+`POST /api/provider-profiles/delete` 从登录会话确定账户。请求仅包含档位和正整数副本编号。内置档位没有副本编号。200 回执须包含相同档位、编号和 `deleted: true`。
+
+`POST /api/provider-profiles/delete` 由登入工作階段決定帳號。請求僅包含檔位和正整數副本編號。內建檔位沒有副本編號。200 回覆須包含相同檔位、編號和 `deleted: true`。
+
+```http
+POST /api/provider-profiles/delete
+Content-Type: application/json
+
+{"provider_profile":"fast","provider_profile_copy":1}
+```
+
+```json
+{"provider_profile":"fast","provider_profile_copy":1,"deleted":true}
+```
+
+| HTTP | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| 400 `invalid_request` | Invalid tier, missing or invalid number, or extra fields | 档位无效、编号缺失或无效、包含额外字段 | 檔位無效、編號缺少或無效、包含額外欄位 |
+| 401 `unauthorized` | Sign-in required | 需要登录 | 需要登入 |
+| 404 `profile_copy_not_found` | Missing, already deleted or outside this account | 副本不存在、已删除或不属于本账户 | 副本不存在、已刪除或不屬於此帳號 |
+
+Only a 404 with `profile_copy_not_found` identifies a missing copy. A generic 404 or a 202 leaves the result unconfirmed. Only a complete 200 list can reconcile the selection. A 206 response cannot establish that a copy is absent. Switching accounts dismisses any pending confirmation. Automatic fallback preserves a newer preference saved in another tab.
+
+仅当 404 带有 `profile_copy_not_found` 时，界面才提示副本不存在。普通 404 或 202 表示结果未确认。重新加载时，只有完整的 200 列表能确认当前选择，不能根据 206 部分响应判定副本已删除。切换账户会关闭原确认框。自动回退不会覆盖其他标签页刚保存的新选择。
+
+僅當 404 帶有 `profile_copy_not_found` 時，介面才提示副本不存在。一般 404 或 202 表示結果尚未確認。重新載入時，只有完整的 200 清單能確認目前選擇，不能根據 206 部分回覆判定副本已刪除。切換帳號會關閉原確認框。自動切換至內建檔位時，會保留其他分頁剛儲存的新選擇。
+
+While deletion is pending or unconfirmed, you can use another profile for new previews. Retries and replays stay available. If the response is lost or mismatched, each **Reload copies** click sends one `GET /api/provider-profiles/copies`. An invalid list leaves the last confirmed choices in place. The client never resends the deletion, even after session renewal. If the copy still exists, deleting it requires a new confirmation.
+
+删除结果未确认前，可选择其他档位生成新试听，重试和复刻仍可使用。回执丢失或不匹配时，每次点击「重新加载副本」只发送一次 `GET /api/provider-profiles/copies`。列表无效时保留上次确认的选项。即使登录会话已刷新，客户端也不会自动重发删除请求。若副本仍在，须重新确认才能删除。
+
+刪除結果尚未確認時，可選擇其他檔位產生新試聽，重試和復刻仍可使用。回覆遺失或不符時，每次按「重新載入副本」只送出一次 `GET /api/provider-profiles/copies`。清單無效時保留上次確認的選項。即使登入工作階段已更新，用戶端也不會自動重送刪除請求。若副本仍在，須重新確認才能刪除。
+
+Migration `0021_provider_profile_counters.sql` initializes the last number for each account and tier from existing copies. Deleting a row frees its name and permanently retires its number. New submissions check the live copy. Existing jobs read the tier, number and name from their saved parameters.
+
+迁移 `0021_provider_profile_counters.sql` 用现有副本的最大编号初始化各账户、各档位的计数器。删除记录后名称可复用，编号不再分配。新提交须核实副本仍存在。既有任务从已保存的参数读取档位、编号和名称。
+
+遷移 `0021_provider_profile_counters.sql` 用現有副本的最大編號初始化各帳號、各檔位的計數器。刪除紀錄後名稱可重用，編號不再分配。新提交須確認副本仍存在。既有任務從已儲存的參數讀取檔位、編號和名稱。
