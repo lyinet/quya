@@ -1436,11 +1436,11 @@ The browser uses the signed-in account’s `GET /api/songs/{song_id}/generations
 
 ### S42 · Search provider profile copies / 搜索供应商档位副本 / 搜尋供應商檔位副本
 
-In **Music preview**, enter part of a name in **Search copies by name**. Search ignores letter case and surrounding whitespace. It matches the displayed name, including automatic names in the current language. **Matching copies** shows matches out of all your copies. The picker distinguishes an empty account from a search with no results. Choose **Clear search** to restore the original order.
+In **Music preview**, enter part of a name in **Search copies by name**. Search ignores letter case and surrounding whitespace. It matches the displayed name, including automatic names in the current language. **Matching copies** shows matches out of all your copies. The picker distinguishes an empty account from a search with no results. Choose **Clear search** to see all copies in the current sort order.
 
-在「音乐试听」的「按名称搜索副本」中输入部分名称。搜索忽略大小写和首尾空白，按显示名称匹配，包括当前语言下的自动名称。「匹配副本」显示匹配数和副本总数。账号还没有副本时，页面会提示「还没有保存的副本」。已有副本但搜索无结果时，页面会提示「没有匹配的副本」。点击「清空搜索」可按原顺序恢复全部副本。
+在「音乐试听」的「按名称搜索副本」中输入部分名称。搜索忽略大小写和首尾空白，按显示名称匹配，包括当前语言下的自动名称。「匹配副本」显示匹配数和副本总数。账号还没有副本时，页面会提示「还没有保存的副本」。已有副本但搜索无结果时，页面会提示「没有匹配的副本」。点击「清空搜索」可按当前排序显示全部副本。
 
-在「音樂試聽」的「依名稱搜尋副本」中輸入部分名稱。搜尋會忽略大小寫和前後空白，依顯示名稱比對，包含目前語言的自動名稱。「符合的副本」顯示符合的數量和副本總數。帳號尚無副本時，畫面會提示「尚未儲存任何副本」。已有副本但搜尋無結果時，畫面會提示「沒有符合的副本」。按「清除搜尋」可依原順序顯示所有副本。
+在「音樂試聽」的「依名稱搜尋副本」中輸入部分名稱。搜尋會忽略大小寫和前後空白，依顯示名稱比對，包含目前語言的自動名稱。「符合的副本」顯示符合的數量和副本總數。帳號尚無副本時，畫面會提示「尚未儲存任何副本」。已有副本但搜尋無結果時，畫面會提示「沒有符合的副本」。按「清除搜尋」可依目前排序顯示所有副本。
 
 The browser filters the signed-in account’s `GET /api/provider-profiles` response locally. Switching accounts clears the search. Built-in profiles stay available and never count toward the total. If your default or selected copy doesn’t match, it appears separately under **Outside search results** and is excluded from the match count. Searching sends no requests and leaves the default badge and the profile for your next preview unchanged.
 
@@ -1464,8 +1464,24 @@ Counts appear after the first valid HTTP 200 list. If a reload fails, results an
 
 「依狀態篩選副本」初始選取「全部」。「僅預設」顯示帳號的預設副本，「僅目前所選」顯示下次試聽選用的副本。各項計數隨名稱搜尋更新。同一個副本既是預設又被選取時，兩種狀態各計一次，清單只顯示一項。預設或所選檔位是內建項目時，對應的副本數為零。「符合的副本」顯示同時符合兩項條件的數量和帳號副本總數。
 
-Zero-count filters stay available. If copies exist but none match, choose **All** to keep the search text or **Clear filters** to restore every copy in the original order. With **All** active, use **Clear search**. **Outside filtered results** keeps the default and selected copies accessible without counting them as matches. Filtering is local and leaves the submitted profile unchanged. Switching accounts resets both conditions.
+Zero-count filters stay available. If copies exist but none match, choose **All** to keep the search text or **Clear filters** to show every copy in the current sort order. With **All** active, use **Clear search**. **Outside filtered results** keeps the default and selected copies accessible without counting them as matches. Filtering is local and leaves the submitted profile unchanged. Switching accounts resets both conditions.
 
-计数为零时仍可选择该状态。已有副本但没有匹配项时，选择「全部」保留关键词，或点击「清空筛选」按原顺序恢复所有副本。已选「全部」时，使用「清空搜索」。「筛选结果外保留的副本」单列未匹配的默认或已选副本，不计入匹配数。筛选在本地完成，不改变提交档位。切换账号会重置两项条件。
+计数为零时仍可选择该状态。已有副本但没有匹配项时，选择「全部」保留关键词，或点击「清空筛选」按当前排序显示所有副本。已选「全部」时，使用「清空搜索」。「筛选结果外保留的副本」单列未匹配的默认或已选副本，不计入匹配数。筛选在本地完成，不改变提交档位。切换账号会重置两项条件。
 
-計數為零時仍可選取該狀態。已有副本但沒有符合項目時，選取「全部」保留關鍵字，或按「清除篩選」依原順序恢復所有副本。已選「全部」時，使用「清除搜尋」。「篩選結果外保留的副本」另外列出未符合條件的預設或所選副本，不計入符合數量。篩選在本機完成，不改變送出的檔位。切換帳號會重設兩項條件。
+計數為零時仍可選取該狀態。已有副本但沒有符合項目時，選取「全部」保留關鍵字，或按「清除篩選」依目前排序顯示所有副本。已選「全部」時，使用「清除搜尋」。「篩選結果外保留的副本」另外列出未符合條件的預設或所選副本，不計入符合數量。篩選在本機完成，不改變送出的檔位。切換帳號會重設兩項條件。
+
+<a id="s44"></a>
+
+### S44 · Sort provider profile copies / 供应商档位副本排序 / 供應商檔位副本排序
+
+**Sort copies** starts in **Original order**, the order of the last confirmed list. **Name A–Z** compares displayed names in the current language, ignoring case and comparing numbers by value. Ties keep their original order. **Default and selected first** puts the default copy first and the selected copy next. If they coincide, the copy appears once. All other copies keep their original order.
+
+「副本排序」初始为「原顺序」，即最近确认的列表顺序。「名称 A–Z」按当前语言的显示名称排序，忽略大小写，数字按数值比较，相同的项保持原顺序。「默认与已选优先」先列出默认副本，再列出已选副本。两者相同时只显示一次，其余副本保持原顺序。
+
+「副本排序」初始為「原順序」，即最近確認的清單順序。「名稱 A–Z」依目前語言的顯示名稱排序，忽略大小寫，數字依數值比較，相同的項目維持原順序。「預設與所選優先」先列出預設副本，再列出所選副本。兩者相同時只顯示一次，其餘副本維持原順序。
+
+The picker sorts matches and copies outside the results separately. You can switch orders even with no saved copies or no matches. Sorting sends no requests and leaves the counts, built-in profiles, default badge, selection, and submitted profile unchanged. Clearing a search or filters keeps the sort order. Switching accounts resets it.
+
+匹配结果与结果外保留的副本分别排序。账号还没有副本或没有匹配项时也能切换排序。排序不发送请求，不改变计数、内置档位、默认标记、当前选择或提交档位。清空搜索或筛选会保留排序，切换账号会重置排序。
+
+符合條件的副本與結果外保留的副本分別排序。帳號尚無副本或沒有符合項目時也能切換排序。排序不會傳送請求，也不會變更計數、內建檔位、預設標記、目前選擇或送出的檔位。清除搜尋或篩選會保留排序，切換帳號會重設排序。

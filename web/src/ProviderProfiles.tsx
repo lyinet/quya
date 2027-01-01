@@ -12,6 +12,7 @@ export const ProfileAccount = createContext<string | undefined>(undefined)
 const profileKey = 'quya.providerProfile'
 const builtIns: ProfileSelection[] = providerProfiles.map(provider_profile => ({ provider_profile }))
 const copyFilters = ['all', 'default', 'selected'] as const
+const copyOrders = ['originalOrder', 'nameAZ', 'defaultAndSelectedFirst'] as const
 
 function savedProfile(key: string) {
   try {
@@ -252,8 +253,10 @@ export function ProfilePicker({ profiles, lang }: {
   const isDefault = profiles.defaultId === selectedId
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<typeof copyFilters[number]>('all')
+  const [order, setOrder] = useState<typeof copyOrders[number]>('originalOrder')
   const search = useRef<HTMLInputElement>(null)
   const filterId = useId()
+  const sortId = useId()
   const resultsId = useId()
   const retainedId = useId()
   const keyword = trimProfileName(query).toLowerCase()
@@ -272,6 +275,19 @@ export function ProfilePicker({ profiles, lang }: {
     }
     if (nameMatches && status[filter]) matches.push(item)
     else if (status.default || status.selected) retained.push(item)
+  }
+  // Both groups are local to this render. Stable ties keep the confirmed account order.
+  if (order !== 'originalOrder') {
+    const names = order === 'nameAZ' ? new Intl.Collator(lang, { sensitivity: 'accent', numeric: true }) : undefined
+    const rank = (item: ProfileSelection) => {
+      const id = profileId(item)
+      return id === profiles.defaultId ? 0 : id === selectedId ? 1 : 2
+    }
+    const compare = (a: ProfileSelection, b: ProfileSelection) => names
+      ? names.compare(profileName(a, lang), profileName(b, lang))
+      : rank(a) - rank(b)
+    matches.sort(compare)
+    retained.sort(compare)
   }
   const emptyMessage = !copies?.length ? copy.noSavedCopies
     : filter === 'all' ? copy.noMatchingCopies : copy.noFilteredCopies
@@ -323,6 +339,15 @@ export function ProfilePicker({ profiles, lang }: {
               <button type="button" className="secondary-button" key={key}
                 aria-pressed={filter === key} aria-describedby={resultsId} onClick={() => setFilter(key)}>
                 {filterLabels[key]} · {counts[key]}
+              </button>
+            ))}
+          </div>
+          <div className="profile-sort" role="group" aria-labelledby={sortId}>
+            <span id={sortId}>{copy.sortCopies}</span>
+            {copyOrders.map(key => (
+              <button type="button" className="secondary-button" key={key}
+                aria-pressed={order === key} aria-describedby={resultsId} onClick={() => setOrder(key)}>
+                {copy[key]}
               </button>
             ))}
           </div>

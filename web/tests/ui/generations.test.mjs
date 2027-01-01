@@ -2485,30 +2485,212 @@ function copyResults(container) {
 function assertCopyFilters(container, counts, active = 0, labels = [
   'Filter copies by status', 'All', 'Default only', 'Selected only',
 ]) {
+  assertCopyControls(container, 'profile-filters', active, labels[0],
+    counts.map((count, i) => labels[i + 1] + ' · ' + count))
+}
+
+function assertCopySort(container, active, labels = [
+  'Sort copies', 'Original order', 'Name A–Z', 'Default and selected first',
+]) {
+  assertCopyControls(container, 'profile-sort', active, labels[0], labels.slice(1))
+}
+
+function assertCopyControls(container, className, active, label, choices) {
   const picker = copySearch(container).closest('FIELDSET')
-  const group = picker.findAll('DIV').find(el => el.getAttribute('class') === 'profile-filters')
+  const group = picker.findAll('DIV').find(el => el.getAttribute('class') === className)
   assert.equal(group?.getAttribute('role'), 'group')
   const title = group.findAll('SPAN').find(el => el.getAttribute('id') === group.getAttribute('aria-labelledby'))
-  assert.equal(title?.textContent, labels[0])
-  const filters = group.findAll('BUTTON')
-  assert.deepEqual(filters.map(el => el.textContent), counts.map((count, i) => labels[i + 1] + ' · ' + count))
-  for (const [index, filter] of filters.entries()) {
-    assert.equal(filter.getAttribute('type'), 'button')
-    assert.equal(filter.getAttribute('aria-pressed'), String(index === active))
-    assert.equal(filter.getAttribute('disabled'), null)
+  assert.equal(title?.textContent, label)
+  const buttons = group.findAll('BUTTON')
+  assert.deepEqual(buttons.map(el => el.textContent), choices)
+  for (const [index, button] of buttons.entries()) {
+    assert.equal(button.getAttribute('type'), 'button')
+    assert.equal(button.getAttribute('aria-pressed'), String(index === active))
+    assert.equal(button.getAttribute('aria-describedby'), copySearch(container).getAttribute('aria-describedby'))
+    assert.equal(button.getAttribute('disabled'), null)
   }
 }
 
 function profileChoices(container) {
   return copySearch(container).closest('FIELDSET').findAll('BUTTON')
     .filter(node => node.getAttribute('aria-pressed') !== null &&
-      node.closest('DIV').getAttribute('class') !== 'profile-filters')
+      !['profile-filters', 'profile-sort'].includes(node.closest('DIV').getAttribute('class')))
     .map(node => node.textContent)
 }
 
 function assertNoDefaultBadge(container) {
   assert.equal(container.findAll('SPAN').some(node => node.getAttribute('class') === 'profile-default'), false)
 }
+
+test('profile copy sorting is stable, reversible and leaves the manual choice and submission intact', async t => {
+  const storage = profileStorage(t, 'balanced')
+  const { render, state, click, button, container } = setup(t, [], { noPreview: true, accountId: 'a' })
+  const manual = { provider_profile: 'balanced', provider_profile_copy: 1 }
+  const copies = [
+    { ...namedFast('Moon 10'), provider_profile_copy: 3 }, { ...namedFast('Dawn'), ...manual },
+    { ...namedFast('Moon 2'), provider_profile_copy: 2 }, namedFast('Zenith'),
+    { ...namedFast('moon 2'), provider_profile_copy: 4 },
+  ]
+  let reads = 0
+  state.copies = () => { reads++; return { copies, default_profile: fastRef } }
+  await render()
+  const initialReads = reads
+  const builtIns = ['Fast', 'Balanced', 'High quality']
+  const original = [...builtIns, 'Moon 10', 'Dawn', 'Moon 2', 'Zenith Default', 'moon 2']
+  assertCopySort(container, 0)
+  assert.deepEqual(profileChoices(container), original)
+  await click('Default and selected first')
+  assertCopySort(container, 2)
+  assert.deepEqual(profileChoices(container), [...builtIns, 'Zenith Default', 'Moon 10', 'Dawn', 'Moon 2', 'moon 2'])
+  await click('Dawn')
+  const priority = [...builtIns, 'Zenith Default', 'Dawn', 'Moon 10', 'Moon 2', 'moon 2']
+  assert.deepEqual(profileChoices(container), priority)
+  const byName = button('Name A–Z')
+  await act(async () => { byName.emit('click'); byName.emit('click') })
+  assertCopySort(container, 1)
+  assert.deepEqual(profileChoices(container), [...builtIns, 'Dawn', 'Moon 2', 'moon 2', 'Moon 10', 'Zenith Default'])
+  await searchCopies(container, '  mOOn ')
+  assertCopyFilters(container, [3, 0, 0])
+  assert.equal(copyResults(container), 'Matching copies · 3 / 5')
+  assert.deepEqual(profileChoices(container), [...builtIns, 'Moon 2', 'moon 2', 'Moon 10', 'Dawn', 'Zenith Default'])
+  await click('Selected only · 0')
+  await click('Default and selected first')
+  assertCopyFilters(container, [3, 0, 0], 2)
+  assert.equal(copySearch(container).value, '  mOOn ')
+  assert.match(copyResults(container), /0 \/ 5 · No copies match these filters/)
+  assert.deepEqual(profileChoices(container), [...builtIns, 'Zenith Default', 'Dawn'])
+  await click('Clear filters')
+  assertCopySort(container, 2)
+  assert.deepEqual(profileChoices(container), priority)
+  await click('Original order')
+  assertCopySort(container, 0)
+  assert.deepEqual(profileChoices(container), original)
+  await searchCopies(container, 'dawn')
+  await click('Default only · 0')
+  await click('Name A–Z')
+  assertCopyFilters(container, [1, 0, 1], 1)
+  assert.equal(button('Dawn').getAttribute('aria-pressed'), 'true')
+  assert.equal(button('Zenith Default').getAttribute('aria-pressed'), 'false')
+  assert.equal(reads, initialReads)
+  assert.equal(storage.get('quya.providerProfile:a'), 'balanced:1')
+  assert.deepEqual(state.posts, [])
+  state.respond = () => ({ ...job('new', 'queued'), ...manual, provider_profile_name: 'Dawn' })
+  await click('Generate preview')
+  assert.deepEqual(state.posts, [[base, { draft_id: draft.id, revision: 2, ...manual }]])
+})
+
+test('profile copy sorting follows localized display names and survives a zero-result search', async t => {
+  const { render, state, click, container, language } = setup(t, [], { noPreview: true })
+  const quality = { provider_profile: 'high_quality', provider_profile_copy: 1, name: 'High quality (copy)' }
+  state.copies = () => [quality, firstFast]
+  await render()
+  await click('Name A–Z')
+  assert.deepEqual(profileChoices(container).slice(3), ['Fast (copy)', 'High quality (copy)'])
+  for (const [lang, labels, names, empty, clear] of [
+    ['zh', ['副本排序', '原顺序', '名称 A–Z', '默认与已选优先'], ['高质量（副本）', '快速（副本）'],
+      '匹配副本 · 0 / 2 · 没有匹配的副本。', '清空搜索'],
+    ['zh-TW', ['副本排序', '原順序', '名稱 A–Z', '預設與所選優先'], ['快速（副本）', '高品質（副本）'],
+      '符合的副本 · 0 / 2 · 沒有符合的副本。', '清除搜尋'],
+  ]) {
+    await language(lang)
+    assertCopySort(container, 1, labels)
+    assert.deepEqual(profileChoices(container).slice(3), names)
+    await searchCopies(container, 'missing')
+    await click(labels[3])
+    assert.equal(copyResults(container), empty)
+    await click(labels[2])
+    await click(clear)
+    assertCopySort(container, 1, labels)
+    assert.deepEqual(profileChoices(container).slice(3), names)
+  }
+  await language('en')
+  assertCopySort(container, 1)
+  assert.deepEqual(state.posts, [])
+})
+
+test('profile copy sorting keeps zero counts on an empty account and never ranks built-ins', async t => {
+  const { render, state, click, button, container } = setup(t, [], { noPreview: true })
+  state.copies = () => ({ copies: [], default_profile: { provider_profile: 'high_quality' } })
+  await render()
+  await click('Fast')
+  await click('Default only · 0')
+  const orders = ['Original order', 'Name A–Z', 'Default and selected first']
+  for (const index of [1, 2, 2, 0]) {
+    await click(orders[index])
+    assertCopySort(container, index)
+    assertCopyFilters(container, [0, 0, 0], 1)
+    assert.equal(copyResults(container), 'Matching copies · 0 / 0 · No saved copies yet.')
+    assert.deepEqual(profileChoices(container), ['Fast', 'Balanced', 'High quality Default'])
+    assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  }
+  assert.deepEqual(state.posts, [])
+})
+
+test('profile copy sorting reorders retained copies and keeps a same-numbered choice after a late deletion', async t => {
+  const { render, state, click, button, container } = setup(t, [], { noPreview: true })
+  const manual = { provider_profile: 'balanced', provider_profile_copy: 1 }
+  state.copies = () => ({
+    copies: [namedFast('Zulu'), { ...namedFast('Noon'), provider_profile_copy: 2 }, { ...namedFast('Amber'), ...manual }],
+    default_profile: fastRef,
+  })
+  const pending = Promise.withResolvers()
+  state.respond = () => pending.promise
+  await render()
+  await click('Delete copy')
+  await click('Name A–Z')
+  await click('Confirm deletion')
+  await click('Amber')
+  await searchCopies(container, 'noon')
+  assert.deepEqual(profileChoices(container).slice(3), ['Noon', 'Amber', 'Zulu Default'])
+  await click('Selected only · 0')
+  assert.deepEqual(profileChoices(container).slice(3), ['Amber', 'Zulu Default'])
+  await click('Default and selected first')
+  assert.deepEqual(profileChoices(container).slice(3), ['Zulu Default', 'Amber'])
+  await act(async () => pending.resolve(deletedFast))
+  assertCopySort(container, 2)
+  assertCopyFilters(container, [1, 0, 0], 2)
+  assert.match(copyResults(container), /0 \/ 2 · No copies match these filters/)
+  assert.deepEqual(profileChoices(container).slice(3), ['Amber'])
+  assert.equal(button('Amber').getAttribute('aria-pressed'), 'true')
+  assertNoDefaultBadge(container)
+  await click('Clear filters')
+  assert.deepEqual(profileChoices(container).slice(3), ['Amber', 'Noon'])
+  await click('Original order')
+  assert.deepEqual(profileChoices(container).slice(3), ['Noon', 'Amber'])
+  state.respond = () => ({ ...job('new', 'queued'), ...manual, provider_profile_name: 'Amber' })
+  await click('Generate preview')
+  assert.deepEqual(state.posts, [[deletePath, fastRef], [base, { draft_id: draft.id, revision: 2, ...manual }]])
+})
+
+test('profile copy sorting uses the latest choice and order when a default or rename arrives late', async t => {
+  const { render, state, click, button, container } = setup(t, [], { noPreview: true })
+  state.copies = () => [secondFast, namedFast('Zenith'), { ...namedFast('Amber'), provider_profile_copy: 3 }]
+  const pending = Promise.withResolvers()
+  state.respond = () => pending.promise
+  await render()
+  await click('Zenith')
+  await click('Set as default')
+  await click('Amber')
+  await click('Default and selected first')
+  assert.deepEqual(profileChoices(container).slice(3), ['Amber', 'Fast (copy 2)', 'Zenith'])
+  await act(async () => pending.resolve(fastRef))
+  assert.deepEqual(profileChoices(container).slice(3), ['Zenith Default', 'Amber', 'Fast (copy 2)'])
+  const rename = Promise.withResolvers()
+  state.respond = () => rename.promise
+  await click('Rename copy')
+  await enterCopyName(container, 'Winter')
+  await click('Save name')
+  await click('Name A–Z')
+  await click('Fast (copy 2)')
+  await act(async () => rename.resolve({ ...namedFast('Winter'), provider_profile_copy: 3 }))
+  assertCopySort(container, 1)
+  assertCopyFilters(container, [3, 1, 1])
+  assert.deepEqual(profileChoices(container).slice(3), ['Fast (copy 2)', 'Winter', 'Zenith Default'])
+  assert.equal(button('Fast (copy 2)').getAttribute('aria-pressed'), 'true')
+  await click('Original order')
+  assert.deepEqual(profileChoices(container).slice(3), ['Fast (copy 2)', 'Zenith Default', 'Winter'])
+  assert.deepEqual(state.posts, [[defaultPath, fastRef], [renamePath, { ...fastRef, provider_profile_copy: 3, name: 'Winter' }]])
+})
 
 test('profile copy filters count name matches by stable ID and keep the selected copy in the payload', async t => {
   const storage = profileStorage(t, 'balanced')
@@ -2664,22 +2846,28 @@ test('profile copy filters ignore a duplicate receipt after leaving and reopenin
   state.respond = () => pending.promise
   await render()
   await click('Default only · 1')
+  await click('Name A–Z')
   await searchCopies(container, 'dawn')
   const duplicate = button('Duplicate profile')
   await act(async () => { duplicate.emit('click'); duplicate.emit('click') })
   options.accountId = 'b'
   state.copies = () => [namedFast('Night')]
   await render()
+  assertCopySort(container, 0)
   assertCopyFilters(container, [1, 0, 0])
   assert.equal(copySearch(container).value, '')
   await click('Night')
+  await click('Name A–Z')
   options.accountId = 'a'
   state.copies = () => ({ copies: [namedFast('Dawn')], default_profile: fastRef })
   await render()
+  assertCopySort(container, 0)
   await click('High quality')
+  await click('Default and selected first')
   await click('Selected only · 0')
   await searchCopies(container, 'copy')
   await act(async () => pending.resolve(secondFast))
+  assertCopySort(container, 2)
   assertCopyFilters(container, [0, 0, 0], 2)
   assert.equal(copySearch(container).value, 'copy')
   assert.match(copyResults(container), /0 \/ 1 · No copies match these filters/)
@@ -2872,14 +3060,18 @@ test('profile copy search resets across accounts and ignores a late reload for t
   const pending = Promise.withResolvers()
   state.copies = () => pending.promise
   await click('Reload copies')
+  await click('Name A–Z')
   await click('Default only · 0')
   assertCopyFilters(container, [1, 0, 1], 1)
   options.accountId = 'b'
   state.copies = () => ({ copies: [namedFast('Moon B')], default_profile: fastRef })
   await render()
+  assertCopySort(container, 0)
   assertCopyFilters(container, [1, 1, 1])
+  await click('Default and selected first')
   await click('Selected only · 1')
   await act(async () => pending.resolve({ copies: [namedFast('Orbit A'), secondFast], default_profile: fastRef }))
+  assertCopySort(container, 2)
   assertCopyFilters(container, [1, 1, 1], 2)
   assert.equal(copySearch(container).value, '')
   assert.equal(copyResults(container), 'Matching copies · 1 / 1')
@@ -2894,12 +3086,13 @@ test('profile copy search distinguishes an empty account from loading and failed
   const pending = Promise.withResolvers()
   state.copies = () => pending.promise
   await render()
-  assert.doesNotMatch(container.textContent, /Matching copies|No saved copies|Filter copies by status/)
+  assert.doesNotMatch(container.textContent, /Matching copies|No saved copies|Filter copies by status|Sort copies/)
   await act(async () => pending.resolve({ copies: [firstFast, firstFast] }))
   assert.match(container.textContent, /Saved copies are unavailable/)
-  assert.doesNotMatch(container.textContent, /Matching copies|No saved copies|Filter copies by status/)
+  assert.doesNotMatch(container.textContent, /Matching copies|No saved copies|Filter copies by status|Sort copies/)
   state.copies = () => []
   await click('Reload copies')
+  assertCopySort(container, 0)
   assert.equal(copyResults(container), 'Matching copies · 0 / 0 · No saved copies yet.')
 })
 
@@ -2958,8 +3151,10 @@ test('profile copy search keeps zero counts on a late HTTP 202 duplicate and cou
   await act(async () => { duplicate.emit('click'); duplicate.emit('click') })
   await click('Balanced')
   await searchCopies(container, 'copy 2')
+  await click('Default and selected first')
   await click('Selected only · 0')
   await act(async () => pending.resolve(Response.json(secondFast, { status: 202 })))
+  assertCopySort(container, 2)
   assertCopyFilters(container, [0, 0, 0], 2)
   assert.equal(copyResults(container), 'Matching copies · 0 / 0 · No saved copies yet.')
   assert.equal(button('Balanced').getAttribute('aria-pressed'), 'true')
@@ -2971,6 +3166,7 @@ test('profile copy search keeps zero counts on a late HTTP 202 duplicate and cou
   await click('Fast Default')
   receipt = Response.json(secondFast, { status: 201 })
   await click('Duplicate profile')
+  assertCopySort(container, 2)
   assertCopyFilters(container, [1, 0, 1], 2)
   assert.equal(copyResults(container), 'Matching copies · 1 / 1')
   assert.equal(button('Fast (copy 2)').getAttribute('aria-pressed'), 'true')
@@ -2993,6 +3189,7 @@ test('profile copy search ignores a partial rename and reload without losing the
   await enterCopyName(container, 'Morning')
   await click('Save name')
   await click('High quality')
+  await click('Name A–Z')
   await searchCopies(container, 'morn')
   await act(async () => pending.resolve(Response.json(namedFast('Morning'), { status: 206 })))
   assert.equal(copyResults(container), 'Matching copies · 0 / 2 · No copies match your search.')
@@ -3002,6 +3199,7 @@ test('profile copy search ignores a partial rename and reload without losing the
   listStatus = 206
   await click('Reload copies')
   assert.match(container.textContent, /Could not reload copies. Results and counts use the last confirmed list/)
+  assertCopySort(container, 1)
   assert.match(copyResults(container), /0 \/ 2/)
   assertCopyFilters(container, [0, 0, 0], 1)
   listStatus = 200
@@ -3013,6 +3211,13 @@ test('profile copy search ignores a partial rename and reload without losing the
   assert.equal(button('Morning Default').getAttribute('aria-pressed'), 'false')
   assert.equal(button('High quality').getAttribute('aria-pressed'), 'true')
   assert.deepEqual(writes, [[renamePath, { ...fastRef, name: 'Morning' }]])
+  await click('Clear filters')
+  assertCopySort(container, 1)
+  assert.deepEqual(profileChoices(container).slice(3), ['Fast (copy 2)', 'Morning Default'])
+  await click('Original order')
+  assert.deepEqual(profileChoices(container).slice(3), ['Morning Default', 'Fast (copy 2)'])
+  await searchCopies(container, 'morn')
+  await click('Default only · 1')
   await click('Morning Default')
   await click('Rename copy')
   await enterCopyName(container, 'Noon')
@@ -3153,6 +3358,8 @@ test('default profile never changes the frozen identity of a retry', async t => 
   assert.equal(button('High quality Default').getAttribute('aria-pressed'), 'true')
   await click('Selected only · 0')
   await searchCopies(container, 'Original')
+  await click('Default and selected first')
+  assertCopySort(container, 2)
   assertCopyFilters(container, [0, 0, 0], 2)
   assert.equal(copyResults(container), 'Matching copies · 0 / 0 · No saved copies yet.')
   assert.match(container.textContent, /Task profile · Original/)

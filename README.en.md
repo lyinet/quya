@@ -69,7 +69,11 @@ In **Search copies by name**, type part of a displayed name. Search ignores case
 
 Built-in profiles stay available and never count as copies. A default or selected copy outside the results appears separately and keeps its badge or selection. Filtering leaves the profile submitted for your next preview unchanged. If a reload fails, results and counts use the last confirmed list.
 
-The picker distinguishes an empty account from a filter with no matches. Choose **All** to keep the search text and remove the status restriction. **Clear filters** resets both conditions and restores the original order. With **All** selected, the button reads **Clear search**. See [S42 · Search profile copies](docs/development.md#s42) and [S43 · Filter profile copies by status](docs/development.md#s43).
+The picker distinguishes an empty account from a filter with no matches. Choose **All** to keep the search text and remove the status restriction. **Clear filters** resets both conditions. With **All** selected, the button reads **Clear search**. Both keep your chosen sort order. See [S42 · Search profile copies](docs/development.md#s42) and [S43 · Filter profile copies by status](docs/development.md#s43).
+
+**Sort copies** starts in **Original order**. **Name A–Z** uses the displayed names in the current language, ignores case, and puts “Take 2” before “Take 10”. **Default and selected first** puts the default copy first, then the selected copy if different. Other copies keep their original order.
+
+Sorting applies separately to matches and copies outside the results. It leaves counts, built-in profiles, the default badge, your selection, and the profile sent for the next preview unchanged. Switching accounts restores **Original order**. See [S44 · Sort profile copies](docs/development.md#s44).
 
 ## Credits, channels, and models
 
@@ -106,7 +110,7 @@ Useful source checks are `make lint` and `QUYA_RUN_DB_TESTS=1 make test`. The da
 
 ## Status and scope
 
-The working tree includes **S43 status filters for provider profile copies**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
+The working tree includes **S44 sorting for provider profile copies**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
 
 This is a source repository for a personal open-source project. There is no claim here that the planned multi-device studio, external provider generation, production audio pipeline, hosted storage, or other product-vision items are available in the current slice.
 
