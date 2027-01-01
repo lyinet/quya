@@ -4,11 +4,14 @@ import { Load, useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import type { Draft } from './drafts'
 import {
-  applyProgress, cancelGenerationPath, followGeneration, fusionGenerationLabel, generationHistoryCopy,
-  generationHistoryLanguages, generationHistoryStatus, generationPayload, isActive, isGenerationHistory,
+  applyProgress, cancelAllQueuedPath, cancelGenerationPath, followGeneration, fusionGenerationLabel,
+  generationHistoryCopy, generationHistoryLanguages, generationHistoryStatus, generationPayload,
+  generationQueuePath, isActive, isGenerationHistory, isGenerationQueue, isQueueCancellation,
   previewNotice, queueHint, reorderGenerationPath, replayGenerationPath,
 } from './generations'
-import type { Generation, GenerationHistory, GenerationHistoryLanguage } from './generations'
+import type {
+  Generation, GenerationHistory, GenerationHistoryLanguage, GenerationQueue, QueueCancellation,
+} from './generations'
 import { Locale, useText } from './locale'
 
 type Props = { api: RequestApi, draft: Draft, dirty: boolean, onVersion: (number: number) => void }
@@ -33,10 +36,12 @@ type Command = { id: string, kind: 'cancel' | 'retry' | 'replay' }
 function useSongQueue(api: RequestApi, songId: string, job: Generation | undefined,
   onProgress: (item: Generation) => void, onVersion: Props['onVersion']) {
   const [history, setHistory] = useState<GenerationHistory[]>()
+  const [account, setAccount] = useState<GenerationQueue | null>()
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const load = useEffectEvent((signal: AbortSignal) =>
     api<GenerationHistory[]>(`/api/songs/${songId}/generations`, { signal }))
+  const loadAccount = useEffectEvent((signal: AbortSignal) => api<unknown>(generationQueuePath, { signal }))
   const receive = useEffectEvent((items: GenerationHistory[]) => {
     setFailed(false)
     setHistory(items)
@@ -52,15 +57,28 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
     const { signal } = controller
     let timer: ReturnType<typeof setTimeout>
     async function poll() {
+      let active = false
       try {
         const items = await load(signal)
         if (signal.aborted) return
         if (!isGenerationHistory(items)) throw new TypeError('Invalid generation history')
         receive(items)
-        if (items.some(isActive)) timer = setTimeout(poll, 2000)
+        active = items.some(isActive)
       } catch {
         if (!signal.aborted) setFailed(true)
       }
+      // Song history may be empty while another song has queued jobs.
+      if (signal.aborted) return
+      try {
+        const snapshot = await loadAccount(signal)
+        if (signal.aborted) return
+        if (!isGenerationQueue(snapshot)) throw new TypeError('Invalid queue snapshot')
+        setAccount(snapshot)
+        active ||= snapshot.queued_count > 0
+      } catch {
+        if (!signal.aborted) setAccount(null)
+      }
+      if (!signal.aborted && active) timer = setTimeout(poll, 2000)
     }
     void poll()
     return () => {
@@ -69,15 +87,13 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
     }
   }, [songId, job?.id, job?.status, attempt])
 
-  function refresh(updated?: Generation) {
-    if (updated) {
-      setHistory(items => items?.map(item => item.id === updated.id
-        ? { ...item, ...applyProgress(item, updated) } : item))
-    }
+  function refresh(update?: (item: GenerationHistory) => GenerationHistory) {
+    if (update) setHistory(items => items?.map(update))
     setFailed(false)
+    setAccount(undefined)
     setAttempt(n => n + 1)
   }
-  return { history, failed, refresh }
+  return { history, account, failed, refresh }
 }
 
 function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: Generation }) {
@@ -92,9 +108,12 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
   const notice = previewNotice(job, locale)
   const [disconnected, setDisconnected] = useState<string>()
   const [connection, setConnection] = useState(0)
-  const [command, setCommand] = useState<Command>()
+  const [command, setCommand] = useState<Command | 'cancelAll'>()
+  const [summary, setSummary] = useState<QueueCancellation>()
   const { busy, error, errorStatus, errorCode, run } = useAction()
-  const pending = busy ? command : undefined
+  const batch = command === 'cancelAll'
+  const single = batch ? undefined : command
+  const pending = busy ? single : undefined
   const active = job && isActive(job) ? job.id : null
   const queue = useSongQueue(api, draft.song_id, job, item => {
     setJob(prev => prev && applyProgress(prev, item))
@@ -152,7 +171,7 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
     }, next => {
       if (cancel || priority) {
         setJob(prev => prev?.id === action.id ? applyProgress(prev, next) : prev)
-        queue.refresh(next)
+        queue.refresh(item => item.id === next.id ? { ...item, ...applyProgress(item, next) } : item)
       } else {
         setFromHistory(true)
         setJob(next)
@@ -161,9 +180,44 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
     })
   }
 
-  const priorityCommand = command && 'queueVersion' in command
+  function cancelAll(snapshot: GenerationQueue) {
+    if (busy || !snapshot.queued_count) return
+    setCommand('cancelAll')
+    setSummary(undefined)
+    void run(async signal => {
+      try {
+        const result = await api<unknown>(cancelAllQueuedPath, {
+          method: 'POST', signal, body: JSON.stringify({ queue_version: snapshot.queue_version }),
+        })
+        if (!isQueueCancellation(result, snapshot)) throw new TypeError('Invalid cancellation result')
+        return result
+      } catch (reason) {
+        // Reconcile both views even on a conflict or a lost acknowledgement.
+        if (!signal.aborted) queue.refresh()
+        throw reason
+      }
+    }, result => {
+      // The receipt has no job IDs. Only the submitted snapshot proves membership.
+      function markCancelled<T extends Generation>(item: T) {
+        if (item.status !== 'queued' || item.queue_version !== snapshot.queue_version) return item
+        return {
+          ...item, status: 'cancelled' as const, error_code: null,
+          queue_position: null, estimated_wait_seconds: null, queue_version: result.queue_version,
+        }
+      }
+      setSummary(result)
+      setJob(prev => prev && markCancelled(prev))
+      queue.refresh(markCancelled)
+    })
+  }
+
+  const account = queue.account
+  const submitting = busy && !command
+  const retrying = submitting || (pending?.kind === 'retry' && pending.id === job?.id)
+  const cancellingAll = busy && batch
+  const priorityCommand = single && 'queueVersion' in single
   const actionError = errorStatus === 402 ? copy.insufficient
-    : command?.kind === 'cancel' && errorStatus === 409 ? copy.notQueued
+    : single?.kind === 'cancel' && errorStatus === 409 ? copy.notQueued
     : priorityCommand && errorCode === 'generation_not_reorderable' ? copy.notQueued
     : priorityCommand && errorStatus === 409 ? copy.priorityConflict
     : command ? copy.actionFailed : error
@@ -179,7 +233,7 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
       )}
       {dirty && <p>{t('Save your edits to preview the new revision.', '请先保存修改，再为新修订生成试听。')}</p>}
       <div role="status">
-        {busy && !command && t('Submitting…', '正在提交…')}
+        {submitting && t('Submitting…', '正在提交…')}
         {fromHistory && job && <p lang={lang}>{copy.revision} {job.revision}</p>}
         {(job?.status === 'queued' || job?.status === 'failed') && notice.error && <p>{notice.error}</p>}
         {job?.status === 'queued' && <>
@@ -188,7 +242,9 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
         </>}
         {job?.status === 'running' && <span lang={lang}>{copy.running}</span>}
         {job?.status === 'failed' && <span lang={lang}>{copy.failureRefund}</span>}
-        {job?.status === 'cancelled' && <span lang={lang}>{copy.refunded}</span>}
+        {job?.status === 'cancelled' && <span lang={lang}>
+          {summary?.queue_version === job.queue_version ? copy.cancelled : copy.refunded}
+        </span>}
         {job?.status === 'succeeded' && t(`V${job.version_number} saved · ${job.cost_credits} credits charged`,
           `已保存 V${job.version_number} · 已扣 ${job.cost_credits} 积分`)}
       </div>
@@ -203,11 +259,11 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
       {(!job || job.status === 'failed' || job.status === 'cancelled') && (
         <button type="button" className="primary-button" lang={job ? lang : locale} disabled={busy || dirty} onClick={submit}>
           {!job ? t('Generate preview', '生成试听')
-            : busy && (!pending || pending.id === job.id && pending.kind === 'retry') ? copy.retrying
+            : retrying ? copy.retrying
             : job.status === 'failed' ? copy.retryGeneration : copy.resubmit}
         </button>
       )}
-      {error && <p role="alert" className="form-error">{actionError}</p>}
+      {error && !batch && <p role="alert" className="form-error">{actionError}</p>}
       {job?.audio_url && <AudioPreview key={job.audio_url} api={api} path={job.audio_url} />}
       <section className="generation-history-shell" lang={lang}>
         <div className="generation-history-toolbar">
@@ -219,8 +275,27 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
             </select>
           </label>
         </div>
+        <div className="generation-account-queue" aria-busy={cancellingAll}>
+          {cancellingAll && <button type="button" className="secondary-button" disabled>{copy.cancellingAll}</button>}
+          {!cancellingAll && account && account.queued_count > 0 && <>
+            <p>{copy.queueScope.replace('{count}', String(account.queued_count))}</p>
+            <button type="button" className="secondary-button" disabled={busy}
+              onClick={() => cancelAll(account)}>{copy.cancelAll}</button>
+          </>}
+          {!cancellingAll && (account === null || account?.queued_count === 0) && <>
+            {account === null ? <p role="alert">{copy.queueFailed}</p> : <p>{copy.queueEmpty}</p>}
+            <button type="button" className="secondary-button" disabled={busy}
+              onClick={() => queue.refresh()}>{copy.refreshQueue}</button>
+          </>}
+          {batch && error && <p role="alert" className="form-error">
+            {errorCode === 'generation_queue_conflict' ? copy.priorityConflict : copy.bulkFailed}
+          </p>}
+          {batch && summary && <p role="status">{copy.bulkResult
+            .replace('{count}', String(summary.cancelled_count))
+            .replace('{credits}', String(summary.refunded_credits))}</p>}
+        </div>
         {queue.failed && <div className="workspace-state">
-          <p role="alert">{copy.failed}</p>
+          <p role="alert">{copy.failed}{batch && summary && ` ${copy.checkOlder}`}</p>
           <button type="button" className="secondary-button" onClick={() => queue.refresh()}>{copy.retry}</button>
         </div>}
         {!queue.failed && !queue.history && <p role="status">{copy.loading}</p>}

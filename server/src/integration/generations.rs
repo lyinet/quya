@@ -22,6 +22,8 @@ use super::{
 use crate::{ApiDoc, AppState, OpenApi, app_with_state, issue_token};
 
 const POST: &str = "/api/generations";
+const QUEUE: &str = "/api/generations/queue";
+const CANCEL_ALL: &str = "/api/generations/queue/cancel-all";
 
 async fn submit(app: &Router, auth: &str, body: &Value) -> Value {
     request(app, auth, POST, Some(body.clone()), S::ACCEPTED).await
@@ -58,6 +60,10 @@ async fn read(app: &Router, auth: &str, path: &str, mime: &str) -> Vec<u8> {
 }
 
 async fn fund(db: &PgPool, owner: Uuid) {
+    fund_amount(db, owner, 10).await;
+}
+
+async fn fund_amount(db: &PgPool, owner: Uuid, amount: i64) {
     let admin = user(db).await;
     sqlx::query("UPDATE users SET is_admin=true WHERE id=$1")
         .bind(admin)
@@ -65,7 +71,7 @@ async fn fund(db: &PgPool, owner: Uuid) {
         .await
         .unwrap();
     Workspace::new(db.clone(), admin)
-        .admin_top_up(owner, 10, "test-funds")
+        .admin_top_up(owner, amount, "test-funds")
         .await
         .unwrap();
 }
@@ -669,10 +675,200 @@ async fn queue_priority_is_persisted_scoped_versioned_and_rejects_nonqueued_jobs
     .await;
 }
 
+async fn queue_new_song(app: &Router, auth: &str) -> Uuid {
+    let draft = Uuid::new_v4();
+    let mut body = start(app, auth).await;
+    body["start"]["project_name"] = json!(format!("Project {draft}"));
+    save(app, auth, &format!("/api/drafts/{draft}"), &body, S::OK).await;
+    let job = submit(app, auth, &json!({"draft_id":draft,"revision":1})).await;
+    serde_json::from_value(job["id"].clone()).unwrap()
+}
+
+#[tokio::test]
+async fn cancel_all_is_account_scoped_versioned_and_atomic() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        fund_amount(&db, owner, 30).await;
+        fund(&db, other).await;
+        let repo = Workspace::new(db.clone(), owner);
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let a = issue_token(&state, owner, "access", 60).unwrap();
+        let b = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let at = |version: i64| Some(json!({"queue_version":version}));
+        request(&app, "", QUEUE, None, S::UNAUTHORIZED).await;
+        request(&app, "", CANCEL_ALL, at(0), S::UNAUTHORIZED).await;
+        for invalid in [
+            json!({}),
+            json!({"queue_version":-1}),
+            json!({"queue_version":"1"}),
+            json!({"queue_version":0,"user_id":other}),
+            json!({"queue_version":0,"ids":[]}),
+        ] {
+            request(&app, &a, CANCEL_ALL, Some(invalid), S::BAD_REQUEST).await;
+        }
+
+        // Seed nonqueued states and a legacy entry with no preview hold.
+        let legacy = repo.create_job(None, "music", &json!({})).await.unwrap();
+        let cancelled = queue_new_song(&app, &a).await;
+        request_with_method(
+            &app,
+            &a,
+            "POST",
+            &format!("{POST}/{cancelled}/cancel"),
+            None,
+            S::OK,
+        )
+        .await;
+        let mut untouched = vec![legacy.id, cancelled];
+        for status in ["running", "succeeded", "failed"] {
+            let id = queue_new_song(&app, &a).await;
+            let hold: Uuid = sqlx::query_scalar(
+                "UPDATE generation_jobs SET status=$2, attempts=1 WHERE id=$1 RETURNING freeze_id",
+            )
+            .bind(id)
+            .bind(status)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            if status != "running" {
+                let cost = if status == "succeeded" { 5 } else { 0 };
+                repo.settle(hold, cost, &format!("generation:{id}:close"))
+                    .await
+                    .unwrap();
+            }
+            untouched.push(id);
+        }
+        // A synthetic retry with a different hold makes count * current price incorrect.
+        let first = Uuid::new_v4();
+        let hold = repo
+            .freeze(7, &format!("generation:{first}:hold"))
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO generation_jobs (id, user_id, song_id, kind, source_draft_id,
+                source_revision, params, freeze_id, attempts, error_code, available_at)
+             SELECT $1, user_id, song_id, kind, source_draft_id, source_revision, params,
+                    $2, 1, 'provider_timeout', now()+interval '1 hour'
+             FROM generation_jobs WHERE id=$3",
+        )
+        .bind(first)
+        .bind(hold.id)
+        .bind(cancelled)
+        .execute(&db)
+        .await
+        .unwrap();
+        let second = queue_new_song(&app, &a).await;
+        let before = request(&app, &a, QUEUE, None, S::OK).await;
+        assert_eq!(before["queued_count"], 2);
+        let stale = before["queue_version"].as_i64().unwrap();
+        untouched.push(queue_new_song(&app, &b).await);
+        let snapshot = request(&app, &a, QUEUE, None, S::OK).await;
+        let version = stale + 1;
+        assert_eq!(snapshot, json!({"queued_count":2,"queue_version":version}));
+        assert_eq!(
+            request(&app, &b, QUEUE, None, S::OK).await["queued_count"],
+            1
+        );
+        let read_jobs = "SELECT to_jsonb(j) FROM generation_jobs j WHERE id=ANY($1) ORDER BY id";
+        let original: Vec<Value> = sqlx::query_scalar(read_jobs)
+            .bind(&untouched)
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        request(&app, &a, CANCEL_ALL, at(stale), S::CONFLICT).await;
+        assert_eq!(ledger(&db, owner).await, (8, 17, 6, 1, 2));
+
+        // Fail the second refund after the first has posted. Neither cancellation may survive.
+        sqlx::query(&format!(
+            "ALTER TABLE credit_ledger ADD CONSTRAINT stop_second
+            CHECK (idempotency_key <> 'generation:{second}:close') NOT VALID"
+        ))
+        .execute(&db)
+        .await
+        .unwrap();
+        request(&app, &a, CANCEL_ALL, at(version), S::INTERNAL_SERVER_ERROR).await;
+        assert_eq!(request(&app, &a, QUEUE, None, S::OK).await, snapshot);
+        assert_eq!(ledger(&db, owner).await, (8, 17, 6, 1, 2));
+        sqlx::query("ALTER TABLE credit_ledger DROP CONSTRAINT stop_second")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let result = request(&app, &a, CANCEL_ALL, at(version), S::OK).await;
+        assert_eq!(
+            result,
+            json!({"cancelled_count":2,"refunded_credits":12,"queue_version":version+1})
+        );
+        request(&app, &a, CANCEL_ALL, at(version), S::CONFLICT).await;
+        assert_eq!(
+            request(&app, &a, CANCEL_ALL, at(version + 1), S::OK).await,
+            json!({"cancelled_count":0,"refunded_credits":0,"queue_version":version+1})
+        );
+        assert_eq!(
+            request(&app, &a, QUEUE, None, S::OK).await,
+            json!({"queued_count":0,"queue_version":version+1})
+        );
+        for id in [first, second] {
+            let job = request_with_method(
+                &app,
+                &a,
+                "POST",
+                &format!("{POST}/{id}/cancel"),
+                None,
+                S::OK,
+            )
+            .await;
+            assert_eq!(job["status"], "cancelled");
+            assert!(job["error_code"].is_null() && job["queue_position"].is_null());
+            assert!(job["version_id"].is_null());
+            assert_eq!(job["queue_version"], version + 1);
+            let events: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM generation_job_events WHERE job_id=$1 AND status='cancelled'",
+            )
+            .bind(id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            assert_eq!(events, 1);
+        }
+        assert_eq!(
+            sqlx::query_scalar::<_, Value>(read_jobs)
+                .bind(&untouched)
+                .fetch_all(&db)
+                .await
+                .unwrap(),
+            original
+        );
+        assert_eq!(ledger(&db, owner).await, (20, 5, 6, 1, 4));
+        assert_eq!(ledger(&db, other).await, (5, 5, 1, 0, 0));
+    })
+    .await;
+}
+
 #[test]
 fn generation_endpoints_document_access_and_media() {
     let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
     let schemas = &doc["components"]["schemas"];
+    let cancel_all = &doc["paths"][CANCEL_ALL]["post"];
+    assert_eq!(
+        cancel_all["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/CancelQueuedGenerations"
+    );
+    assert_eq!(
+        schemas["CancelQueuedGenerations"]["required"],
+        json!(["queue_version"])
+    );
+    for code in ["400", "401", "409", "500"] {
+        assert!(cancel_all["responses"][code].is_object());
+    }
+    for field in ["cancelled_count", "refunded_credits", "queue_version"] {
+        assert!(schemas["QueueCancellation"]["properties"][field].is_object());
+    }
+    assert!(schemas["GenerationQueue"]["properties"]["queued_count"].is_object());
+    assert!(schemas["GenerationQueue"]["properties"]["queue_version"].is_object());
+    assert!(doc["paths"][QUEUE]["get"]["responses"]["401"].is_object());
     let priority = &doc["paths"]["/api/generations/{id}/priority"]["post"];
     assert_eq!(
         priority["requestBody"]["content"]["application/json"]["schema"]["$ref"],
@@ -703,6 +899,8 @@ fn generation_endpoints_document_access_and_media() {
     );
     for (path, method, code, mime) in [
         (POST, "post", "202", "application/json"),
+        (QUEUE, "get", "200", "application/json"),
+        (CANCEL_ALL, "post", "200", "application/json"),
         (
             "/api/generations/{id}/replay",
             "post",

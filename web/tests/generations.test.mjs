@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { URL } from 'node:url'
 import { applyProgress, cancelGenerationPath, followGeneration, fusionGenerationLabel, generationHistoryCopy, generationHistoryStatus,
   generationHistoryText, generationPayload, isGenerationHistory, previewNotice, providerCopy,
+  generationQueuePath, cancelAllQueuedPath, isGenerationQueue, isQueueCancellation,
   queueHint, replayGenerationPath, reorderGenerationPath } from '../src/generations.ts'
 
 const { AbortController, ReadableStream, TextEncoder } = globalThis
@@ -163,6 +164,27 @@ test('automatic retry clears the old error and final detail retains the simulati
   const job = await followGeneration(api, id, new AbortController().signal, event => errors.push(previewNotice(event).error))
   assert.deepEqual(errors, [providerCopy.en.provider_rate_limited, ''])
   assert.equal(previewNotice(job, 'zh').mode, '模拟模式 · 当前未启用真实生成。')
+})
+
+test('account queue snapshots and cancellation totals require safe, matching counts and versions', () => {
+  assert.equal(generationQueuePath, '/api/generations/queue')
+  assert.equal(cancelAllQueuedPath, '/api/generations/queue/cancel-all')
+  const snapshot = { queued_count: 2, queue_version: 14 }
+  const result = { cancelled_count: 2, refunded_credits: 12, queue_version: 15 }
+  assert.ok(isGenerationQueue(snapshot))
+  assert.ok(isQueueCancellation(result, snapshot))
+  const empty = { queued_count: 0, queue_version: 0 }
+  assert.ok(isGenerationQueue(empty))
+  assert.ok(isQueueCancellation({ cancelled_count: 0, refunded_credits: 0, queue_version: 0 }, empty))
+  for (const invalid of [undefined, null, -1, 1.5, Infinity, NaN, '2', Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(isGenerationQueue({ ...snapshot, queue_version: invalid }), false)
+    assert.equal(isGenerationQueue({ ...snapshot, queued_count: invalid }), false)
+    assert.equal(isQueueCancellation({ ...result, refunded_credits: invalid }, snapshot), false)
+  }
+  for (const invalid of [null, {}, { ...result, cancelled_count: 1 }, { ...result, refunded_credits: 0 },
+    { ...result, queue_version: 14 }, { ...result, queue_version: 16 }]) {
+    assert.equal(isQueueCancellation(invalid, snapshot), false)
+  }
 })
 
 test('priority requests need a non-negative safe queue version from history', () => {

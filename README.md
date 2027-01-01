@@ -146,6 +146,20 @@ Apply `0015_generation_queue.sql` → `0016_generation_queue_priority.sql` befor
 | `generation_queue_conflict` | Check the refreshed position before retrying. | 刷新后确认位置再试。 | 重新整理後確認位置再試。 |
 | `generation_not_reorderable` | The job has left the queue. | 任务已离队，无法调整。 | 任務已離開佇列，無法調整。 |
 
+**S27 · [Cancel all my queued jobs / 批量取消排队任务 / 批次取消排隊任務](docs/development.md#s27)** — Open a saved draft and check the count above **Generation history**. **Cancel all my queued jobs** immediately cancels your queued previews **across all songs**, including delayed retries. It shows the number cancelled and the total credits returned. Running and finished jobs, other accounts and legacy jobs without a hold stay unchanged. A queue conflict refreshes the count without resubmitting. A refund failure rolls back the entire batch.
+
+打开已保存的草稿，在「生成历史」上方核对数量。点击「取消我的全部排队任务」立即取消本人**所有歌曲**的排队试听任务，包含等待自动重试的任务，并显示取消数量和实退积分总额。运行中、已结束、他人及无冻结记录的旧任务不受影响。队列冲突时刷新数量，不自动重发。任一退款失败则整批回滚。
+
+開啟已儲存的草稿，在「生成歷史」上方核對數量。點選「取消我的全部排隊任務」立即取消本人**所有歌曲**的排隊試聽任務，包含等待自動重試的任務，並顯示取消數量和實退積分總額。執行中、已結束、他人及無凍結紀錄的舊任務不受影響。佇列衝突時重新整理數量，不會自動重送。任一退款失敗則整批回復原狀。
+
+While the batch is pending, **Retry generation** stays disabled on failed previews. You can retry them manually once the request finishes. As soon as the server confirms cancellation, queued previews from the submitted snapshot show **Cancelled**. Their queue positions and controls disappear even if history fails to refresh. Use **Retry history** to check older records.
+
+批量取消期间，生成失败的试听仍显示「重试生成」，按钮暂时禁用，请求结束后可手动重试。收到确认回执后，与提交快照版本一致的排队试听立即显示「已取消」，不再显示排队位置和队列操作。若历史刷新失败，可点击「重试读取历史」核对较旧记录。
+
+批次取消期間，生成失敗的試聽仍顯示「重試生成」，按鈕暫時停用，請求結束後可手動重試。收到確認回執後，與送出時快照版本相符的排隊試聽立即顯示「已取消」，不再顯示排隊位置和佇列操作。若歷史重新整理失敗，可點選「重試讀取歷史」核對較舊紀錄。
+
+S27 needs no new migration. Use the S26 order above, then update the API before the Web app. / S27 无新增迁移。沿用上方 S26 顺序，先更新 API，再更新网页。 / S27 無新增遷移。沿用上方 S26 順序，先更新 API，再更新網頁。
+
 [Offline checks / 离线回归 / 離線回歸](docs/development.md#s26-checks) · Web
 
 ```sh

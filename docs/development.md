@@ -913,3 +913,48 @@ git diff --check
 cargo test --offline --locked -j 1 --bin quya-server integration::generations::generation_endpoints_document_access_and_media -- --test-threads=1
 QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::generations:: -- --test-threads=1
 ```
+
+<a id="s27"></a>
+
+### S27 · Cancel all my queued jobs / 批量取消排队任务 / 批次取消排隊任務
+
+Open a saved draft. Above **Generation history**, review the number queued across all your songs, even when this song has no history. **Cancel all my queued jobs** takes effect in one click. The result shows the number cancelled and credits actually refunded. English is the default. Use the history language selector for Simplified or Traditional Chinese. If the count is zero or unavailable, use **Refresh queue**.
+
+打开已保存的草稿，在「生成历史」上方查看本人所有歌曲的排队总数，即使本歌曲没有历史记录也能操作。点击「取消我的全部排队任务」立即生效，结果显示取消数量与实退积分。默认英文，可在历史语言选择器切换简体或繁体。数量为零或读取失败时可点击「刷新队列」。
+
+開啟已儲存的草稿，在「生成歷史」上方查看本人所有歌曲的排隊總數，即使本歌曲沒有歷史紀錄也能操作。點選「取消我的全部排隊任務」立即生效，結果顯示取消數量與實退積分。預設英文，可在歷史語言選單切換簡體或繁體。數量為零或讀取失敗時可點選「重新整理佇列」。
+
+During a batch request, a failed preview keeps the **Retry generation** label. The button is disabled until the request finishes. Only an explicit retry shows **Retrying…**.
+
+批量请求期间，失败试听保留「重试生成」按钮文字，按钮暂时禁用。请求结束后可手动重试，只有实际发起重试时才显示「正在重试…」。
+
+批次請求期間，失敗試聽保留「重試生成」按鈕文字，按鈕暫時停用。請求結束後可手動重試，只有實際發起重試時才顯示「正在重試…」。
+
+| Authenticated API / 登录接口 / 登入介面 | Request / 请求 / 請求 | Example response / 响应示例 / 回應範例 |
+| --- | --- | --- |
+| `GET /api/generations/queue` | No body / 无请求体 / 無請求本文 | `{"queued_count":2,"queue_version":7}` |
+| `POST /api/generations/queue/cancel-all` | `{"queue_version":7}` | `{"cancelled_count":2,"refunded_credits":10,"queue_version":8}` |
+
+The receipt gives the total refund for the batch. Individual previews show **Cancelled** without assigning a refund amount to each job. In this example, once the receipt passes validation, the app immediately marks queued previews and history rows at the **submitted version 7** as cancelled, clears their position, wait and queue controls, and stops tracking the cancelled preview. Version 8 is the result of the cancellation. A preview at version 6 may already be running and keeps its progress stream. If the history refresh fails, use **Retry history** to check older records without repeating the cancellation.
+
+回执只提供整批实退总额，单项试听显示「已取消」，不推算每项退款。以上例为准，回执校验通过后，页面立即将**提交版本 7** 的排队试听和历史行标为已取消，清除排队位置、预计等待时间和队列操作，并停止跟踪已取消试听的进度。版本 8 是取消后的版本。版本 6 的旧试听可能已经运行，仍保留进度连接。若历史刷新失败，点击「重试读取历史」核对较旧记录，不会重复提交取消请求。
+
+回執只提供整批實退總額，單項試聽顯示「已取消」，不推算每項退款。以上例為準，回執驗證通過後，頁面立即將**送出時版本 7** 的排隊試聽和歷史列標為已取消，清除排隊位置、預計等待時間和佇列操作，並停止追蹤已取消試聽的進度。版本 8 是取消後的版本。版本 6 的舊試聽可能已經執行，仍保留進度連線。若歷史重新整理失敗，點選「重試讀取歷史」核對較舊紀錄，不會重複送出取消請求。
+
+The session supplies the owner. Only a nonnegative integer version is accepted. Unknown fields, including owner or job IDs, return `400`. Under the S26 lock, the server checks the shared version before selecting the owner's queued previews with a hold, including retries in backoff. Running, succeeded, failed, already cancelled and legacy jobs without holds stay unchanged. Each cancellation uses the S25 status event and zero-cost settlement. The total comes from the ledger. A failed settlement rolls back the batch. A nonempty batch increments the version once. At the current version an empty batch returns two zeros and keeps the version.
+
+服务端从会话确定本人。仅接受非负整数版本，附带用户或任务 ID 等额外字段返回 `400`。取得 S26 共享锁后先核对版本，再选取本人已冻结积分的排队试听任务，含等待自动重试的任务。运行中、成功、失败、已取消及无冻结的旧任务保持不变。逐项沿用 S25 状态事件与零成本结算，按流水求和。任一结算失败则整批回滚。非空批次只推进一次版本，版本匹配的空批次返回零项、零积分，版本不变。
+
+伺服器從工作階段確認本人。僅接受非負整數版本，附帶使用者或任務 ID 等額外欄位會回傳 `400`。取得 S26 共用鎖後先核對版本，再選取本人已凍結積分的排隊試聽任務，含等待自動重試的任務。執行中、成功、失敗、已取消及無凍結的舊任務維持不變。逐項沿用 S25 狀態事件與零成本結算，依明細加總。任一結算失敗則整批回復原狀。非空批次只推進一次版本，版本相符的空批次回傳零項、零積分，版本不變。
+
+**409 `generation_queue_conflict`** — Even a change by another account can invalidate the snapshot. No jobs are cancelled by that request. The app refreshes both views without resending. Review the new count before trying again. If a reply is lost, also check your credit history.
+
+其他账号的操作也可能令版本过期。冲突请求不取消任何任务，页面刷新数量和歌曲历史，不自动重发。再次操作前请核对新数量。若响应丢失，请同时核对积分流水。
+
+其他帳號的操作也可能令版本過期。衝突請求不會取消任何任務，頁面會重新整理數量和歌曲歷史，不會自動重送。再次操作前請核對新數量。若回應遺失，請一併核對積分明細。
+
+**Upgrade and checks / 升级与验证 / 升級與驗證** — No new migration. Follow [S26](#s26) in order, `0015` → `0016` → API and worker → Web. The [serial offline checks](#s26-checks) include S27. The PostgreSQL test `cancel_all_is_account_scoped_versioned_and_atomic` requires a disposable local database.
+
+无需新增迁移。依次应用 0015、0016，更新 API 与 worker，再更新网页。沿用 S26 离线串行命令，含 S27 测试。数据库用例仅在隔离的本地临时 PostgreSQL 库执行。
+
+無需新增遷移。依序套用 0015、0016，更新 API 與 worker，再更新網頁。沿用 S26 離線循序指令，含 S27 測試。資料庫測試僅在隔離的本機臨時 PostgreSQL 資料庫執行。

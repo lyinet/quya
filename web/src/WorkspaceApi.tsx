@@ -3,6 +3,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { apiError, clearSession, refreshSession } from './auth'
 import type { AuthSession } from './auth'
+import { cancelAllQueuedPath } from './generations'
 
 type ApiOptions = RequestInit & { responseType?: 'stream' | 'blob' }
 export type RequestApi = <T>(url: string, options?: ApiOptions) => Promise<T>
@@ -55,7 +56,8 @@ export function useWorkspaceApi({ session, setSession }: {
       if (url.startsWith('/api/generations') && response.status === 402) {
         throw new RequestError('You need 5 available credits to generate a preview.', '生成试听需要 5 个可用积分。', response.status)
       }
-      if (response.status === 409 && url.startsWith('/api/generations/') && url.endsWith('/priority')) {
+      if (response.status === 409 && (url === cancelAllQueuedPath ||
+        (url.startsWith('/api/generations/') && url.endsWith('/priority')))) {
         const conflict = await response.json().catch(() => null)
         throw new RequestError('The queue changed.', '队列已变化。', response.status, conflict?.error?.code)
       }

@@ -28,6 +28,31 @@ export interface GenerationHistory extends Generation {
   created_at: string
 }
 
+export type GenerationQueue = { queued_count: number, queue_version: number }
+export type QueueCancellation = { cancelled_count: number, refunded_credits: number, queue_version: number }
+export const generationQueuePath = '/api/generations/queue'
+export const cancelAllQueuedPath = `${generationQueuePath}/cancel-all`
+
+function nonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+export function isGenerationQueue(value: unknown): value is GenerationQueue {
+  return !!value && typeof value === 'object' &&
+    'queued_count' in value && nonNegativeInteger(value.queued_count) &&
+    'queue_version' in value && nonNegativeInteger(value.queue_version)
+}
+
+export function isQueueCancellation(value: unknown, snapshot: GenerationQueue): value is QueueCancellation {
+  if (!value || typeof value !== 'object') return false
+  const count = snapshot.queued_count
+  return 'cancelled_count' in value && value.cancelled_count === count &&
+    'refunded_credits' in value && nonNegativeInteger(value.refunded_credits) &&
+    (count === 0 ? value.refunded_credits === 0 : value.refunded_credits > 0) &&
+    'queue_version' in value && nonNegativeInteger(value.queue_version) &&
+    value.queue_version === snapshot.queue_version + (count === 0 ? 0 : 1)
+}
+
 export const generationHistoryLanguages = ['en', 'zh', 'zh-Hant'] as const
 export type GenerationHistoryLanguage = typeof generationHistoryLanguages[number]
 
@@ -37,6 +62,7 @@ export const generationHistoryCopy = {
     empty: 'No saved generations for this song yet.',
     loading: 'Loading generation history…',
     failed: 'Generation history could not be loaded.',
+    checkOlder: 'Use “Retry history” to check older records.',
     retry: 'Retry history',
     revision: 'Revision',
     simulation: 'Simulation',
@@ -46,6 +72,12 @@ export const generationHistoryCopy = {
     queuePosition: 'Queue position', estimatedWait: 'Estimated wait', seconds: 's',
     moveUp: 'Move up', moveDown: 'Move down', moveTop: 'Move to top', moving: 'Moving…',
     priorityConflict: 'The queue changed. Refreshing the list before you try again.',
+    queueScope: 'Across all my songs · {count} queued. Running jobs will continue.',
+    cancelAll: 'Cancel all my queued jobs', cancellingAll: 'Cancelling queued jobs…',
+    bulkResult: 'Cancelled {count} · Refunded {credits} credits',
+    bulkFailed: 'Could not confirm cancellation. Check your queue and credit history before trying again.',
+    queueFailed: 'Could not load your queue.', refreshQueue: 'Refresh queue',
+    queueEmpty: 'No queued jobs across your songs.',
     cancel: 'Cancel queued job', cancelling: 'Cancelling…', cancelled: 'Cancelled',
     waitingRetry: 'Waiting to retry…', reconnect: 'Reconnect to progress',
     failureRefund: 'Generation failed. Your credits were returned.',
@@ -65,6 +97,7 @@ export const generationHistoryCopy = {
     empty: '这首歌还没有保存的生成任务。',
     loading: '正在读取生成历史…',
     failed: '生成历史读取失败。',
+    checkOlder: '可点击「重试读取历史」核对较旧记录。',
     retry: '重试读取历史',
     revision: '修订',
     simulation: '模拟生成',
@@ -74,6 +107,12 @@ export const generationHistoryCopy = {
     queuePosition: '排队位置', estimatedWait: '预计等待', seconds: '秒',
     moveUp: '上移', moveDown: '下移', moveTop: '置顶', moving: '正在调整…',
     priorityConflict: '队列已变化，正在刷新列表，请重试。',
+    queueScope: '我的所有歌曲共 {count} 个任务排队中。运行中的任务将继续。',
+    cancelAll: '取消我的全部排队任务', cancellingAll: '正在批量取消…',
+    bulkResult: '已取消 {count} 个任务，已退回 {credits} 积分。',
+    bulkFailed: '无法确认批量取消结果，请先核对队列和积分流水再试。',
+    queueFailed: '无法读取我的队列。', refreshQueue: '刷新队列',
+    queueEmpty: '我的所有歌曲都没有排队中的任务。',
     cancel: '取消排队', cancelling: '正在取消…', cancelled: '已取消',
     waitingRetry: '等待自动重试…', reconnect: '重新连接进度',
     failureRefund: '生成失败，积分已退回。',
@@ -93,6 +132,7 @@ export const generationHistoryCopy = {
     empty: '這首歌還沒有保存的生成任務。',
     loading: '正在讀取生成歷史…',
     failed: '生成歷史讀取失敗。',
+    checkOlder: '可點選「重試讀取歷史」核對較舊紀錄。',
     retry: '重試讀取歷史',
     revision: '修訂',
     simulation: '模擬生成',
@@ -102,6 +142,12 @@ export const generationHistoryCopy = {
     queuePosition: '排隊位置', estimatedWait: '預計等待', seconds: '秒',
     moveUp: '上移', moveDown: '下移', moveTop: '置頂', moving: '正在調整…',
     priorityConflict: '佇列已變更，正在重新整理列表，請重試。',
+    queueScope: '我的所有歌曲共有 {count} 個任務排隊中。執行中的任務將繼續。',
+    cancelAll: '取消我的全部排隊任務', cancellingAll: '正在批次取消…',
+    bulkResult: '已取消 {count} 個任務，已退回 {credits} 積分。',
+    bulkFailed: '無法確認批次取消結果，請先核對佇列和積分明細再試。',
+    queueFailed: '無法讀取我的佇列。', refreshQueue: '重新整理佇列',
+    queueEmpty: '我的所有歌曲都沒有排隊中的任務。',
     cancel: '取消排隊', cancelling: '正在取消…', cancelled: '已取消',
     waitingRetry: '等待自動重試…', reconnect: '重新連線以查看進度',
     failureRefund: '生成失敗，積分已退回。',
@@ -175,7 +221,7 @@ export function isGenerationHistory(value: unknown): value is GenerationHistory[
     typeof item.id === 'string' && /^[a-z0-9_-]+$/i.test(item.id) &&
     Number.isSafeInteger(item.revision) && item.revision > 0 &&
     Number.isSafeInteger(item.attempts) && item.attempts >= 0 &&
-    Number.isSafeInteger(item.queue_version) && item.queue_version >= 0 &&
+    nonNegativeInteger(item.queue_version) &&
     typeof item.created_at === 'string' && Number.isFinite(Date.parse(item.created_at)) &&
     item.params && typeof item.params === 'object' && !Array.isArray(item.params) &&
     !Object.hasOwn(item.params, 'sections') &&

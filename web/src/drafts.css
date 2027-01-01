@@ -120,6 +120,10 @@
 .generation audio { width: 100%; min-width: 0; }
 .generation-history { display: grid; gap: .65rem; border-top: 1px solid var(--line); padding-top: 1rem; }
 .generation-history-shell { display: grid; gap: .65rem; }
+.generation-account-queue { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+.generation-account-queue:empty { display: none; }
+.generation-account-queue p { margin: 0; flex: 1 1 15rem; }
+.generation-account-queue [role] { flex-basis: 100%; }
 .generation-history-toolbar { display: flex; justify-content: flex-end; }
 .generation-history-toolbar label { display: flex; align-items: center; gap: .4rem; color: var(--muted); font-size: .8rem; }
 .generation-history-toolbar select { max-width: 100%; padding: .35rem; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; }

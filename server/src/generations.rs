@@ -43,6 +43,27 @@ pub struct ReorderGeneration {
 }
 
 #[derive(FromRow, Serialize, ToSchema)]
+pub struct GenerationQueue {
+    /// Cancellable previews across all songs owned by this account.
+    pub queued_count: i64,
+    pub queue_version: i64,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CancelQueuedGenerations {
+    #[schema(minimum = 0)]
+    pub queue_version: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct QueueCancellation {
+    pub cancelled_count: i64,
+    pub refunded_credits: i64,
+    pub queue_version: i64,
+}
+
+#[derive(FromRow, Serialize, ToSchema)]
 pub struct Generation {
     pub id: Uuid,
     pub status: JobStatus,
@@ -164,11 +185,12 @@ pub(crate) async fn next_queue_priority(conn: &mut PgConnection) -> sqlx::Result
     .await
 }
 
-pub(crate) async fn bump_queue_version(conn: &mut PgConnection) -> sqlx::Result<()> {
-    sqlx::query("UPDATE generation_queue_state SET version=version+1 WHERE id=TRUE")
-        .execute(conn)
-        .await?;
-    Ok(())
+pub(crate) async fn bump_queue_version(conn: &mut PgConnection) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "UPDATE generation_queue_state SET version=version+1 WHERE id=TRUE RETURNING version",
+    )
+    .fetch_one(conn)
+    .await
 }
 
 impl Workspace {
@@ -261,12 +283,82 @@ impl Workspace {
         Ok(result)
     }
 
+    pub async fn generation_queue(&self) -> sqlx::Result<GenerationQueue> {
+        // One statement gives even an empty account a consistent count and version.
+        sqlx::query_as(
+            "SELECT (SELECT count(*) FROM generation_jobs
+                     WHERE user_id=$1 AND status='queued' AND freeze_id IS NOT NULL) AS queued_count,
+                    version AS queue_version FROM generation_queue_state WHERE id=TRUE",
+        )
+        .bind(self.user_id)
+        .fetch_one(&self.db)
+        .await
+    }
+
+    pub async fn cancel_queued_generations(
+        &self,
+        input: CancelQueuedGenerations,
+    ) -> Result<QueueCancellation, GenerationError> {
+        if input.queue_version < 0 {
+            return Err(GenerationError::InvalidQueueVersion);
+        }
+        let mut tx = self.db.begin().await?;
+        let mut version = lock_queue(&mut tx).await?;
+        if version != input.queue_version {
+            return Err(GenerationError::QueueConflict);
+        }
+        // As with a single cancel, lock the queue before the jobs and their holds.
+        // Include retries in backoff. Never skip a locked row or partially commit.
+        let jobs: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM generation_jobs
+             WHERE user_id=$1 AND status='queued' AND freeze_id IS NOT NULL
+             ORDER BY queue_priority, available_at, created_at, id FOR UPDATE",
+        )
+        .bind(self.user_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut cancelled_count = 0;
+        let mut refunded_credits = 0;
+        for id in jobs {
+            refunded_credits += self.cancel_locked_generation(&mut tx, id).await?;
+            cancelled_count += 1;
+        }
+        if cancelled_count > 0 {
+            version = bump_queue_version(&mut tx).await?;
+        }
+        tx.commit().await?;
+        Ok(QueueCancellation {
+            cancelled_count,
+            refunded_credits,
+            queue_version: version,
+        })
+    }
+
+    // Both callers hold the queue lock and have verified the locked job is queued.
+    async fn cancel_locked_generation(
+        &self,
+        conn: &mut PgConnection,
+        id: Uuid,
+    ) -> sqlx::Result<i64> {
+        let hold: Uuid = sqlx::query_scalar(
+            "UPDATE generation_jobs SET status='cancelled', error_code=NULL,
+                    updated_at=clock_timestamp()
+             WHERE id=$1 AND user_id=$2 AND status='queued' AND freeze_id IS NOT NULL
+             RETURNING freeze_id",
+        )
+        .bind(id)
+        .bind(self.user_id)
+        .fetch_one(&mut *conn)
+        .await?;
+        self.finish_generation(conn, id, hold, 0, false).await
+    }
+
     pub async fn cancel_generation(&self, id: Uuid) -> Result<Generation, GenerationError> {
         let mut tx = self.db.begin().await?;
         lock_queue(&mut tx).await?;
         // A worker claim locks this same row. Recheck the status after acquiring it.
-        let (status, hold): (JobStatus, Uuid) = sqlx::query_as(
-            "SELECT status, freeze_id FROM generation_jobs
+        let status: JobStatus = sqlx::query_scalar(
+            "SELECT status FROM generation_jobs
              WHERE user_id=$1 AND id=$2 AND freeze_id IS NOT NULL FOR UPDATE",
         )
         .bind(self.user_id)
@@ -275,15 +367,7 @@ impl Workspace {
         .await?;
         match status {
             JobStatus::Queued => {
-                sqlx::query(
-                    "UPDATE generation_jobs SET status='cancelled', error_code=NULL,
-                            updated_at=clock_timestamp() WHERE id=$1 AND user_id=$2",
-                )
-                .bind(id)
-                .bind(self.user_id)
-                .execute(&mut *tx)
-                .await?;
-                self.finish_generation(&mut tx, id, hold, 0, false).await?;
+                self.cancel_locked_generation(&mut tx, id).await?;
                 bump_queue_version(&mut tx).await?;
             }
             // A lost HTTP response may cause a repeat. Never close the hold twice.
@@ -517,7 +601,8 @@ impl Workspace {
     }
 
     /// The worker or cancellation path owns the job lock in this transaction.
-    /// A failed settlement rolls back both the state change and its event.
+    /// Return the credits actually released to the balance. A failed settlement
+    /// rolls back both the state change and its event.
     pub(crate) async fn finish_generation(
         &self,
         conn: &mut PgConnection,
@@ -525,7 +610,7 @@ impl Workspace {
         freeze_id: Uuid,
         cost: i64,
         success: bool,
-    ) -> sqlx::Result<()> {
+    ) -> sqlx::Result<i64> {
         if success {
             let (song, parent, mut params): (Uuid, Uuid, Value) = sqlx::query_as(
                 "SELECT j.song_id, l.version_id, j.params FROM generation_jobs j
@@ -569,7 +654,7 @@ impl Workspace {
                 .execute(&mut *conn)
                 .await?;
         }
-        credits::post_in(
+        let entry = credits::post_in(
             conn,
             self.user_id,
             Operation::Settle {
@@ -583,7 +668,7 @@ impl Workspace {
             CreditError::Database(e) => e,
             _ => sqlx::Error::Protocol("generation hold cannot be closed".into()),
         })?;
-        Ok(())
+        Ok(entry.balance_delta)
     }
 }
 

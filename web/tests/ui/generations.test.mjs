@@ -3,6 +3,8 @@ import test from 'node:test'
 import { act, GenerationPanel, h, mount, useWorkspaceApi } from './render.mjs'
 
 const base = '/api/generations'
+const queuePath = base + '/queue'
+const cancelAllPath = queuePath + '/cancel-all'
 const historyPath = '/api/songs/song/generations'
 const draft = { id: 'draft', revision: 2, song_id: 'song', generation_id: 'current' }
 
@@ -18,16 +20,26 @@ function job(id, status, revision = 2) {
   }
 }
 
+function accountQueue(rows) {
+  return { queued_count: rows.filter(row => row.status === 'queued').length,
+    queue_version: rows[0]?.queue_version ?? 0 }
+}
+
 function setup(t, initial, options = {}) {
   const view = mount(t)
-  const state = { rows: initial, posts: [], streams: [], versions: [], historyReads: 0 }
+  const state = { rows: initial, posts: [], streams: [], versions: [], historyReads: 0, accountReads: 0 }
   async function api(path, { method, signal, body } = {}) {
     if (method === 'POST') {
       state.posts.push([path, body && JSON.parse(body)])
       return state.respond(path)
     }
+    if (path === queuePath) {
+      state.accountReads++
+      return state.account ? state.account(signal) : accountQueue(state.rows)
+    }
     if (path === historyPath) {
       state.historyReads++
+      if (state.history) return state.history(signal)
       if (state.historyError) throw new TypeError()
       return structuredClone(state.rows)
     }
@@ -45,7 +57,8 @@ function setup(t, initial, options = {}) {
     return structuredClone(detail)
   }
   const render = () => view.render(h(GenerationPanel, {
-    api, draft, dirty: !!options.dirty, onVersion: version => state.versions.push(version),
+    api, draft: options.noPreview ? { ...draft, generation_id: null } : draft,
+    dirty: !!options.dirty, onVersion: version => state.versions.push(version),
   }))
   const language = value => act(async () => {
     const select = view.container.findAll('SELECT')[0]
@@ -54,6 +67,255 @@ function setup(t, initial, options = {}) {
   })
   return { ...view, render, state, language }
 }
+
+test('cancel all uses the account version once, reconciles the preview and localizes actual ledger totals', async t => {
+  const current = job('current', 'queued')
+  const running = job('other', 'running', 1)
+  const { render, state, language, container, button } = setup(t, [current, running], { dirty: true })
+  state.account = () => ({ queued_count: 3, queue_version: 17 })
+  await render()
+  assert.match(container.textContent, /Across all my songs · 3 queued. Running jobs will continue/)
+  assert.ok(button('Cancel all my queued jobs'))
+  await language('zh')
+  assert.match(container.textContent, /我的所有歌曲共 3 个任务排队中/)
+  assert.ok(button('取消我的全部排队任务'))
+  await language('zh-Hant')
+  const pending = Promise.withResolvers()
+  state.respond = () => pending.promise
+  const stream = state.streams.at(-1)
+  await act(async () => {
+    const cancel = button('取消我的全部排隊任務')
+    cancel.emit('click')
+    cancel.emit('click')
+  })
+  assert.deepEqual(state.posts, [[cancelAllPath, { queue_version: 17 }]])
+  assert.notEqual(button('正在批次取消…').getAttribute('disabled'), null)
+  assert.notEqual(button('取消排隊').getAttribute('disabled'), null)
+  assert.notEqual(button('下移').getAttribute('disabled'), null)
+  state.rows = [{ ...job('current', 'cancelled'), queue_version: 18 }, running]
+  state.account = () => ({ queued_count: 0, queue_version: 18 })
+  await act(async () => pending.resolve({ cancelled_count: 3, refunded_credits: 16, queue_version: 18 }))
+  assert.match(container.textContent, /已取消 3 個任務，已退回 16 積分/)
+  assert.doesNotMatch(container.textContent, /全部排隊任務|排隊位置|正在批次取消/)
+  assert.match(container.findAll('ARTICLE')[1].textContent, /生成中/)
+  assert.ok(stream.signal.aborted)
+  assert.deepEqual(state.versions, [])
+  await language('zh')
+  assert.match(container.textContent, /已取消 3 个任务，已退回 16 积分/)
+  await language('en')
+  assert.match(container.textContent, /Cancelled 3 · Refunded 16 credits/)
+  assert.ok(button('Generate again'))
+})
+
+test('bulk cancellation leaves a failed preview ready for an explicit retry in all three languages', async t => {
+  const { render, state, container, click, button, language } = setup(t, [
+    job('current', 'failed'), job('other', 'queued', 1),
+  ])
+  await render()
+  const pending = Promise.withResolvers()
+  state.respond = () => pending.promise
+  await click('Cancel all my queued jobs')
+  assert.match(container.textContent, /Queue position/)
+  for (const [lang, cancelling, retry] of [
+    ['en', 'Cancelling queued jobs…', 'Retry generation'],
+    ['zh', '正在批量取消…', '重试生成'],
+    ['zh-Hant', '正在批次取消…', '重試生成'],
+  ]) {
+    await language(lang)
+    assert.ok(button(cancelling))
+    assert.doesNotMatch(container.textContent, /Retrying…|正在重试…|正在重試…/)
+    const retries = container.findAll('BUTTON').filter(el => el.textContent === retry)
+    assert.equal(retries.length, 2, 'Both preview and history should offer ' + retry)
+    assert.ok(retries.every(el => el.getAttribute('disabled') !== null))
+  }
+  state.rows = [job('current', 'failed'), job('other', 'cancelled', 1)].map(row => ({ ...row, queue_version: 2 }))
+  await act(async () => pending.resolve({ cancelled_count: 1, refunded_credits: 5, queue_version: 2 }))
+  assert.deepEqual(state.posts, [[cancelAllPath, { queue_version: 1 }]])
+  const retry = Promise.withResolvers()
+  state.respond = () => retry.promise
+  await click('重試生成')
+  assert.ok(button('正在重試…'))
+  assert.deepEqual(state.posts[1], [base, { draft_id: 'draft', revision: 2, retry_of: 'current' }])
+  state.rows.unshift({ ...job('retry', 'queued'), queue_version: 3 })
+  await act(async () => retry.resolve(state.rows[0]))
+})
+
+test('bulk cancellation clears matching queued rows before a failed history refresh and offers Retry history', async t => {
+  const { render, state, container, click, button, language } = setup(t, [
+    job('current', 'queued'), { ...job('old', 'queued', 1), attempts: 1 }, job('other', 'running'),
+  ])
+  await render()
+  const stream = state.streams.at(-1)
+  const history = Promise.withResolvers()
+  state.history = () => history.promise
+  state.respond = () => {
+    state.account = () => ({ queued_count: 0, queue_version: 2 })
+    return { cancelled_count: 2, refunded_credits: 12, queue_version: 2 }
+  }
+  await click('Cancel all my queued jobs')
+  function checkCancelled() {
+    assert.match(container.textContent, /Cancelled 2 · Refunded 12 credits/)
+    assert.doesNotMatch(container.textContent, /Your 5 credits were returned/)
+    assert.doesNotMatch(container.textContent, /Queue position|Estimated wait|Move up|Move down|Move to top|Cancel queued job/)
+    assert.ok(button('Generate again'))
+    const [current, old, other] = container.findAll('ARTICLE')
+    assert.match(current.textContent, /Cancelled/)
+    assert.match(old.textContent, /Cancelled/)
+    assert.ok(button('Replay parameters · Revision 1'))
+    assert.match(other.textContent, /Generating/)
+    assert.ok(stream.signal.aborted)
+  }
+  checkCancelled()
+  await act(async () => history.reject(new TypeError()))
+  checkCancelled()
+  assert.match(container.textContent, /Retry history.*older records/)
+  await language('zh')
+  assert.match(container.textContent, /重试读取历史.*核对较旧记录/)
+  await language('zh-Hant')
+  assert.match(container.textContent, /重試讀取歷史.*核對較舊紀錄/)
+  await language('en')
+  state.history = undefined
+  state.rows = [job('current', 'cancelled'), job('old', 'cancelled', 1), job('other', 'failed')]
+    .map(row => ({ ...row, queue_version: 2 }))
+  await click('Retry history')
+  assert.doesNotMatch(container.textContent, /Retry history|Queue position/)
+  assert.match(container.findAll('ARTICLE')[2].textContent, /Failed/)
+  assert.deepEqual(state.posts, [[cancelAllPath, { queue_version: 1 }]])
+})
+
+test('bulk cancellation of a newer queue snapshot cannot cancel a stale preview when history fails', async t => {
+  const { render, state, container, click } = setup(t, [job('current', 'queued'), job('old', 'queued', 1)])
+  state.account = () => ({ queued_count: 1, queue_version: 2 })
+  await render()
+  const stream = state.streams.at(-1)
+  state.historyError = true
+  state.respond = () => {
+    state.account = () => ({ queued_count: 0, queue_version: 3 })
+    return { cancelled_count: 1, refunded_credits: 5, queue_version: 3 }
+  }
+  await click('Cancel all my queued jobs')
+  assert.match(container.textContent, /Cancelled 1 · Refunded 5 credits/)
+  assert.match(container.textContent, /Queue position 3/)
+  assert.doesNotMatch(container.textContent, /credits were returned|Generate again/)
+  for (const row of container.findAll('ARTICLE')) assert.doesNotMatch(row.textContent, /Cancelled/)
+  assert.equal(stream.signal.aborted, false)
+  state.historyError = false
+  state.rows = [job('current', 'running'), job('old', 'cancelled', 1)].map(row => ({ ...row, queue_version: 3 }))
+  await click('Retry history')
+  assert.match(container.textContent, /Generating/)
+  assert.match(container.findAll('ARTICLE')[1].textContent, /Cancelled/)
+  assert.doesNotMatch(container.textContent, /Queue position|Cancel queued job|Generate again/)
+  assert.equal(state.streams.at(-1), stream)
+  assert.deepEqual(state.posts, [[cancelAllPath, { queue_version: 2 }]])
+})
+
+test('empty song history still exposes other songs, with no POST on empty or invalid account data', async t => {
+  const { render, state, container, click } = setup(t, [], { noPreview: true })
+  state.account = () => ({ queued_count: 2, queue_version: -1 })
+  await render()
+  assert.match(container.textContent, /No saved generations for this song yet/)
+  assert.match(container.textContent, /Could not load your queue/)
+  assert.doesNotMatch(container.textContent, /Cancel all my queued jobs/)
+  state.account = () => ({ queued_count: 0, queue_version: 8 })
+  await click('Refresh queue')
+  assert.match(container.textContent, /No queued jobs across your songs/)
+  assert.doesNotMatch(container.textContent, /Cancel all my queued jobs/)
+  state.account = () => ({ queued_count: 1, queue_version: 9 })
+  await click('Refresh queue')
+  state.respond = () => {
+    state.account = () => ({ queued_count: 0, queue_version: 10 })
+    return { cancelled_count: 1, refunded_credits: 5, queue_version: 10 }
+  }
+  await click('Cancel all my queued jobs')
+  assert.deepEqual(state.posts, [[cancelAllPath, { queue_version: 9 }]])
+  assert.match(container.textContent, /Cancelled 1 · Refunded 5 credits/)
+  assert.deepEqual(state.streams, [])
+})
+
+test('a late account poll cannot resurrect cancelled jobs on an empty song', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, container, click } = setup(t, [], { noPreview: true })
+  state.account = () => ({ queued_count: 2, queue_version: 10 })
+  await render()
+  const late = Promise.withResolvers()
+  let oldSignal
+  state.account = signal => {
+    oldSignal = signal
+    return late.promise
+  }
+  await act(async () => t.mock.timers.tick(2000))
+  assert.equal(oldSignal.aborted, false)
+  state.respond = () => {
+    state.account = () => ({ queued_count: 0, queue_version: 11 })
+    return { cancelled_count: 2, refunded_credits: 10, queue_version: 11 }
+  }
+  await click('Cancel all my queued jobs')
+  assert.ok(oldSignal.aborted)
+  const reads = state.accountReads
+  await act(async () => late.resolve({ queued_count: 2, queue_version: 10 }))
+  await act(async () => t.mock.timers.tick(6000))
+  assert.equal(state.accountReads, reads)
+  assert.match(container.textContent, /Cancelled 2 · Refunded 10 credits/)
+  assert.doesNotMatch(container.textContent, /Cancel all my queued jobs/)
+})
+
+test('invalid batch receipts and lost replies never announce a refund or interrupt a running stream', async t => {
+  const { render, state, container, click } = setup(t, [job('current', 'running'), job('old', 'queued')])
+  await render()
+  const stream = state.streams.at(-1)
+  const reads = state.accountReads
+  state.respond = () => ({ cancelled_count: 2, refunded_credits: 10, queue_version: 2 })
+  await click('Cancel all my queued jobs')
+  assert.match(container.textContent, /Could not confirm cancellation/)
+  assert.ok(state.accountReads > reads)
+  state.respond = () => {
+    state.rows[1] = job('old', 'cancelled')
+    throw new TypeError()
+  }
+  await click('Cancel all my queued jobs')
+  assert.match(container.textContent, /Could not confirm cancellation/)
+  assert.doesNotMatch(container.textContent, /Refunded|credits were returned|Cancel all my queued jobs/)
+  assert.equal(stream.signal.aborted, false)
+  assert.equal(state.streams.at(-1), stream)
+  assert.equal(state.posts.length, 2)
+})
+
+test('a stale account version refreshes both views and needs another explicit click', async t => {
+  const { render, container, click } = mount(t)
+  const rows = [job('old', 'queued')]
+  const posts = []
+  let queue = { queued_count: 2, queue_version: 4 }
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === historyPath) return Response.json(rows)
+    if (path === queuePath) return Response.json(queue)
+    assert.equal(path, cancelAllPath)
+    assert.equal(options.method, 'POST')
+    assert.equal(options.headers['content-type'], 'application/json')
+    posts.push(JSON.parse(options.body))
+    if (posts.length === 1) {
+      rows[0] = job('old', 'running')
+      queue = { queued_count: 1, queue_version: 5 }
+      return Response.json({ error: { code: 'generation_queue_conflict' } }, { status: 409 })
+    }
+    queue = { queued_count: 0, queue_version: 6 }
+    return Response.json({ cancelled_count: 1, refunded_credits: 5, queue_version: 6 })
+  })
+  function Workspace() {
+    const api = useWorkspaceApi({ session: {}, setSession: () => {} })
+    return h(GenerationPanel, { api, draft: { ...draft, generation_id: null }, dirty: false, onVersion: assert.fail })
+  }
+  await render(h(Workspace))
+  await click('Cancel all my queued jobs')
+  assert.deepEqual(posts, [{ queue_version: 4 }])
+  assert.match(container.textContent, /The queue changed/)
+  assert.match(container.textContent, /1 queued/)
+  assert.match(container.textContent, /Generating/)
+  assert.doesNotMatch(container.textContent, /Refunded|Queue position/)
+  await click('Cancel all my queued jobs')
+  assert.deepEqual(posts, [{ queue_version: 4 }, { queue_version: 5 }])
+  assert.match(container.textContent, /Cancelled 1 · Refunded 5 credits/)
+  assert.doesNotMatch(container.textContent, /The queue changed|Cancel all my queued jobs/)
+})
 
 test('queued preview cancels once, keeps Traditional Chinese, stops SSE and allows explicit resubmission', async t => {
   const { render, container, click, button, state, language } = setup(t, [job('current', 'queued')])
@@ -139,6 +401,7 @@ test('priority conflicts refresh the list without replaying a move or exposing t
   const posts = []
   t.mock.method(globalThis, 'fetch', async (path, options) => {
     if (path === historyPath) return Response.json(rows)
+    if (path === queuePath) return Response.json(accountQueue(rows))
     assert.equal(path, base + '/old/priority')
     assert.equal(options.method, 'POST')
     assert.equal(options.headers['content-type'], 'application/json')
@@ -251,6 +514,7 @@ test('a 409 claim conflict and 402 retry failure use the selected language throu
   // All fetch calls stay in this test. No session or external service is needed.
   t.mock.method(globalThis, 'fetch', async (path, options) => {
     if (path === historyPath) return Response.json(rows)
+    if (path === queuePath) return Response.json(accountQueue(rows))
     assert.equal(options.method, 'POST')
     assert.equal(options.body, undefined)
     posts.push(path)

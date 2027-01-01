@@ -11,7 +11,8 @@ use quya_server::{
     credits::CreditError,
     domain::JobStatus,
     generations::{
-        Generation, GenerationError, GenerationHistory, ReorderGeneration, SubmitGeneration,
+        CancelQueuedGenerations, Generation, GenerationError, GenerationHistory, GenerationQueue,
+        QueueCancellation, ReorderGeneration, SubmitGeneration,
     },
 };
 use uuid::Uuid;
@@ -23,6 +24,8 @@ use crate::{ApiError, AppState, ErrorResponse};
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/generations", post(submit))
+        .route("/generations/queue", get(queue))
+        .route("/generations/queue/cancel-all", post(cancel_all))
         .route("/generations/{id}/replay", post(replay))
         .route("/generations/{id}/cancel", post(cancel))
         .route("/generations/{id}/priority", post(reorder))
@@ -83,6 +86,27 @@ pub(super) async fn submit(
         StatusCode::ACCEPTED,
         Json(repo.submit_generation(body(payload)?).await?),
     ))
+}
+
+/// Count the caller's queued previews across all songs at one shared queue version.
+#[utoipa::path(get, path = "/generations/queue",
+    responses((status = 200, body = GenerationQueue), (status = 401, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn queue(Session(repo): Session) -> Result<Json<GenerationQueue>, ApiError> {
+    Ok(Json(repo.generation_queue().await?))
+}
+
+/// Cancel and refund all of the caller's queued previews atomically at the supplied version.
+#[utoipa::path(post, path = "/generations/queue/cancel-all", request_body = CancelQueuedGenerations,
+    responses((status = 200, body = QueueCancellation), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 409, body = ErrorResponse),
+        (status = 500, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn cancel_all(
+    Session(repo): Session,
+    payload: Payload<CancelQueuedGenerations>,
+) -> Result<Json<QueueCancellation>, ApiError> {
+    Ok(Json(repo.cancel_queued_generations(body(payload)?).await?))
 }
 
 /// Cancel a queued preview and refund its hold. Repeating a cancellation is safe.
