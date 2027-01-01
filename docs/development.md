@@ -1242,3 +1242,31 @@ Only the interactive mock worker’s delay changes. The wait estimate still refe
 档位只影响交互式模拟 worker 的处理延时。预计等待时间仍指排队到调度的时间。无需供应商密钥。进度阶段、单次模拟失败、取消和退款规则不变。若提交本身失败，面板会保留选择，方便手动重提。
 
 檔位只影響互動式模擬 worker 的處理延遲。預計等候時間仍指排隊到排程執行的時間。無需供應商金鑰。進度階段、單次模擬失敗、取消和退款規則維持不變。若送出失敗，面板會保留選擇，方便手動重送。
+
+<a id="s36"></a>
+
+### S36 · Duplicate a provider profile / 复制供应商配置 / 複製供應商設定
+
+In **Music preview**, select a profile and click **Duplicate profile**. The new copy is saved to your account and selected for the next preview. Copying **Fast** gives **Fast (copy)**, then **Fast (copy 2)**, even when you copy the first copy. Each copy keeps the same simulated processing time. No keys are copied or required. On a shared browser, each account remembers its own selection. If the confirmation is lost, you can still change profiles and click **Reload copies**. This checks what was saved without creating another copy or changing your selection.
+
+在「音乐试听」中选中一个档位，点击「复制配置」。副本会保存到当前账户并自动选中，供下次试听使用。复制「快速」会得到「快速（副本）」，再复制原档位或该副本都会得到「快速（副本 2）」。副本保留原模拟处理耗时，无需密钥，也不会复制密钥。共用浏览器时，各账户分别记住上次的选择。如果未收到确认，改选档位后仍可点击「重新加载副本」查看保存结果。此操作不会创建新副本或改变当前选择。
+
+在「音樂試聽」中選取一個檔位，按「複製設定」。副本會儲存至目前帳號並自動選取，供下次試聽使用。複製「快速」會得到「快速（副本）」，再次複製原檔位或該副本都會得到「快速（副本 2）」。副本保留原模擬處理耗時，無需金鑰，也不會複製金鑰。共用瀏覽器時，各帳號會分別記住上次的選擇。如果未收到確認，改選檔位後仍可按「重新載入副本」查看儲存結果。此操作不會建立新副本或變更目前的選擇。
+
+Both endpoints require workspace authentication. `GET /api/provider-profiles/copies` lists the current account’s copies. `POST /api/provider-profiles/duplicate` accepts only `provider_profile` and an optional positive `provider_profile_copy` identifying an existing copy. The server returns 201 with the tier, new number and English name. Unknown fields return 400. A missing source in the current account returns 404.
+
+两个接口均需工作区身份验证。`GET /api/provider-profiles/copies` 列出当前账户的副本。`POST /api/provider-profiles/duplicate` 仅接受档位 `provider_profile` 和可选的正整数 `provider_profile_copy`，后者用于指定已有副本。创建成功返回 201、档位、新编号和英文名称。未知字段返回 400，当前账户下找不到来源副本时返回 404。
+
+兩個介面均需工作區身分驗證。`GET /api/provider-profiles/copies` 列出目前帳號的副本。`POST /api/provider-profiles/duplicate` 僅接受檔位 `provider_profile` 和選填的正整數 `provider_profile_copy`，後者用於指定現有副本。建立成功回傳 201、檔位、新編號和英文名稱。未知欄位回傳 400，目前帳號下找不到來源副本時回傳 404。
+
+Migration `0019_provider_profile_copies.sql` stores only the account, tier and number. The server allocates numbers per account and tier under a row lock. The browser localizes names and confirms saved copies against the account list. If loading fails, use **Reload copies** or generate with a built-in profile. Copying costs no credits. Jobs retain the original tier and copy number in history, retries and replays.
+
+迁移 `0019_provider_profile_copies.sql` 仅存储账户、档位和编号。服务端在行锁保护下按账户和档位分配编号。浏览器按界面语言显示名称，并通过账户列表确认上次选择的副本。加载失败时，可点击「重新加载副本」或使用内置档位生成。复制不消耗积分，历史、重试与复刻保留原任务的档位和副本编号。
+
+遷移 `0019_provider_profile_copies.sql` 僅儲存帳號、檔位和編號。伺服器在資料列鎖定期間按帳號和檔位分配編號。瀏覽器依介面語言顯示名稱，並透過帳號清單確認上次選取的副本。載入失敗時，可按「重新載入副本」或使用內建檔位生成。複製不消耗積分，歷史、重試與復刻保留原任務的檔位和副本編號。
+
+The browser stores selections by account. Only built-in profiles carry over from the old shared preference. The browser submits a saved copy number only after the current account’s list confirms it. **Reload copies** sends a GET and never repeats the POST. A selection you make while a request is pending takes priority. The preview defaults to English (`en`) and supports Simplified Chinese (`zh`) and Traditional Chinese (`zh-TW`, also recognized as `zh-Hant`).
+
+浏览器按账户保存选择，只从旧版共享偏好中沿用内置档位。仅在当前账户的列表确认后，浏览器才提交本地保存的副本编号。「重新加载副本」只发送 GET，不会重发 POST。请求期间手动改选的档位优先。试听界面默认使用英文（`en`），支持简体中文（`zh`）和繁体中文（`zh-TW`，兼容 `zh-Hant`）。
+
+瀏覽器依帳號儲存選擇，僅從舊版共用偏好沿用內建檔位。只有在目前帳號的清單確認後，瀏覽器才會送出本機儲存的副本編號。「重新載入副本」只傳送 GET，不會重送 POST。請求期間手動改選的檔位優先。試聽介面預設使用英文（`en`），支援簡體中文（`zh`）和繁體中文（`zh-TW`，相容於 `zh-Hant`）。

@@ -21,6 +21,8 @@ use super::{
 };
 use crate::{ApiDoc, AppState, OpenApi, app_with_state, issue_token};
 
+const COPIES: &str = "/api/provider-profiles/copies";
+const DUPLICATE: &str = "/api/provider-profiles/duplicate";
 const POST: &str = "/api/generations";
 const QUEUE: &str = "/api/generations/queue";
 const PAUSE: &str = "/api/generations/queue/pause";
@@ -1440,6 +1442,71 @@ async fn retry_failed_requires_a_full_refund_before_creating_a_new_hold() {
     .await;
 }
 
+#[tokio::test]
+async fn duplicate_simulation_tiers_are_private_and_frozen() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        fund(&db, owner).await;
+        keyless_channel(&db).await;
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let a = issue_token(&state, owner, "access", 60).unwrap();
+        let b = issue_token(&state, user(&db).await, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let fast = json!({"provider_profile":"fast"});
+        request(&app, "", COPIES, None, S::UNAUTHORIZED).await;
+        request(&app, "", DUPLICATE, Some(fast.clone()), S::UNAUTHORIZED).await;
+        for invalid in [
+            json!({"provider_profile":"fast", "api_key":null}),
+            json!({"provider_profile":"fast", "provider_profile_copy":0}),
+            json!({"provider_profile":"unknown"}),
+        ] {
+            request(&app, &a, DUPLICATE, Some(invalid), S::BAD_REQUEST).await;
+        }
+        let first = request(&app, &a, DUPLICATE, Some(fast.clone()), S::CREATED).await;
+        assert_eq!(first, json!({"provider_profile":"fast", "provider_profile_copy":1, "name":"Fast (copy)"}));
+        let source = json!({"provider_profile":"fast", "provider_profile_copy":1});
+        request(&app, &b, DUPLICATE, Some(source.clone()), S::NOT_FOUND).await;
+        assert_eq!(request(&app, &b, COPIES, None, S::OK).await, json!([]));
+        let second = request(&app, &a, DUPLICATE, Some(source), S::CREATED).await;
+        assert_eq!(second["name"], "Fast (copy 2)");
+        assert_eq!(request(&app, &a, COPIES, None, S::OK).await, json!([first, second]));
+        assert_eq!(request(&app, &b, DUPLICATE, Some(fast), S::CREATED).await, first);
+        assert_eq!(ledger(&db, owner).await, (10,0,0,0,0));
+
+        let draft = Uuid::new_v4();
+        let saved = save(&app, &a, &format!("/api/drafts/{draft}"), &start(&app, &a).await, S::OK).await;
+        let history = format!("/api/songs/{}/generations", saved["song_id"].as_str().unwrap());
+        let mut body = json!({"draft_id":draft, "revision":1, "provider_profile":"balanced", "provider_profile_copy":2});
+        request(&app, &a, POST, Some(body.clone()), S::NOT_FOUND).await;
+        body["provider_profile"] = json!("fast");
+        let job = submit(&app, &a, &body).await;
+        assert_eq!(job["mock_reason"], "missing_key");
+        assert_eq!(job["provider_profile_copy"], 2);
+        let path = format!("{POST}/{}/cancel", job["id"].as_str().unwrap());
+        request_with_method(&app, &a, "POST", &path, None, S::OK).await;
+        // The saved snapshot wins over a different choice on the retry request.
+        let retry = submit(&app, &a, &json!({"draft_id":draft, "revision":1, "retry_of":job["id"],
+            "provider_profile":"high_quality", "provider_profile_copy":1})).await;
+        assert_eq!(retry["provider_profile"], "fast");
+        assert_eq!(retry["provider_profile_copy"], 2);
+        let cancel = format!("{POST}/{}/cancel", retry["id"].as_str().unwrap());
+        request_with_method(&app, &a, "POST", &cancel, None, S::OK).await;
+        let replay = format!("{POST}/{}/replay", job["id"].as_str().unwrap());
+        let next = request_with_method(&app, &a, "POST", &replay, None, S::ACCEPTED).await;
+        assert_ne!(next["id"], retry["id"]);
+        assert_eq!(next["mock_reason"], "missing_key");
+        assert_eq!(next["provider_profile"], "fast");
+        assert_eq!(next["provider_profile_copy"], 2);
+        let rows = request(&app, &a, &history, None, S::OK).await;
+        assert_eq!(rows.as_array().unwrap().len(), 3);
+        for row in rows.as_array().unwrap() {
+            assert_eq!(row["provider_profile_copy"], 2);
+            assert_eq!(row["params"]["provider_profile_copy"], 2);
+        }
+        assert_eq!(ledger(&db, owner).await, (5,5,3,0,2));
+    }).await;
+}
+
 #[test]
 fn generation_endpoints_document_access_and_media() {
     let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
@@ -1551,7 +1618,43 @@ fn generation_endpoints_document_access_and_media() {
         schemas["ProviderProfile"]["enum"],
         json!(["fast", "balanced", "high_quality"])
     );
-    for schema in ["SubmitGeneration", "Generation", "GenerationHistory"] {
+    let duplicate = &doc["paths"][DUPLICATE]["post"];
+    assert_eq!(
+        duplicate["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/DuplicateProviderProfile"
+    );
+    assert_eq!(
+        duplicate["responses"]["201"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/ProviderProfileCopy"
+    );
+    assert_eq!(
+        schemas["DuplicateProviderProfile"]["properties"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        schemas["ProviderProfileCopy"]["properties"]
+            .as_object()
+            .unwrap()
+            .len(),
+        3
+    );
+    for code in ["400", "401", "404"] {
+        assert!(duplicate["responses"][code].is_object());
+    }
+    for schema in [
+        "SubmitGeneration",
+        "Generation",
+        "GenerationHistory",
+        "DuplicateProviderProfile",
+        "ProviderProfileCopy",
+    ] {
+        assert_eq!(
+            schemas[schema]["properties"]["provider_profile_copy"]["minimum"].as_f64(),
+            Some(1.0)
+        );
         assert_eq!(
             schemas[schema]["properties"]["provider_profile"]["$ref"],
             "#/components/schemas/ProviderProfile"
@@ -1576,6 +1679,8 @@ fn generation_endpoints_document_access_and_media() {
             .contains(&json!("cancelled"))
     );
     for (path, method, code, mime) in [
+        (COPIES, "get", "200", "application/json"),
+        (DUPLICATE, "post", "201", "application/json"),
         (POST, "post", "202", "application/json"),
         (QUEUE, "get", "200", "application/json"),
         (PAUSE, "post", "200", "application/json"),

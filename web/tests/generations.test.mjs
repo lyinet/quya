@@ -3,7 +3,7 @@ import test from 'node:test'
 import { existsSync, readFileSync } from 'node:fs'
 import { URL } from 'node:url'
 import { applyProgress, cancelGenerationPath, followGeneration, fusionGenerationLabel, generationHistoryCopy, generationHistoryStatus,
-  generationHistoryText, generationPayload, providerProfile, profileSeconds, withKnownProfile, isGenerationHistory, previewNotice, providerCopy,
+  generationHistoryText, generationPayload, profileId, profileName, readProfileCopies, providerProfile, profileSeconds, withKnownProfile, isGenerationHistory, previewNotice, providerCopy,
   generationQueuePath, queuePausePath, isQueuePause, cancelAllQueuedPath, retryFailedPath, isGenerationQueue, isQueueCancellation, isQueueRetry,
   createQueueClock, localResumeTime, queueHint, replayGenerationPath, reorderGenerationPath,
   resumeCountdown } from '../src/generations.ts'
@@ -43,6 +43,46 @@ test('provider profiles snapshot fresh submissions and survive progress, retries
   assert.equal(generationPayload(draft, { id, status: 'failed' }, false, 'fast').provider_profile, 'balanced')
 })
 
+test('profile copies use localized unique names and carry only the tier and ordinal', () => {
+  const clean = { provider_profile: 'high_quality', provider_profile_copy: 2 }
+  const row = { ...clean, name: 'High quality (copy 2)', api_key: null, headers: {}, simulate_failure: true }
+  const [selection] = readProfileCopies([row])
+  assert.deepEqual(selection, clean)
+  assert.equal(profileId(selection), 'high_quality:2')
+  assert.equal(profileName(selection), row.name)
+  assert.equal(profileName(selection, 'zh'), '高质量（副本 2）')
+  assert.equal(profileName(selection, 'zh-Hant'), '高品質（副本 2）')
+  assert.equal(profileName(selection, 'zh-TW'), '高品質（副本 2）')
+  assert.equal(generationHistoryText('zh-TW', 'duplicateProfile'), '複製設定')
+  assert.equal(profileName({ ...selection, provider_profile_copy: 1 }), 'High quality (copy)')
+  for (const bad of [null, {}, [null], [row, row], [{ ...row, name: 'custom' }], [{ ...row, provider_profile: 'live' }]]) {
+    assert.throws(() => readProfileCopies(bad), TypeError)
+  }
+  for (const number of [undefined, null, 0, -1, 1.5, '2', 2147483648]) {
+    const invalid = { ...row, provider_profile_copy: number }
+    assert.throws(() => readProfileCopies([{ ...invalid, name: profileName(invalid) }]), TypeError)
+  }
+})
+
+test('profile copy stays with the exact job through legacy snapshots and retries', () => {
+  const selected = { provider_profile: 'fast', provider_profile_copy: 2 }
+  const body = { draft_id: draft.id, revision: 2, ...selected }
+  assert.deepEqual(generationPayload(draft, undefined, false, selected), body)
+  const known = { id, revision: 2, status: 'queued', attempts: 0, queue_version: 1, ...selected }
+  const latest = { id, revision: 2, status: 'running', attempts: 1, queue_version: 2 }
+  assert.deepEqual(applyProgress(known, latest), { ...latest, ...selected })
+  const partial = { ...latest, provider_profile: 'fast' }
+  assert.deepEqual(withKnownProfile(latest, partial, known), { ...latest, ...selected })
+  assert.deepEqual(withKnownProfile(latest, partial, { ...known, provider_profile: 'balanced' }), partial)
+  assert.deepEqual(withKnownProfile(latest, { ...known, provider_profile_copy: -2 }), partial)
+  assert.equal(withKnownProfile(latest, { ...known, id: 'other' }, { ...known, revision: 1 }), latest)
+  for (const status of ['failed', 'cancelled']) {
+    assert.deepEqual(generationPayload(draft, { ...known, status }, false, { provider_profile: 'balanced', provider_profile_copy: 5 }), { ...body, retry_of: id })
+    assert.deepEqual(generationPayload(draft, { ...latest, status }, false, selected),
+      { draft_id: draft.id, revision: 2, provider_profile: 'balanced', retry_of: id })
+  }
+})
+
 test('provider profile reconciliation only copies a valid profile for the same job and revision', () => {
   const latest = Object.freeze({ id, revision: 2, queue_version: 5, attempts: 2, status: 'running' })
   const known = Object.freeze({ id, revision: 2, queue_version: 1, attempts: 0, status: 'queued', provider_profile: 'fast' })
@@ -62,6 +102,9 @@ test('generation history preserves a safe parameter snapshot and replays by job 
     created_at: '2026-12-31T20:00:00Z',
   }]
   assert.equal(isGenerationHistory(history), true)
+  assert.equal(isGenerationHistory([{ ...history[0], provider_profile_copy: 2 }]), false)
+  assert.equal(isGenerationHistory([{ ...history[0], provider_profile: 'fast', provider_profile_copy: '2' }]), false)
+  assert.equal(isGenerationHistory([{ ...history[0], provider_profile: 'fast', provider_profile_copy: 2 }]), true)
   assert.equal(isGenerationHistory([]), true)
   assert.equal(isGenerationHistory([...history, { ...history[0], revision: 3 }]), false)
   assert.equal(isGenerationHistory([...history, ...history]), false)

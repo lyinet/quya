@@ -1,18 +1,19 @@
 import { useCallback, useContext, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { ProfilePicker, useProviderProfiles } from './ProviderProfiles'
 import { AudioPreview } from './AudioPreview'
 import { Load, useAction } from './WorkspaceApi'
 import type { RequestApi, ServerTimeSample } from './WorkspaceApi'
 import type { Draft } from './drafts'
 import {
   applyProgress, cancelAllQueuedPath, cancelGenerationPath, createQueueClock, followGeneration, fusionGenerationLabel,
-  generationHistoryCopy, generationHistoryLanguages, generationHistoryStatus, generationPayload,
+  generationHistoryCopy, generationHistoryLanguages, generationHistoryStatus, generationLanguage, generationPayload,
   generationQueuePath, hasQueuePosition, isActive, isGenerationHistory, isGenerationQueue, isGenerationSnapshot,
   isQueueCancellation, isQueuePause, isQueueRetry, localResumeTime, previewNotice, queueHint, queuePausePath,
-  profileSeconds, providerProfile, providerProfiles, reorderGenerationPath, replayGenerationPath,
+  profileName, reorderGenerationPath, replayGenerationPath,
   resumeCountdown, retryFailedPath, savedVersion, withKnownProfile,
 } from './generations'
 import type {
-  Generation, GenerationHistory, GenerationHistoryLanguage, GenerationQueue, ProviderProfile, QueueCancellation, QueuePause, QueueRetry,
+  Generation, GenerationHistory, GenerationHistoryLanguage, GenerationQueue, QueueCancellation, QueuePause, QueueRetry,
 } from './generations'
 import { Locale, useText } from './locale'
 import {
@@ -142,7 +143,8 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
     setFailed(false)
     lastHistory.current = items
     setHistory(items)
-    if (current && job && (replacement || isActive(job) || (!job.provider_profile && current.provider_profile))) {
+    if (current && job && (replacement || isActive(job) || (!job.provider_profile && current.provider_profile) ||
+      (!job.provider_profile_copy && current.provider_profile_copy))) {
       onProgress(current, !!replacement)
     }
     // A new retry can finish before the first poll, without an active row
@@ -292,24 +294,15 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
   }
 }
 
-const profileKey = 'quya.providerProfile'
-
-function savedProfile() {
-  try {
-    return providerProfile(window.localStorage.getItem(profileKey))
-  } catch {
-    return 'balanced' as const
-  }
-}
-
 function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { initial?: Generation }) {
   const locale = useContext(Locale)
   const localLanguage = useState<GenerationHistoryLanguage>()
   const [selected, setSelected] = language ?? localLanguage
   const lang = selected ?? locale
+  const languageTag = lang === 'zh-Hant' ? 'zh-TW' : lang
   const copy = generationHistoryCopy[lang]
   const fusionLabel = fusionGenerationLabel(draft.reuse, lang)
-  const [profile, setProfile] = useState(savedProfile)
+  const profiles = useProviderProfiles(api)
   const [job, setJob] = useState(initial)
   const [fromHistory, setFromHistory] = useState(false)
   const notice = previewNotice(job, lang)
@@ -337,7 +330,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
       if (!prev) return prev
       if (isActive(prev)) return applyProgress(prev, item)
       // Reopened terminal details may lack the profile returned by history.
-      return prev.provider_profile ? prev : withKnownProfile(prev, item)
+      return withKnownProfile(prev, prev, item)
     })
   }, notifyVersion)
 
@@ -383,7 +376,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
     if (detail.id !== receipt.id || detail.revision !== revision) {
       throw new TypeError('Unrelated generation detail')
     }
-    return detail.provider_profile ? detail : withKnownProfile(detail, receipt)
+    return withKnownProfile(detail, detail, receipt)
   }
 
   function acceptPreview(next: Generation) {
@@ -395,22 +388,13 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
     setJob(queue.reconcileReceipt(next))
   }
 
-  function chooseProfile(next: ProviderProfile) {
-    setProfile(next)
-    try {
-      window.localStorage.setItem(profileKey, next)
-    } catch {
-      // Keep the choice for this panel if the browser blocks storage.
-    }
-  }
-
   function submit(simulateFailure = false) {
     // A replay can belong to an older revision or another draft of this song.
     if (fromHistory && job) return execute({ id: job.id, revision: job.revision, kind: 'retry' })
     setCommand(undefined)
     void run(async signal => {
       const receipt = await api<Generation>('/api/generations', {
-        method: 'POST', signal, body: JSON.stringify(generationPayload(draft, job, simulateFailure, profile)),
+        method: 'POST', signal, body: JSON.stringify(generationPayload(draft, job, simulateFailure, profiles.selected)),
       })
       return confirmReceipt(receipt, draft.revision, signal)
     }, acceptPreview)
@@ -568,22 +552,11 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
         </div>
       )}
       {(!job || job.mock) && (
-        <fieldset className="generation-profiles" lang={lang}>
-          <legend>{copy.profileChoice}</legend>
-          <div>
-            {providerProfiles.map(value => (
-              <button type="button" className="secondary-button" key={value}
-                aria-pressed={profile === value} onClick={() => chooseProfile(value)}>
-                {copy[value]}
-              </button>
-            ))}
-          </div>
-          <p>{copy.profileHint.replace('{seconds}', String(profileSeconds[profile]))}</p>
-        </fieldset>
+        <ProfilePicker profiles={profiles} lang={languageTag} />
       )}
       {dirty && <p lang={lang}>{copy.saveEdits}</p>}
       {job?.mock && <p lang={lang} className="generation-task-profile">
-        {copy.taskProfile} · {copy[providerProfile(job.provider_profile)]}
+        {copy.taskProfile} · {profileName(job, lang)}
       </p>}
       {job?.mock && (isActive(job) || completed !== null) && (
         <progress lang={lang} aria-label={copy.progress}
@@ -630,7 +603,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
       <section className="generation-history-shell" lang={lang}>
         <div className="generation-history-toolbar">
           <label>{copy.language}
-            <select value={lang} onChange={event => setSelected(event.target.value as GenerationHistoryLanguage)}>
+            <select value={languageTag} onChange={event => setSelected(generationLanguage(event.target.value))}>
               {generationHistoryLanguages.map(value => (
                 <option key={value} value={value}>{generationHistoryCopy[value].name}</option>
               ))}
@@ -910,7 +883,7 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
             </div>
             <QueueHint job={item} lang={lang} paused={paused} ready={ready} />
             <p>{copy[item.mock ? 'simulation' : 'unavailable']}
-              {item.mock && ` · ${copy[providerProfile(item.provider_profile)]}`} · {new Date(item.created_at).toLocaleString(lang)}
+              {item.mock && ` · ${profileName(item, lang)}`} · {new Date(item.created_at).toLocaleString(lang)}
             </p>
             <details>
               <summary>{copy.parameters}</summary>

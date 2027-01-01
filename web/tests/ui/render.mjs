@@ -88,6 +88,7 @@ export const { Locale } = require('../../src/locale')
 export const { LyricLines } = require('../../src/LyricComparison')
 export const { useWorkspaceApi } = require('../../src/WorkspaceApi')
 export const { GenerationPanel } = require('../../src/GenerationPanel')
+export const { ProfileAccount } = require('../../src/ProviderProfiles')
 export const { DraftEditor } = require('../../src/DraftSpace')
 export const { VersionTree } = require('../../src/VersionTree')
 

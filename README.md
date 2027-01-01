@@ -198,6 +198,14 @@ After a move or automatic resume, **Waiting for an updated queue position…** m
 
 調整順序或自動恢復後，「正在等待排隊位置更新…」表示該任務的排位尚未確認。排位更新後才能再次調整順序，網頁不會自動重送調整請求。
 
+**S36 · [Duplicate a provider profile / 复制供应商配置 / 複製供應商設定](docs/development.md#s36)**
+
+In **Music preview**, select a profile and click **Duplicate profile**. The new copy is saved to your account and selected for the next preview. Copying **Fast** gives **Fast (copy)**, then **Fast (copy 2)**, even when you copy the first copy. Each copy keeps the same simulated processing time. No keys are copied or required. On a shared browser, each account remembers its own selection. If the confirmation is lost, you can still change profiles and click **Reload copies**. This checks what was saved without creating another copy or changing your selection.
+
+在「音乐试听」中选中一个档位，点击「复制配置」。副本会保存到当前账户并自动选中，供下次试听使用。复制「快速」会得到「快速（副本）」，再复制原档位或该副本都会得到「快速（副本 2）」。副本保留原模拟处理耗时，无需密钥，也不会复制密钥。共用浏览器时，各账户分别记住上次的选择。如果未收到确认，改选档位后仍可点击「重新加载副本」查看保存结果。此操作不会创建新副本或改变当前选择。
+
+在「音樂試聽」中選取一個檔位，按「複製設定」。副本會儲存至目前帳號並自動選取，供下次試聽使用。複製「快速」會得到「快速（副本）」，再次複製原檔位或該副本都會得到「快速（副本 2）」。副本保留原模擬處理耗時，無需金鑰，也不會複製金鑰。共用瀏覽器時，各帳號會分別記住上次的選擇。如果未收到確認，改選檔位後仍可按「重新載入副本」查看儲存結果。此操作不會建立新副本或變更目前的選擇。
+
 **S35 · [Provider profiles for simulated generation / 模拟生成供应商档位 / 模擬生成供應商檔位](docs/development.md#s35)**
 
 In **Music preview**, choose **Fast**, **Balanced** (default) or **High quality** before generating. Simulated processing takes 0.5, 1 or 2 seconds respectively. Each preview still produces a one-second test tone for 5 credits. Your browser remembers the choice. The queue and history show each job’s original profile, including after a retry or replay. If the provider status check returns 503, you can still generate with your chosen profile.

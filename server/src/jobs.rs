@@ -457,19 +457,23 @@ mod tests {
             store.clone(),
         );
         let mut original = None;
-        for profile in ["fast", "balanced", "high_quality"] {
+        for (profile, copy) in ["fast", "balanced", "high_quality"]
+            .into_iter()
+            .flat_map(|tier| [(tier, None), (tier, Some(2))])
+        {
             let mut job = queued("music");
             job.freeze_id = Some(Uuid::nil());
             job.provider_profile = Some(profile.to_owned()).into();
-            job.prompt = Some(
-                json!({
-                    "provider": "mock", "provider_profile": profile, "source_revision": 1,
-                    "direction": {"title":"Orbit","genre":"pop","mood":"calm",
-                        "instruments":["synth"],"vocals":"soft","perspective":"first"},
-                    "sections": [{"kind":"verse","text":"Synthetic sample"}]
-                })
-                .to_string(),
-            );
+            let mut params = json!({
+                "provider": "mock", "provider_profile": profile, "source_revision": 1,
+                "direction": {"title":"Orbit","genre":"pop","mood":"calm",
+                    "instruments":["synth"],"vocals":"soft","perspective":"first"},
+                "sections": [{"kind":"verse","text":"Synthetic sample"}]
+            });
+            if let Some(number) = copy {
+                params["provider_profile_copy"] = json!(number);
+            }
+            job.prompt = Some(params.to_string());
             assert_eq!(job.advance(Action::Claim), Some(LEASE_SECONDS));
             let outcome = worker.execute(&job).await;
             assert_eq!(job.advance(outcome), Some(0));

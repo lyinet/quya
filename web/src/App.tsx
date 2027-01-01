@@ -5,6 +5,7 @@ import { draftHistoryCorrection, isDraftRoute } from './drafts'
 import type { DraftRoute } from './drafts'
 import { language } from './language'
 import { Locale, useText } from './locale'
+import { ProfileAccount } from './ProviderProfiles'
 import { ServiceStatus } from './ServiceStatus'
 import { ProducerSpace } from './ProducerSpace'
 import { isProducerRoute } from './producers'
@@ -377,7 +378,7 @@ export function App() {
           <div className="mx-auto max-w-[1240px] px-5 sm:px-10 lg:px-14">
             <Header toggleLanguage={() => setLocale(locale === 'zh' ? 'en' : 'zh')} dark={dark}
               setDark={setDark} session={session} navigate={navigateFromHeader} />
-            {content}
+            <ProfileAccount.Provider value={session?.user.id}>{content}</ProfileAccount.Provider>
           </div>
         </div>
       </DraftLeaveGuard.Provider>

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { act, DraftEditor, GenerationPanel, h, mount, useWorkspaceApi } from './render.mjs'
+import { act, DraftEditor, GenerationPanel, h, mount, ProfileAccount, useWorkspaceApi } from './render.mjs'
 
 const base = '/api/generations'
 const queuePath = base + '/queue'
 const pausePath = queuePath + '/pause'
 const cancelAllPath = queuePath + '/cancel-all'
 const retryFailedPath = queuePath + '/retry-failed'
+const copiesPath = '/api/provider-profiles/copies'
+const duplicatePath = '/api/provider-profiles/duplicate'
 const providerStatusPath = '/api/providers/status'
 const providerSnapshot = {
   revision: 1,
@@ -39,6 +41,7 @@ function setup(t, initial, options = {}) {
   const view = mount(t)
   const state = { rows: initial, posts: [], streams: [], versions: [], historyReads: 0, accountReads: 0 }
   async function api(path, { method, signal, body } = {}) {
+    if (path === copiesPath) return state.copies ? state.copies(signal, method ?? 'GET') : []
     if (path === providerStatusPath) {
       if (state.providerStatus) return state.providerStatus(signal)
       return providerSnapshot
@@ -92,10 +95,10 @@ function setup(t, initial, options = {}) {
       song_title: 'Synthetic song', project_name: 'Synthetic project', direction: { title: 'Orbit', genre: 'folk' },
       sections: [{ kind: 'verse', text: 'Test line' }], reuse: null,
     },
-  })) : view.render(h(GenerationPanel, {
+  })) : view.render(h(ProfileAccount.Provider, { value: options.accountId }, h(GenerationPanel, {
     api, draft: options.noPreview ? { ...draft, generation_id: null } : draft,
     dirty: !!options.dirty, onVersion: version => state.versions.push(version),
-  }))
+  })))
   return { ...view, render, state, language: value => changeLanguage(view.container, value) }
 }
 
@@ -280,6 +283,7 @@ test('pause conflicts reload both views through the workspace API without resend
   const posts = []
   let queue = { paused: false, queued_count: 0, failed_count: 0, retryable_count: 0, queue_version: 4 }
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === copiesPath) return Response.json([])
     if (path === providerStatusPath) return Response.json(providerSnapshot)
     if (path === historyPath) return Response.json(posts.length ? [job('new', 'queued')] : [])
     if (path === queuePath) return Response.json(queue)
@@ -454,6 +458,7 @@ function overview(container) {
 function queueWorkspace(t, respond) {
   const view = mount(t)
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === copiesPath) return Response.json([])
     if (path === providerStatusPath) return Response.json(providerSnapshot)
     if (path === historyPath) return Response.json([])
     return respond(path, options)
@@ -783,6 +788,7 @@ test('queue overview uses only accepted HTTP dates and replaces a different tab�
   let serverTime = clockStart
   const reads = []
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === copiesPath) return Response.json([])
     if (path === providerStatusPath) return Response.json(providerSnapshot)
     reads.push([path, options.method ?? 'GET'])
     if (path === historyPath) return Response.json([])
@@ -1422,6 +1428,7 @@ test('batch retry on a stale version refreshes both views and never resends auto
   const posts = []
   let queue = { queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 4 }
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === copiesPath) return Response.json([])
     if (path === providerStatusPath) return Response.json(providerSnapshot)
     if (path === historyPath) return Response.json(posts.length ? [job('new-failure', 'failed')] : [])
     if (path === queuePath) return Response.json(queue)
@@ -1673,6 +1680,7 @@ test('a stale account version refreshes both views and needs another explicit cl
   const posts = []
   let queue = { queued_count: 2, queue_version: 4 }
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === copiesPath) return Response.json([])
     if (path === providerStatusPath) return Response.json(providerSnapshot)
     if (path === historyPath) return Response.json(rows)
     if (path === queuePath) return Response.json(queue)
@@ -1813,6 +1821,7 @@ async function priorityWorkspace(t, rows, account) {
   const view = mount(t)
   const state = { rows, account, posts: [] }
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === copiesPath) return Response.json([])
     if (path === providerStatusPath) return Response.json(providerSnapshot)
     if (path === historyPath) return Response.json(state.rows)
     if (path === queuePath) return Response.json(state.account)
@@ -1972,6 +1981,7 @@ test('priority conflicts refresh the list without replaying a move or exposing t
     job('done', 'succeeded'), job('failed', 'failed'), job('cancelled', 'cancelled')]
   const posts = []
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === copiesPath) return Response.json([])
     if (path === providerStatusPath) return Response.json(providerSnapshot)
     if (path === historyPath) return Response.json(rows)
     if (path === queuePath) return Response.json(accountQueue(rows))
@@ -2086,6 +2096,7 @@ test('a 409 claim conflict and 402 retry failure use the selected language throu
   const posts = []
   // All fetch calls stay in this test. No session or external service is needed.
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === copiesPath) return Response.json([])
     if (path === providerStatusPath) return Response.json(providerSnapshot)
     if (path === historyPath) return Response.json(rows)
     if (path === queuePath) return Response.json(accountQueue(rows))
@@ -2224,6 +2235,247 @@ function profileStorage(t, initial) {
   t.after(() => { delete globalThis.window.localStorage })
   return values
 }
+
+const firstFast = { provider_profile: 'fast', provider_profile_copy: 1, name: 'Fast (copy)' }
+const secondFast = { provider_profile: 'fast', provider_profile_copy: 2, name: 'Fast (copy 2)' }
+
+test('duplicate an existing profile, select the copy, duplicate again, restore and generate without a key', async t => {
+  const storage = profileStorage(t)
+  const first = setup(t, [], { noPreview: true })
+  first.state.respond = () => ({ ...firstFast, api_key: null, headers: {}, simulate_failure: true })
+  await first.render()
+  await first.click('Fast')
+  await first.click('Duplicate profile')
+  assert.equal(first.button('Fast (copy)').getAttribute('aria-pressed'), 'true')
+  assert.equal(first.button('Fast').getAttribute('aria-pressed'), 'false')
+  assert.match(first.container.textContent, /Created Fast \(copy\)\./)
+  assert.match(first.container.textContent, /Simulated processing takes 0.5 s/)
+  await first.language('zh')
+  assert.equal(first.button('快速（副本）').getAttribute('aria-pressed'), 'true')
+  first.state.respond = () => secondFast
+  await first.click('复制配置')
+  assert.match(first.container.textContent, /已创建「快速（副本 2）」。/)
+  assert.deepEqual(first.state.posts, [
+    [duplicatePath, { provider_profile: 'fast' }],
+    [duplicatePath, { provider_profile: 'fast', provider_profile_copy: 1 }],
+  ])
+  assert.equal(storage.get('quya.providerProfile'), 'fast:2')
+  assert.deepEqual(first.container.findAll('OPTION').map(option => option.getAttribute('value')), ['en', 'zh', 'zh-TW'])
+  await first.language('zh-TW')
+  assert.equal(first.button('快速（副本 2）').getAttribute('aria-pressed'), 'true')
+  assert.match(first.container.textContent, /已建立「快速（副本 2）」。/)
+  assert.ok(first.button('複製設定'))
+
+  const { render, button, state, click, container } = setup(t, [], { noPreview: true })
+  state.copies = () => [firstFast, secondFast]
+  state.providerStatus = () => { throw new TypeError() }
+  state.respond = () => {
+    state.rows = [{ ...job('copied', 'queued'), mock_reason: 'missing_key', provider_profile: 'fast', provider_profile_copy: 2 }]
+    return state.rows[0]
+  }
+  await render()
+  assert.equal(button('Fast (copy 2)').getAttribute('aria-pressed'), 'true')
+  await click('Generate preview')
+  assert.deepEqual(state.posts, [[base, { draft_id: draft.id, revision: 2, provider_profile: 'fast', provider_profile_copy: 2 }]])
+  await click('Balanced')
+  assert.match(container.textContent, /Task profile · Fast \(copy 2\)/)
+  assert.ok(container.textContent.split('Fast (copy 2)').length >= 4)
+})
+
+test('accounts sharing a browser keep distinct selections even for identical copy numbers', async t => {
+  const storage = profileStorage(t, 'high_quality')
+  const open = async accountId => {
+    const panel = setup(t, [], { noPreview: true, accountId })
+    panel.state.copies = () => [firstFast]
+    await panel.render()
+    return panel
+  }
+  const a = await open('account-a')
+  assert.equal(a.button('High quality').getAttribute('aria-pressed'), 'true')
+  await a.click('Fast (copy)')
+  const b = await open('account-b')
+  assert.equal(b.button('High quality').getAttribute('aria-pressed'), 'true')
+  await b.click('Balanced')
+  assert.equal((await open('account-a')).button('Fast (copy)').getAttribute('aria-pressed'), 'true')
+  assert.equal((await open('account-b')).button('Balanced').getAttribute('aria-pressed'), 'true')
+  assert.equal(storage.get('quya.providerProfile'), 'high_quality')
+  storage.set('quya.providerProfile', 'fast:1')
+  assert.equal((await open('account-c')).button('Balanced').getAttribute('aria-pressed'), 'true')
+})
+
+test('a late copy receipt only updates its own account when both accounts have Fast (copy)', async t => {
+  const storage = profileStorage(t, 'balanced')
+  const a = setup(t, [], { noPreview: true, accountId: 'account-a' })
+  const pending = Promise.withResolvers()
+  a.state.respond = () => pending.promise
+  await a.render()
+  await a.click('Fast')
+  await a.click('Duplicate profile')
+
+  const b = setup(t, [], { noPreview: true, accountId: 'account-b' })
+  b.state.copies = () => [firstFast]
+  await b.render()
+  await b.click('High quality')
+  await act(async () => pending.resolve(firstFast))
+  assert.equal(a.button('Fast (copy)').getAttribute('aria-pressed'), 'true')
+  assert.equal(b.button('High quality').getAttribute('aria-pressed'), 'true')
+  assert.equal(storage.get('quya.providerProfile:account-a'), 'fast:1')
+  assert.equal(storage.get('quya.providerProfile:account-b'), 'high_quality')
+  assert.equal(storage.get('quya.providerProfile'), 'balanced')
+  b.state.respond = () => ({ ...job('fresh', 'queued'), provider_profile: 'high_quality' })
+  await b.click('Generate preview')
+  assert.deepEqual(b.state.posts, [[base, { draft_id: draft.id, revision: 2, provider_profile: 'high_quality' }]])
+})
+
+test('a slow profile copy cannot override a later selection or submit twice', async t => {
+  const { render, button, state, click, container } = setup(t, [], { noPreview: true })
+  const pending = Promise.withResolvers()
+  state.respond = () => pending.promise
+  await render()
+  await click('Fast')
+  const duplicate = button('Duplicate profile')
+  await act(async () => { duplicate.emit('click'); duplicate.emit('click') })
+  assert.notEqual(button('Duplicating…').getAttribute('disabled'), null)
+  assert.equal(state.posts.length, 1)
+  await click('High quality')
+  await act(async () => pending.resolve(firstFast))
+  assert.equal(button('High quality').getAttribute('aria-pressed'), 'true')
+  assert.equal(button('Fast (copy)').getAttribute('aria-pressed'), 'false')
+  assert.match(container.textContent, /Simulated processing takes 2 s/)
+})
+
+test('profile copy failures and invalid receipts retain the source and permit manual retry', async t => {
+  const storage = profileStorage(t, 'fast:1')
+  const { render, button, click, state, container, language } = setup(t, [], { noPreview: true })
+  state.copies = () => [firstFast]
+  await render()
+  for (const response of [null, firstFast, { provider_profile: 'balanced', provider_profile_copy: 1, name: 'Balanced (copy)' }]) {
+    state.respond = () => { if (!response) throw new TypeError(); return response }
+    await click('Duplicate profile')
+    assert.match(container.textContent, /Could not confirm the copy/)
+    assert.equal(button('Fast (copy)').getAttribute('aria-pressed'), 'true')
+    assert.equal(storage.get('quya.providerProfile'), 'fast:1')
+  }
+  await language('zh-Hant')
+  assert.match(container.textContent, /無法確認是否已複製/)
+  state.respond = () => secondFast
+  await click('複製設定')
+  assert.doesNotMatch(container.textContent, /無法確認是否已複製/)
+  assert.equal(button('快速（副本 2）').getAttribute('aria-pressed'), 'true')
+})
+
+test('a lost duplicate receipt can be recovered by reads alone, including a failed reload and a late response', async t => {
+  const storage = profileStorage(t, 'fast:1')
+  const { render, button, state, click, language, container } = setup(t, [], { noPreview: true })
+  state.copies = () => [firstFast]
+  state.respond = () => { throw new TypeError() }
+  await render()
+  await language('zh')
+  await click('复制配置')
+  assert.match(container.textContent, /无法确认是否已复制/)
+  state.copies = () => [firstFast, firstFast]
+  await click('重新加载副本')
+  assert.match(container.textContent, /暂时无法加载副本/)
+  assert.equal(button('快速（副本）').getAttribute('aria-pressed'), 'true')
+  await language('zh-TW')
+  assert.match(container.textContent, /暫時無法載入副本/)
+  const pending = Promise.withResolvers()
+  state.copies = () => pending.promise
+  await click('重新載入副本')
+  assert.match(container.textContent, /正在載入副本/)
+  assert.notEqual(button('複製設定').getAttribute('disabled'), null)
+  await click('高品質')
+  await act(async () => pending.resolve([firstFast, secondFast]))
+  assert.doesNotMatch(container.textContent, /正在載入副本|無法確認|無法載入/)
+  assert.equal(button('高品質').getAttribute('aria-pressed'), 'true')
+  assert.equal(button('快速（副本 2）').getAttribute('aria-pressed'), 'false')
+  assert.equal(storage.get('quya.providerProfile'), 'high_quality')
+  assert.deepEqual(state.posts, [[duplicatePath, { provider_profile: 'fast', provider_profile_copy: 1 }]])
+})
+
+test('changing profiles after a lost receipt keeps read-only recovery available in both Traditional Chinese locales', async t => {
+  const storage = profileStorage(t)
+  const { render, button, state, click, language, container } = setup(t, [], { noPreview: true, accountId: 'account-a' })
+  state.copies = () => [firstFast]
+  state.respond = () => { throw new TypeError() }
+  await render()
+  await click('Fast (copy)')
+  await click('Duplicate profile')
+  assert.match(container.textContent, /Could not confirm the copy/)
+  await click('Balanced')
+  for (const tag of ['zh-Hant', 'zh-TW']) {
+    await language(tag)
+    const reload = button('重新載入副本')
+    assert.equal(reload.getAttribute('disabled'), null)
+    assert.equal(reload.closest('fieldset').getAttribute('lang'), 'zh-TW')
+    assert.equal(button('均衡').getAttribute('aria-pressed'), 'true')
+  }
+  const reads = []
+  state.copies = (_signal, method) => { reads.push(method); return [firstFast, secondFast] }
+  await click('重新載入副本')
+  assert.deepEqual(reads, ['GET'])
+  assert.deepEqual(state.posts, [[duplicatePath, { provider_profile: 'fast', provider_profile_copy: 1 }]])
+  assert.doesNotMatch(container.textContent, /無法確認|重新載入副本|已建立/)
+  assert.equal(button('快速（副本 2）').getAttribute('aria-pressed'), 'false')
+  assert.equal(button('均衡').getAttribute('aria-pressed'), 'true')
+  assert.equal(storage.get('quya.providerProfile:account-a'), 'balanced')
+})
+
+test('a missing or unavailable account copy never submits an unconfirmed number or blocks built-in previews', async t => {
+  profileStorage(t, 'fast:2')
+  const { render, button, click, state, container } = setup(t, [], { noPreview: true })
+  state.copies = () => { throw new TypeError() }
+  await render()
+  assert.match(container.textContent, /Saved copies are unavailable/)
+  assert.notEqual(button('Duplicate profile').getAttribute('disabled'), null)
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  state.respond = () => ({ ...job('fallback', 'queued'), provider_profile: 'fast' })
+  await click('Generate preview')
+  assert.deepEqual(state.posts, [[base, { draft_id: draft.id, revision: 2, provider_profile: 'fast' }]])
+  state.copies = () => [firstFast]
+  await click('Reload copies')
+  assert.doesNotMatch(container.textContent, /Saved copies are unavailable/)
+  assert.equal(button('Fast (copy)').getAttribute('aria-pressed'), 'false')
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+})
+
+test('a partial failed detail recovers its copy number from history for a single retry', async t => {
+  const failed = { ...job('current', 'failed'), provider_profile: 'fast', error_code: 'simulated_failure' }
+  const row = { ...failed, provider_profile_copy: 2 }
+  const { render, state, container, click } = setup(t, [row])
+  state.detail = () => failed
+  state.copies = () => [firstFast, secondFast]
+  await render()
+  assert.match(container.textContent, /Task profile · Fast \(copy 2\)/)
+  state.respond = () => {
+    state.rows = [{ ...job('retry', 'queued'), provider_profile: 'fast', provider_profile_copy: 2 }, row]
+    return state.rows[0]
+  }
+  await click('High quality')
+  await click('Retry generation')
+  assert.deepEqual(state.posts, [[base, {
+    draft_id: draft.id, revision: 2, retry_of: 'current', provider_profile: 'fast', provider_profile_copy: 2,
+  }]])
+})
+
+test('replay keeps the saved copy without sending the current choice or depending on the copies list', async t => {
+  const profile = { provider_profile: 'high_quality', provider_profile_copy: 3 }
+  const source = { ...job('old', 'succeeded', 1), ...profile, version_number: 2 }
+  const { render, button, state, click, language, container } = setup(t, [source], { noPreview: true })
+  state.copies = () => { throw new TypeError() }
+  state.respond = () => {
+    state.rows.unshift({ ...job('replayed', 'queued', 1), ...profile, mock_reason: 'missing_key' })
+    return state.rows[0]
+  }
+  await render()
+  await click('Fast')
+  await click('Replay parameters · Revision 1')
+  assert.deepEqual(state.posts, [[base + '/old/replay', undefined]])
+  assert.equal(button('Fast').getAttribute('aria-pressed'), 'true')
+  assert.match(container.textContent, /Task profile · High quality \(copy 3\)/)
+  await language('zh-TW')
+  assert.match(container.textContent, /任務檔位 · 高品質（副本 3）/)
+})
 
 test('provider profile defaults to Balanced, persists on reload and follows all three languages', async t => {
   const storage = profileStorage(t, 'unknown')
@@ -2387,6 +2639,7 @@ async function mountProviderWorkspace(t, statusResponse, receipt) {
   const sessions = []
   const unexpected = []
   t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === copiesPath) return Response.json([])
     if (path === providerStatusPath) {
       checks.push(options)
       return statusResponse()
@@ -2549,6 +2802,7 @@ test('provider status ignores a superseded manual check and a lower revision wit
     async function api(path, options) {
       if (path === historyPath) return []
       if (path === queuePath) return accountQueue([])
+      if (path === copiesPath) return []
       assert.equal(path, providerStatusPath)
       signal = options.signal
       return result

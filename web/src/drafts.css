@@ -124,7 +124,10 @@
   color: var(--focus-ink);
   box-shadow: inset 0 0 0 1px var(--focus-ink);
 }
+.generation-profiles .duplicate-profile { border-style: dashed; }
+.generation-profiles .duplicate-profile:disabled { opacity: .6; }
 .generation-profiles p { margin: 0; color: var(--muted); }
+.generation-profiles p[role] { margin-top: .35rem; color: var(--focus-ink); }
 .generation-task-profile { margin: 0; font-weight: 650; }
 .generation-submit { display: flex; flex-wrap: wrap; gap: .5rem; }
 .generation progress { width: 100%; min-width: 0; height: .65rem; accent-color: var(--focus-ink); }

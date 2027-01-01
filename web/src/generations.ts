@@ -22,6 +22,7 @@ export interface Generation extends Progress {
   mock: boolean
   mock_reason: string | null
   provider_profile?: ProviderProfile
+  provider_profile_copy?: number
   cost_credits: number
   queue_position: number | null
   estimated_wait_seconds: number | null
@@ -162,10 +163,16 @@ export function isQueueCancellation(value: unknown, snapshot: GenerationQueue): 
     value.queue_version === snapshot.queue_version + (count === 0 ? 0 : 1)
 }
 
-export const generationHistoryLanguages = ['en', 'zh', 'zh-Hant'] as const
-export type GenerationHistoryLanguage = typeof generationHistoryLanguages[number]
+export const generationHistoryLanguages = ['en', 'zh', 'zh-TW'] as const
+export type GenerationHistoryLanguage = keyof typeof historyTranslations
 
-export const generationHistoryCopy = {
+// The queue, audio player and version tree share the original zh-Hant key.
+export function generationLanguage(value: string): GenerationHistoryLanguage {
+  if (value === 'zh-TW' || value === 'zh-Hant') return 'zh-Hant'
+  return value === 'zh' ? 'zh' : 'en'
+}
+
+const historyTranslations = {
   en: {
     language: 'Queue and history language', name: 'English', title: 'Generation history',
     empty: 'No saved generations for this song yet.',
@@ -176,6 +183,12 @@ export const generationHistoryCopy = {
     retryNeedsHistory: 'Batch retry is unavailable. “Retry history” only reloads records and never submits jobs.',
     revision: 'Revision',
     profileChoice: 'Provider profile for new previews', taskProfile: 'Task profile',
+    duplicateProfile: 'Duplicate profile', duplicatingProfile: 'Duplicating…',
+    copySuffix: ' (copy)', numberedCopySuffix: ' (copy {number})',
+    profileCreated: 'Created {name}.', duplicateFailed: 'Could not confirm the copy. Reload copies before trying again.',
+    loadingCopies: 'Loading saved copies…',
+    copiesFailed: 'Saved copies are unavailable. You can still use a built-in profile.',
+    reloadCopies: 'Reload copies',
     fast: 'Fast', balanced: 'Balanced', high_quality: 'High quality',
     profileHint: 'Simulated processing takes {seconds} s. Retries and replays keep the original profile.',
     simulation: 'Simulated provider', preview: 'Music preview', generate: 'Generate preview',
@@ -241,6 +254,11 @@ export const generationHistoryCopy = {
     retryNeedsHistory: '批量重试暂不可用。「重试读取历史」只会重新读取记录，不会提交任务。',
     revision: '修订',
     profileChoice: '新试听的供应商档位', taskProfile: '任务档位',
+    duplicateProfile: '复制配置', duplicatingProfile: '正在复制…',
+    copySuffix: '（副本）', numberedCopySuffix: '（副本 {number}）',
+    profileCreated: '已创建「{name}」。', duplicateFailed: '无法确认是否已复制。请先重新加载副本，再决定是否重试。',
+    loadingCopies: '正在加载副本…',
+    copiesFailed: '暂时无法加载副本，仍可使用内置档位。', reloadCopies: '重新加载副本',
     fast: '快速', balanced: '均衡', high_quality: '高质量',
     profileHint: '模拟处理耗时 {seconds} 秒。重试与复刻沿用原档位。',
     simulation: '模拟供应商', preview: '音乐试听', generate: '生成试听',
@@ -306,6 +324,11 @@ export const generationHistoryCopy = {
     retryNeedsHistory: '批次重試暫不可用。「重試讀取歷史」只會重新讀取紀錄，不會提交任務。',
     revision: '修訂',
     profileChoice: '新試聽的供應商檔位', taskProfile: '任務檔位',
+    duplicateProfile: '複製設定', duplicatingProfile: '正在複製…',
+    copySuffix: '（副本）', numberedCopySuffix: '（副本 {number}）',
+    profileCreated: '已建立「{name}」。', duplicateFailed: '無法確認是否已複製。請先重新載入副本，再決定是否重試。',
+    loadingCopies: '正在載入副本…',
+    copiesFailed: '暫時無法載入副本，仍可使用內建檔位。', reloadCopies: '重新載入副本',
     fast: '快速', balanced: '均衡', high_quality: '高品質',
     profileHint: '模擬處理耗時 {seconds} 秒。重試與復刻沿用原檔位。',
     simulation: '模擬供應商', preview: '音樂試聽', generate: '生成試聽',
@@ -363,7 +386,44 @@ export const generationHistoryCopy = {
   },
 } as const
 
-export function generationHistoryText(lang: GenerationHistoryLanguage, key: keyof typeof generationHistoryCopy.en) {
+export const generationHistoryCopy = { ...historyTranslations, 'zh-TW': historyTranslations['zh-Hant'] }
+
+export interface ProfileSelection {
+  provider_profile: ProviderProfile
+  provider_profile_copy?: number
+}
+
+function validCopyNumber(value: unknown): value is number {
+  return nonNegativeInteger(value) && value > 0 && value <= 2147483647
+}
+
+export function profileName(item: Partial<ProfileSelection>, lang: keyof typeof generationHistoryCopy = 'en') {
+  const copy = generationHistoryCopy[lang]
+  const base = copy[providerProfile(item.provider_profile)]
+  const number = item.provider_profile_copy
+  if (!validCopyNumber(number)) return base
+  return base + (number === 1 ? copy.copySuffix : copy.numberedCopySuffix.replace('{number}', String(number)))
+}
+
+export function profileId(item: ProfileSelection) {
+  return item.provider_profile_copy ? `${item.provider_profile}:${item.provider_profile_copy}` : item.provider_profile
+}
+
+// Only retain the source reference, never arbitrary server fields in a POST or storage.
+export function readProfileCopies(value: unknown): ProfileSelection[] {
+  if (!Array.isArray(value)) throw new TypeError('Invalid profile list')
+  const ids = new Set<string>()
+  return value.map(item => {
+    if (!item || !providerProfiles.includes(item.provider_profile) ||
+      !validCopyNumber(item.provider_profile_copy) || item.name !== profileName(item) || ids.has(profileId(item))) {
+      throw new TypeError('Invalid profile copy')
+    }
+    ids.add(profileId(item))
+    return { provider_profile: item.provider_profile, provider_profile_copy: item.provider_profile_copy }
+  })
+}
+
+export function generationHistoryText(lang: keyof typeof generationHistoryCopy, key: keyof typeof generationHistoryCopy.en) {
   return generationHistoryCopy[lang][key]
 }
 
@@ -423,9 +483,17 @@ export function savedVersion(job?: Generation) {
 // Merge only the immutable field. Progress, version and queue position must come
 // from the winning snapshot, even if that response predates the profile field.
 export function withKnownProfile<T extends Generation>(snapshot: T, ...known: (Generation | undefined)[]): T {
-  const profile = known.find(item => item?.id === snapshot.id && item.revision === snapshot.revision &&
-    item.provider_profile && providerProfiles.includes(item.provider_profile))?.provider_profile
-  return profile && profile !== snapshot.provider_profile ? { ...snapshot, provider_profile: profile } : snapshot
+  const matches = known.filter(item => item?.id === snapshot.id && item.revision === snapshot.revision)
+  const tier = matches.find(item => item?.provider_profile && providerProfiles.includes(item.provider_profile))?.provider_profile
+  if (!tier) return snapshot
+  // A partial detail may know the tier while only history knows the copy number.
+  const number = [...matches, snapshot].find(item =>
+    item?.provider_profile === tier && validCopyNumber(item.provider_profile_copy))?.provider_profile_copy
+  if (tier === snapshot.provider_profile && number === snapshot.provider_profile_copy) return snapshot
+  const result = { ...snapshot, provider_profile: tier }
+  if (number) result.provider_profile_copy = number
+  else delete result.provider_profile_copy
+  return result
 }
 
 // Reconnecting replays earlier attempts. A queued retry follows the running
@@ -450,6 +518,8 @@ export function isGenerationSnapshot(value: unknown): value is Generation {
   const item = value as Partial<Generation> | null
   return !!item && typeof item.id === 'string' && /^[a-z0-9_-]+$/i.test(item.id) &&
     nonNegativeInteger(item.revision) && item.revision > 0 &&
+    (item.provider_profile_copy === undefined || (validCopyNumber(item.provider_profile_copy) &&
+      !!item.provider_profile && providerProfiles.includes(item.provider_profile))) &&
     nonNegativeInteger(item.attempts) && nonNegativeInteger(item.queue_version) &&
     typeof item.status === 'string' && ['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(item.status)
 }
@@ -571,13 +641,16 @@ export function previewNotice(job?: Pick<Generation, 'mock' | 'mock_reason' | 'e
 
 export function generationPayload(
   draft: Pick<Draft, 'id' | 'revision'>, previous?: Generation, simulateFailure = false,
-  profile: ProviderProfile = 'balanced',
+  profile: ProviderProfile | ProfileSelection = 'balanced',
 ) {
   const retry = previous?.status === 'failed' || previous?.status === 'cancelled'
+  const selected = retry ? previous : typeof profile === 'string' ? { provider_profile: profile } : profile
+  const number = selected.provider_profile_copy
   return {
     draft_id: draft.id,
     revision: draft.revision,
-    provider_profile: retry ? providerProfile(previous.provider_profile) : profile,
+    provider_profile: providerProfile(selected.provider_profile),
+    ...(validCopyNumber(number) ? { provider_profile_copy: number } : {}),
     ...(!previous && simulateFailure ? { simulate_failure: true } : {}),
     ...(retry ? { retry_of: previous.id } : {}),
   }

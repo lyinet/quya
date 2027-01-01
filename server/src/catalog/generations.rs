@@ -11,9 +11,9 @@ use quya_server::{
     credits::CreditError,
     domain::JobStatus,
     generations::{
-        CancelQueuedGenerations, Generation, GenerationError, GenerationHistory, GenerationQueue,
-        QueueCancellation, QueueRetry, ReorderGeneration, RetryFailedGenerations, SetQueuePause,
-        SubmitGeneration,
+        CancelQueuedGenerations, DuplicateProviderProfile, Generation, GenerationError,
+        GenerationHistory, GenerationQueue, ProviderProfileCopy, QueueCancellation, QueueRetry,
+        ReorderGeneration, RetryFailedGenerations, SetQueuePause, SubmitGeneration,
     },
 };
 
@@ -23,6 +23,8 @@ use crate::{ApiError, AppState, ErrorResponse};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/provider-profiles/copies", get(profile_copies))
+        .route("/provider-profiles/duplicate", post(duplicate_profile))
         .route("/generations", post(submit))
         .route("/generations/queue", get(queue))
         .route("/generations/queue/pause", post(set_pause))
@@ -40,6 +42,9 @@ impl From<GenerationError> for ApiError {
     fn from(error: GenerationError) -> Self {
         match error {
             GenerationError::Database(e) => e.into(),
+            GenerationError::InvalidProfileCopy => Self::bad_request(
+                "Invalid profile copy number / 配置副本编号无效 / 設定副本編號無效",
+            ),
             GenerationError::Invalid => Self::bad_request("Invalid revision / 修订号无效"),
             GenerationError::NotQueued => Self::new(
                 StatusCode::CONFLICT,
@@ -75,6 +80,31 @@ impl From<GenerationError> for ApiError {
             _ => Self::internal(),
         }
     }
+}
+
+/// List the caller's saved copies. The three built-in profiles are always available.
+#[utoipa::path(get, path = "/provider-profiles/copies",
+    responses((status = 200, body = [ProviderProfileCopy]), (status = 401, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn profile_copies(
+    Session(repo): Session,
+) -> Result<Json<Vec<ProviderProfileCopy>>, ApiError> {
+    Ok(Json(repo.provider_profile_copies().await?))
+}
+
+/// Copy a built-in profile or an existing copy in the caller's workspace.
+#[utoipa::path(post, path = "/provider-profiles/duplicate", request_body = DuplicateProviderProfile,
+    responses((status = 201, body = ProviderProfileCopy), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn duplicate_profile(
+    Session(repo): Session,
+    payload: Payload<DuplicateProviderProfile>,
+) -> Result<(StatusCode, Json<ProviderProfileCopy>), ApiError> {
+    Ok((
+        StatusCode::CREATED,
+        Json(repo.duplicate_provider_profile(body(payload)?).await?),
+    ))
 }
 
 /// Reserve 5 credits for a saved revision. 重复请求返回同一任务。
