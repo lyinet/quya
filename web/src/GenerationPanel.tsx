@@ -3,8 +3,10 @@ import { AudioPreview } from './AudioPreview'
 import { Load, useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import type { Draft } from './drafts'
-import { followGeneration, fusionGenerationLabel, generationPayload, previewNotice } from './generations'
-import type { Generation } from './generations'
+import { followGeneration, fusionGenerationLabel, generationHistoryLanguages, generationHistoryStatus,
+  generationHistoryText, generationPayload, isGenerationHistory, previewNotice, replayGenerationPath } from './generations'
+import type { Generation, GenerationHistory } from './generations'
+import type { GenerationHistoryLanguage } from './generations'
 import { Locale, useText } from './locale'
 
 type Props = { api: RequestApi, draft: Draft, dirty: boolean, onVersion: (number: number) => void }
@@ -28,6 +30,7 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
   const notice = previewNotice(job, lang)
   const [disconnected, setDisconnected] = useState(false)
   const [connection, setConnection] = useState(0)
+  const [historyRefresh, setHistoryRefresh] = useState(0)
   const { busy, error, run } = useAction()
   const active = job?.status === 'queued' || job?.status === 'running' ? job.id : null
   // On reopen, the first job detail can already be newer than the tree.
@@ -54,7 +57,10 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
   function submit() {
     void run(signal => api<Generation>('/api/generations', {
       method: 'POST', signal, body: JSON.stringify(generationPayload(draft, job)),
-    }), setJob)
+    }), next => {
+      setJob(next)
+      setHistoryRefresh(value => value + 1)
+    })
   }
 
   return (
@@ -89,6 +95,71 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
       )}
       {error && <p role="alert" className="form-error">{error}</p>}
       {job?.audio_url && <AudioPreview key={job.audio_url} api={api} path={job.audio_url} />}
+      <GenerationHistoryList key={historyRefresh} api={api} songId={draft.song_id} onReplay={next => {
+        setJob(next)
+        setHistoryRefresh(value => value + 1)
+      }} />
+    </section>
+  )
+}
+
+function GenerationHistoryList({ api, songId, onReplay }: {
+  api: RequestApi, songId: string, onReplay: (job: Generation) => void
+}) {
+  const locale = useContext(Locale)
+  const [selected, setSelected] = useState<GenerationHistoryLanguage>()
+  const lang = selected ?? locale
+  const copy = (key: keyof typeof import('./generations').generationHistoryCopy.en) => generationHistoryText(lang, key)
+  return (
+    <section className="generation-history-shell" lang={lang}>
+      <div className="generation-history-toolbar">
+        <label>{copy('language')}
+          <select value={lang} onChange={event => setSelected(event.target.value as GenerationHistoryLanguage)}>
+            {generationHistoryLanguages.map(value => (
+              <option key={value} value={value}>{generationHistoryText(value, 'name')}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <Load<GenerationHistory[]> api={api} url={`/api/songs/${songId}/generations`}
+      loading={generationHistoryText(lang, 'loading')}
+      errorCopy={{ failed: generationHistoryText(lang, 'failed'), retry: generationHistoryText(lang, 'retry') }}
+      validate={isGenerationHistory}>
+      {history => <HistoryItems api={api} history={history} lang={lang} onReplay={onReplay} />}
+      </Load>
+    </section>
+  )
+}
+
+function HistoryItems({ api, history, lang, onReplay }: {
+  api: RequestApi, history: GenerationHistory[], lang: GenerationHistoryLanguage,
+  onReplay: (job: Generation) => void
+}) {
+  const { busy, error, run } = useAction()
+  const copy = (key: keyof typeof import('./generations').generationHistoryCopy.en) => generationHistoryText(lang, key)
+  return (
+    <section className="generation-history" aria-label={copy('title')}>
+      <h3>{copy('title')}</h3>
+      {!history.length && <p>{copy('empty')}</p>}
+      {history.map(item => (
+        <article className="generation-history-item" key={item.id}>
+          <div className="generation-history-head">
+            <strong>{copy('revision')} {item.revision}</strong>
+            <span>{generationHistoryStatus(item.status, lang)}</span>
+          </div>
+          <p>{copy(item.mock ? 'simulation' : 'unavailable')} · {new Date(item.created_at).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US')}</p>
+          <details>
+            <summary>{copy('parameters')}</summary>
+            <pre>{JSON.stringify(item.params, null, 2)}</pre>
+          </details>
+          {item.status !== 'queued' && item.status !== 'running' && (
+            <button type="button" className="secondary-button" disabled={busy} onClick={() => {
+              void run(signal => api<Generation>(replayGenerationPath(item.id), { method: 'POST', signal }), onReplay)
+            }}>{busy ? copy('replaying') : copy('replay')}</button>
+          )}
+        </article>
+      ))}
+      {error && <p role="alert" className="form-error">{error}</p>}
     </section>
   )
 }

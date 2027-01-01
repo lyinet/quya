@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection};
+use time::OffsetDateTime;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -40,6 +41,25 @@ pub struct Generation {
     pub mock_reason: Option<String>,
 }
 
+#[derive(FromRow, Serialize, ToSchema)]
+pub struct GenerationHistory {
+    pub id: Uuid,
+    pub status: JobStatus,
+    pub revision: i32,
+    pub attempts: i32,
+    pub cost_credits: i64,
+    pub error_code: Option<String>,
+    pub version_id: Option<Uuid>,
+    pub version_number: Option<i32>,
+    pub audio_url: Option<String>,
+    pub mock: bool,
+    pub mock_reason: Option<String>,
+    #[schema(value_type = Object)]
+    pub params: Value,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum GenerationError {
     #[error(transparent)]
@@ -70,6 +90,14 @@ struct Source {
     sections: Value,
 }
 
+#[derive(FromRow)]
+struct ReplaySource {
+    draft_id: Uuid,
+    song_id: Uuid,
+    revision: i32,
+    params: Value,
+}
+
 impl Workspace {
     pub async fn generation(&self, id: Uuid) -> sqlx::Result<Generation> {
         sqlx::query_as(DETAIL)
@@ -77,6 +105,26 @@ impl Workspace {
             .bind(id)
             .fetch_one(&self.db)
             .await
+    }
+
+    pub async fn generation_history(&self, song_id: Uuid) -> sqlx::Result<Vec<GenerationHistory>> {
+        sqlx::query_as(
+            "SELECT j.id, j.status, j.source_revision AS revision, j.attempts,
+                    j.cost_credits, j.error_code, v.id AS version_id,
+                    v.version_number, v.audio_url,
+                    COALESCE(j.params->>'provider', 'mock') = 'mock' AS mock,
+                    j.params->>'mock_reason' AS mock_reason,
+                    j.params - 'sections' AS params, j.created_at
+             FROM generation_jobs j
+             LEFT JOIN song_versions v ON v.generation_job_id = j.id
+             WHERE j.user_id = $1 AND j.song_id = $2
+               AND j.source_draft_id IS NOT NULL
+             ORDER BY j.created_at DESC, j.id DESC",
+        )
+        .bind(self.user_id)
+        .bind(song_id)
+        .fetch_all(&self.db)
+        .await
     }
 
     pub async fn submit_generation(
@@ -115,47 +163,12 @@ impl Workspace {
             Some((id, status)) if status != JobStatus::Failed || input.retry_of != Some(id) => id,
             None if input.retry_of.is_some() => return Err(GenerationError::Changed),
             _ => {
-                // Rank enabled music channels, but never contact them in mock mode.
-                let route = Channels::music_route(&mut tx).await?;
-                let channel = route.as_ref().map(|(r, _)| r.channel_id);
-                let plan = PreviewPlan::offline(
-                    route
-                        .as_ref()
-                        .map(|(r, has_key)| (r.model.as_str(), *has_key)),
-                );
-                let mut params = source.params;
-                params["provider"] = json!("mock");
-                params["mock_reason"] = json!(plan.mock_reason);
-                params["route_model"] = json!(plan.route_model);
-                params["source_revision"] = json!(source.revision);
-                params["sections"] = source.sections;
-                let id = Uuid::new_v4();
-                let hold = credits::post_in(
-                    &mut tx,
-                    self.user_id,
-                    Operation::Freeze {
-                        amount: i64::from(MOCK_MUSIC_COST),
-                    },
-                    &format!("generation:{id}:hold"),
-                )
-                .await?;
-                sqlx::query(
-                    "INSERT INTO generation_jobs
-                       (id, user_id, song_id, kind, channel_id, params, source_draft_id,
-                        source_revision, freeze_id, created_at)
-                     VALUES ($1,$2,$3,'music',$4,$5,$6,$7,$8,clock_timestamp())",
-                )
-                .bind(id)
-                .bind(self.user_id)
-                .bind(source.song_id)
-                .bind(channel)
-                .bind(params)
-                .bind(input.draft_id)
-                .bind(input.revision)
-                .bind(hold.id)
-                .execute(&mut *tx)
-                .await?;
-                id
+                self.enqueue_generation(&mut tx, input.draft_id, source.revision, source.song_id, {
+                    let mut params = source.params;
+                    params["sections"] = source.sections;
+                    params
+                })
+                .await?
             }
         };
         let result = sqlx::query_as(DETAIL)
@@ -165,6 +178,102 @@ impl Workspace {
             .await?;
         tx.commit().await?;
         Ok(result)
+    }
+
+    pub async fn replay_generation(&self, id: Uuid) -> Result<Generation, GenerationError> {
+        let mut tx = self.db.begin().await?;
+        let source: ReplaySource = sqlx::query_as(
+            "SELECT j.source_draft_id AS draft_id, j.song_id, j.source_revision AS revision,
+                    j.params
+             FROM generation_jobs j
+             WHERE j.user_id = $1 AND j.id = $2
+               AND j.source_draft_id IS NOT NULL AND j.source_revision IS NOT NULL
+             FOR UPDATE",
+        )
+        .bind(self.user_id)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let active: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM generation_jobs
+             WHERE user_id = $1 AND source_draft_id = $2 AND source_revision = $3
+               AND status IN ('queued', 'running')
+             ORDER BY created_at DESC, id DESC LIMIT 1",
+        )
+        .bind(self.user_id)
+        .bind(source.draft_id)
+        .bind(source.revision)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let id = match active {
+            Some(id) => id,
+            None => {
+                self.enqueue_generation(
+                    &mut tx,
+                    source.draft_id,
+                    source.revision,
+                    source.song_id,
+                    source.params,
+                )
+                .await?
+            }
+        };
+        let result = sqlx::query_as(DETAIL)
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    async fn enqueue_generation(
+        &self,
+        conn: &mut PgConnection,
+        draft_id: Uuid,
+        revision: i32,
+        song_id: Uuid,
+        mut params: Value,
+    ) -> Result<Uuid, GenerationError> {
+        // Rank enabled music channels, but never contact them in mock mode.
+        let route = Channels::music_route(conn).await?;
+        let channel = route.as_ref().map(|(r, _)| r.channel_id);
+        let plan = PreviewPlan::offline(
+            route
+                .as_ref()
+                .map(|(r, has_key)| (r.model.as_str(), *has_key)),
+        );
+        params["provider"] = json!("mock");
+        params["mock_reason"] = json!(plan.mock_reason);
+        params["route_model"] = json!(plan.route_model);
+        params["source_revision"] = json!(revision);
+        let id = Uuid::new_v4();
+        let hold = credits::post_in(
+            conn,
+            self.user_id,
+            Operation::Freeze {
+                amount: i64::from(MOCK_MUSIC_COST),
+            },
+            &format!("generation:{id}:hold"),
+        )
+        .await?;
+        sqlx::query(
+            "INSERT INTO generation_jobs
+               (id, user_id, song_id, kind, channel_id, params, source_draft_id,
+                source_revision, freeze_id, created_at)
+             VALUES ($1,$2,$3,'music',$4,$5,$6,$7,$8,clock_timestamp())",
+        )
+        .bind(id)
+        .bind(self.user_id)
+        .bind(song_id)
+        .bind(channel)
+        .bind(params)
+        .bind(draft_id)
+        .bind(revision)
+        .bind(hold.id)
+        .execute(conn)
+        .await?;
+        Ok(id)
     }
 
     /// Called only after the worker has won the attempt/lease check, in that

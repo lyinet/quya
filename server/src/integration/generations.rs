@@ -251,6 +251,22 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
         assert_eq!(&bytes[..4], b"RIFF");
         assert_eq!(bytes, store.read(id, 2).await.unwrap());
         assert_eq!(ledger(&db, owner).await, (5,0,1,1,0));
+        let history_path = format!("/api/songs/{}/generations", saved["song_id"].as_str().unwrap());
+        let history = request(&app, &a, &history_path, None, S::OK).await;
+        assert_eq!(history.as_array().unwrap().len(), 1);
+        assert_eq!(history[0]["id"], queued["id"]);
+        assert_eq!(history[0]["params"]["direction"], saved["direction"]);
+        assert!(history[0]["params"].get("sections").is_none());
+        assert_eq!(request(&app, &b, &history_path, None, S::OK).await, json!([]));
+        let replay_path = format!("{POST}/{id}/replay");
+        let replayed = request(&app, &a, &replay_path, None, S::ACCEPTED).await;
+        assert_ne!(replayed["id"], queued["id"]);
+        assert_eq!(replayed["status"], "queued");
+        assert_eq!(replayed["mock"], true);
+        assert_eq!(ledger(&db, owner).await, (0,5,2,1,0));
+        let history = request(&app, &a, &history_path, None, S::OK).await;
+        assert_eq!(history.as_array().unwrap().len(), 2);
+        assert_eq!(history[0]["params"]["direction"], saved["direction"]);
         store.discard(id, 2).await.unwrap();
         std::fs::remove_dir(root).unwrap();
     }).await;
@@ -312,8 +328,20 @@ fn generation_endpoints_document_access_and_media() {
     let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
     for (path, method, code, mime) in [
         (POST, "post", "202", "application/json"),
+        (
+            "/api/generations/{id}/replay",
+            "post",
+            "202",
+            "application/json",
+        ),
         ("/api/generations/{id}", "get", "200", "application/json"),
         ("/api/generations/{id}/audio", "get", "200", "audio/wav"),
+        (
+            "/api/songs/{song_id}/generations",
+            "get",
+            "200",
+            "application/json",
+        ),
     ] {
         let operation = &doc["paths"][path][method];
         assert_eq!(operation["security"], json!([{"bearerAuth": []}]));

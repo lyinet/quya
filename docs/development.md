@@ -804,3 +804,26 @@ node --experimental-strip-types --test --test-isolation=none --test-concurrency=
 cargo test --offline --locked -j 1 --bin quya-server integration::catalog::openapi_declares_catalog_security_and_payloads -- --test-threads=1
 QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::catalog::version_search_and_tags_are_private_and_use_saved_text -- --test-threads=1
 ```
+
+<a id="s24"></a>
+
+### S24 · Generation history and parameter replay / 生成历史与参数复刻
+
+The existing S10a/S10b path already runs the built-in mock provider, queues saved lyric revisions, streams queued and running progress, retries failed attempts and adds a child version after success. S24 adds a usable history around that loop. Open a saved draft and scroll to **Generation history**. Each item shows its revision, terminal or active status, simulation marker, creation time and a JSON view of the captured musical parameters. / 现有 S10a/S10b 链路已经使用内置模拟供应商，为已保存歌词修订排队，推送排队与生成中进度，重试失败尝试，并在成功后加入子版本。S24 在此闭环外增加可用的历史入口。打开已保存草稿并查看「生成历史」，每项显示修订号、当前或终态、模拟来源、创建时间和已捕获音乐参数的 JSON 视图。
+
+#### S24 API and replay rules / S24 接口与复刻规则
+
+- `GET /api/songs/{song_id}/generations` returns the signed-in owner’s generation history in newest-first order. The response includes status, revision, attempts, cost, source marker, linked version and a parameter snapshot. Lyric sections stay out of the browser history response. / `GET /api/songs/{song_id}/generations` 按时间倒序返回当前账号该歌曲的生成历史，包含状态、修订号、尝试次数、费用、来源标记、关联版本和参数快照。歌词段落保留在服务端，不进入浏览器历史响应。
+- `POST /api/generations/{id}/replay` reads the owned job’s server-side snapshot and returns `202` with a new queued task. The original task remains unchanged. The active-task index keeps one queued or running task per draft revision, so repeated clicks reuse the active task while a completed task can be replayed after it leaves the queue. / `POST /api/generations/{id}/replay` 读取当前账号任务的服务端快照，以 `202` 返回新的排队任务，原任务保持不变。活跃任务索引保证每个草稿修订同时只有一个排队或生成中任务，重复点击会复用活跃任务，已完成任务离开队列后可以再次复刻。
+- Replay retains the captured direction and lyric snapshot. The server re-evaluates the local route, keeps provider traffic offline, reserves 5 credits and applies the existing settlement or refund behavior. A missing or inaccessible job returns `404`, insufficient credits returns `402`, and the history route never crosses account ownership. / 复刻保留历史方向和歌词快照。服务端重新计算本地路由，继续保持离线供应商行为，预扣 5 积分并沿用现有结算或退回规则。任务不存在或无权访问返回 `404`，积分不足返回 `402`，历史接口始终按账号隔离。
+- Migration `0014_generation_replays.sql` changes the partial uniqueness rule from all non-failed tasks to queued and running tasks. Completed and failed rows remain available for history and replay. / 迁移 `0014_generation_replays.sql` 将部分唯一约束从全部非失败任务调整为仅排队中和生成中的任务。已完成和失败记录会保留，用于历史查看和参数复刻。
+
+#### S24 offline regression / S24 离线回归
+
+Run the focused and full Web suites serially. The Rust OpenAPI and integration checks require cached locked dependencies and a disposable PostgreSQL database. If the offline Cargo dependency cache is incomplete, record its first raw error and stop the Cargo attempt. / 聚焦与全量 Web 测试均按串行运行。Rust OpenAPI 和集成检查需要已缓存的锁定依赖及可丢弃的 PostgreSQL 测试库。离线 Cargo 缓存不完整时记录首次原始错误并停止 Cargo 尝试。
+
+```sh
+NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/generations.test.mjs
+NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/*.test.mjs web/tests/ui/*.test.mjs
+rustfmt --edition 2024 --config skip_children=true --check server/src/catalog.rs server/src/catalog/generations.rs server/src/generations.rs server/src/integration/generations.rs
+```

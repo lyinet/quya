@@ -20,6 +20,87 @@ export interface Generation extends Progress {
   audio_url: string | null
 }
 
+export interface GenerationHistory extends Generation {
+  params: Record<string, unknown>
+  created_at: string
+}
+
+export const generationHistoryLanguages = ['en', 'zh', 'zh-Hant'] as const
+export type GenerationHistoryLanguage = typeof generationHistoryLanguages[number]
+
+export const generationHistoryCopy = {
+  en: {
+    language: 'Generation history language', name: 'English', title: 'Generation history',
+    empty: 'No saved generations for this song yet.',
+    loading: 'Loading generation history…',
+    failed: 'Generation history could not be loaded.',
+    retry: 'Retry history',
+    revision: 'Revision',
+    simulation: 'Simulation',
+    parameters: 'Captured parameters',
+    replay: 'Replay parameters',
+    replaying: 'Replaying…',
+    queued: 'Queued',
+    running: 'Generating',
+    succeeded: 'Completed',
+    failedStatus: 'Failed',
+    unavailable: 'Unavailable',
+  },
+  zh: {
+    language: '生成历史语言', name: '简体中文', title: '生成历史',
+    empty: '这首歌还没有保存的生成任务。',
+    loading: '正在读取生成历史…',
+    failed: '生成历史读取失败。',
+    retry: '重试读取历史',
+    revision: '修订',
+    simulation: '模拟生成',
+    parameters: '已保存参数',
+    replay: '按参数复刻',
+    replaying: '正在复刻…',
+    queued: '排队中',
+    running: '生成中',
+    succeeded: '已完成',
+    failedStatus: '失败',
+    unavailable: '不可用',
+  },
+  'zh-Hant': {
+    language: '生成歷史語言', name: '繁體中文', title: '生成歷史',
+    empty: '這首歌還沒有保存的生成任務。',
+    loading: '正在讀取生成歷史…',
+    failed: '生成歷史讀取失敗。',
+    retry: '重試讀取歷史',
+    revision: '修訂',
+    simulation: '模擬生成',
+    parameters: '已保存參數',
+    replay: '按參數復刻',
+    replaying: '正在復刻…',
+    queued: '排隊中',
+    running: '生成中',
+    succeeded: '已完成',
+    failedStatus: '失敗',
+    unavailable: '不可用',
+  },
+} as const
+
+export function generationHistoryText(lang: GenerationHistoryLanguage, key: keyof typeof generationHistoryCopy.en) {
+  return generationHistoryCopy[lang][key]
+}
+
+export function generationHistoryStatus(status: Generation['status'], lang: GenerationHistoryLanguage = 'en') {
+  const copy = generationHistoryCopy[lang]
+  return copy[status === 'succeeded' ? 'succeeded' : status === 'failed' ? 'failedStatus' : status]
+}
+
+export function replayGenerationPath(id: string) {
+  return `/api/generations/${id}/replay`
+}
+
+export function isGenerationHistory(value: unknown): value is GenerationHistory[] {
+  return Array.isArray(value) && value.every(item => item && typeof item === 'object' &&
+    typeof (item as GenerationHistory).id === 'string' &&
+    ['queued', 'running', 'succeeded', 'failed'].includes((item as GenerationHistory).status))
+}
+
 export const providerCopy = {
   en: {
     simulation: 'Simulation mode',

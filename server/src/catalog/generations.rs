@@ -10,7 +10,7 @@ use quya_server::{
     artifacts::ArtifactStore,
     credits::CreditError,
     domain::JobStatus,
-    generations::{Generation, GenerationError, SubmitGeneration},
+    generations::{Generation, GenerationError, GenerationHistory, SubmitGeneration},
 };
 use uuid::Uuid;
 
@@ -21,8 +21,10 @@ use crate::{ApiError, AppState, ErrorResponse};
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/generations", post(submit))
+        .route("/generations/{id}/replay", post(replay))
         .route("/generations/{id}", get(detail))
         .route("/generations/{id}/audio", get(audio))
+        .route("/songs/{song_id}/generations", get(history))
 }
 
 impl From<GenerationError> for ApiError {
@@ -59,6 +61,32 @@ pub(super) async fn submit(
         StatusCode::ACCEPTED,
         Json(repo.submit_generation(body(payload)?).await?),
     ))
+}
+
+/// Requeue a saved generation with its server-side parameter snapshot.
+#[utoipa::path(post, path = "/generations/{id}/replay", params(("id" = Uuid, Path)),
+    responses((status = 202, body = Generation), (status = 401, body = ErrorResponse),
+        (status = 404, body = ErrorResponse), (status = 402, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn replay(
+    Session(repo): Session,
+    path: Id,
+) -> Result<(StatusCode, Json<Generation>), ApiError> {
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(repo.replay_generation(id(path)?).await?),
+    ))
+}
+
+/// List this account's generation snapshots for one owned song.
+#[utoipa::path(get, path = "/songs/{song_id}/generations", params(("song_id" = Uuid, Path)),
+    responses((status = 200, body = [GenerationHistory]), (status = 401, body = ErrorResponse),
+        (status = 404, body = ErrorResponse)), security(("bearerAuth" = [])))]
+pub(super) async fn history(
+    Session(repo): Session,
+    path: Id,
+) -> Result<Json<Vec<GenerationHistory>>, ApiError> {
+    Ok(Json(repo.generation_history(id(path)?).await?))
 }
 
 /// Read progress and the linked version. 查看进度和对应版本。

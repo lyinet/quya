@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { URL } from 'node:url'
-import { followGeneration, fusionGenerationLabel, generationPayload, previewNotice, providerCopy } from '../src/generations.ts'
+import { followGeneration, fusionGenerationLabel, generationHistoryCopy, generationHistoryStatus,
+  generationHistoryText, generationPayload, isGenerationHistory, previewNotice, providerCopy,
+  replayGenerationPath } from '../src/generations.ts'
 
 const { AbortController, ReadableStream, TextEncoder } = globalThis
 
@@ -16,6 +18,23 @@ test('generation targets only the saved revision, with explicit retries for fail
     assert.deepEqual(generationPayload(draft, { id, status }), body)
   }
   assert.deepEqual(generationPayload(draft, { id, status: 'failed' }), { ...body, retry_of: id })
+})
+
+test('generation history preserves a safe parameter snapshot and replays by job ID', () => {
+  const history = [{
+    id, status: 'succeeded', attempts: 1, error_code: null, revision: 2,
+    cost_credits: 5, version_id: 'version', version_number: 4, audio_url: '/audio',
+    mock: true, mock_reason: 'missing_key', params: { direction: { genre: 'indie' } },
+    created_at: '2026-12-31T20:00:00Z',
+  }]
+  assert.equal(isGenerationHistory(history), true)
+  assert.equal(isGenerationHistory([{ ...history[0], status: 'unknown' }]), false)
+  assert.equal(generationHistoryStatus('succeeded'), 'Completed')
+  assert.equal(generationHistoryStatus('failed', 'zh'), '失败')
+  assert.equal(generationHistoryText('zh', 'replay'), '按参数复刻')
+  assert.equal(generationHistoryText('zh-Hant', 'replay'), '按參數復刻')
+  assert.equal(generationHistoryCopy['zh-Hant'].title, '生成歷史')
+  assert.equal(replayGenerationPath(id), `/api/generations/${id}/replay`)
 })
 
 test('a saved fusion draft labels its preview with both immutable source versions', () => {

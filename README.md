@@ -125,6 +125,8 @@ If a save returns incomplete scores, the previous counts stay visible. **Retry s
 
 在「版本树」中输入标签，按回车或点击「添加标签」，点 × 可删除。标签会保存到服务端的个人版本目录。若无法确认是否保存，可点「重试标签修改」重发原列表，或点「重新加载版本」核对已保存的标签。任一操作成功后即可继续编辑标签。「搜索版本」可匹配版本名、版本号（如 `V12`）或已保存的歌词片段。多选标签时，版本须包含所有选中标签，还可叠加关键词和收藏或评分筛选。「清除筛选」一键恢复完整列表，保留排序和 A/B 选择。搜索与标签区域默认英文，可切换简体或繁体中文。
 
+**S24 · [Generation history and parameter replay / 生成历史与参数复刻](docs/development.md#s24)** — The existing provider adapter keeps using the built-in offline simulation when credentials are absent. Open a saved draft to see the song’s generation history, status, simulation marker and captured parameters. Choose **Replay parameters** on a completed or failed item to enqueue a new task from that server-side snapshot. / 无供应商凭据时，现有供应商适配层继续使用内置离线模拟。打开已保存草稿即可查看本歌曲的生成历史、状态、模拟来源标记和已保存参数。对已完成或失败的任务点击「按参数复刻」，即可根据服务端快照重新排队生成。
+
 管理员可通过 [S5 渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理) 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。
 
 后端还提供账户认证、项目与歌曲版本管理、[积分余额和流水查询](docs/development.md#6-s4-积分系统)。管理员充值、冻结、结算和退回通过内部服务调用。后续创作界面与生成链路见 [V1 路线图](docs/roadmap-v1.md)。
