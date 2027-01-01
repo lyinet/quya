@@ -1104,3 +1104,43 @@ Run the [serial offline checks](#s26-checks) for the synthetic SQL, receipt and 
 运行[离线串行检查](#s26-checks)验证合成 SQL、回执及 React 行为。上述 PostgreSQL 用例仅在隔离的本地临时测试库运行，通过 SQL 调整到期时间，无需实际等待。
 
 執行[離線循序檢查](#s26-checks)驗證合成 SQL、回執與 React 行為。上述 PostgreSQL 案例僅在隔離的本機臨時測試庫執行，透過 SQL 調整到期時間，無須實際等待。
+
+<a id="s31"></a>
+
+### S31 · Queue overview and resume countdown / 队列概览与恢复倒计时 / 佇列概覽與恢復倒數計時
+
+The queue overview shows how many jobs are waiting across all your songs and whether dispatch is paused. An empty queue is marked explicitly. Only a scheduled pause shows the local resume time and a countdown. In the final minute you’ll see **Less than 1 minute left**. At the deadline the page checks the queue automatically. It stays marked as paused until the server confirms resumption. If a refresh fails, **Last confirmed** identifies the saved status and count.
+
+队列概览显示本账号所有歌曲的排队任务数和暂停状态，空队列会明确提示。仅定时暂停时显示本地恢复时刻和倒计时，最后一分钟显示「剩余不足 1 分钟」。到点后网页自动刷新，服务端确认恢复前仍显示暂停。刷新失败时，「上次确认」标出保留的状态和任务数。
+
+佇列概覽顯示本帳號所有歌曲的排隊任務數和暫停狀態，空佇列會明確提示。僅定時暫停時顯示本機恢復時刻和倒數計時，最後一分鐘顯示「剩餘不足 1 分鐘」。到點後網頁自動重新整理，伺服器確認恢復前仍顯示暫停。重新整理失敗時，「上次確認」標出保留的狀態和任務數。
+
+The countdown includes time spent downloading the queue response. The page checks the account at the deadline even if song history is still loading. **In 1 hour** uses the same clock as the countdown, so changing the device clock won’t shift the scheduled time.
+
+下载队列响应所用的时间也计入倒计时。即使歌曲历史仍在加载，网页也会在到点时检查账号队列。「1 小时后」和倒计时使用同一时钟，调整设备时间不会改变预定的恢复时刻。
+
+下載佇列回應所用的時間也計入倒數計時。即使歌曲歷史仍在載入，網頁也會在到點時檢查帳號佇列。「1 小時後」和倒數計時使用同一時鐘，調整裝置時間不會改變預定的恢復時刻。
+
+S31 uses the S30 response without a migration. The panel takes `queued_count`, `paused` and `resume_at` from the account snapshot, even when this song has no history. The default is English. The queue language selector also offers Simplified and Traditional Chinese. The displayed time uses the device time zone. A manual pause has no countdown.
+
+S31 沿用 S30 响应，无新增迁移。面板从账号快照读取 `queued_count`、`paused` 和 `resume_at`，当前歌曲没有历史时也能显示。默认英文，可切换简体或繁体中文。恢复时刻采用设备本地时区，手动暂停无倒计时。
+
+S31 沿用 S30 回應，無新增遷移。面板從帳號快照讀取 `queued_count`、`paused` 和 `resume_at`，目前歌曲沒有歷史時也能顯示。預設英文，可切換簡體或繁體中文。恢復時刻採用裝置本機時區，手動暫停無倒數計時。
+
+The panel pairs the HTTP `Date` with `performance.now()` when headers arrive. It applies the offset only after validating the body and queue version. This clock also validates custom local times. Without a valid sample, the panel uses elapsed time since its initial device clock reading. Subsequent samples may advance the clock after sleep without extending an unchanged timer.
+
+响应头到达时，面板同时记录 HTTP `Date` 和 `performance.now()`，正文和队列版本通过校验后才应用时差。自定义本地时间也按该时钟校验。缺少有效样本时，面板按初始设备时间加上单调时钟经过的时间计算。后续样本可补偿休眠，不会延长未改变的定时。
+
+回應標頭到達時，面板同時記錄 HTTP `Date` 和 `performance.now()`，本文和佇列版本通過驗證後才套用時差。自訂本機時間也依此時鐘驗證。缺少有效樣本時，面板依初始裝置時間加上單調時鐘經過的時間計算。後續樣本可補償休眠，不會延長未改變的定時。
+
+At expiry, on visibility or on focus, the panel cancels pending reads and reloads both views. Normally song history sets the minimum queue version first. At expiry, the account GET runs immediately. If dispatch is still paused past the deadline, the panel rechecks the account every two seconds even for an empty queue. These checks share one pending history GET. After ten seconds the panel cancels that GET, ignores late results and offers **Retry history**. All version checks still apply. The page never sends a pause or move automatically.
+
+到点、标签页重新可见或窗口重新获得焦点时，面板中止在途读取并刷新两处视图。通常先用歌曲历史确定队列版本下限，到点时立即发起账号 GET。若到点后仍暂停，即使队列为空也每两秒回读账号。回读期间共用一个在途的历史 GET。历史读取超过 10 秒会被中止，迟到结果会被忽略，用户可选择「重试读取历史」。原有版本校验仍然生效，网页不会自动发送暂停或调序请求。
+
+到點、分頁重新可見或視窗重新取得焦點時，面板中止進行中的讀取並重新整理兩處檢視。通常先用歌曲歷史確定佇列版本下限，到點時立即發起帳號 GET。若到點後仍暫停，即使佇列為空也每兩秒重新讀取帳號。期間共用一個進行中的歷史 GET。歷史讀取超過 10 秒會被中止，遲到的結果會被忽略，使用者可選擇「重試讀取歷史」。原有版本驗證仍然生效，網頁不會自動送出暫停或調整順序的請求。
+
+Run the [serial offline checks](#s26-checks) with synthetic snapshots and simulated clocks. The countdown cases also run under `TZ=America/New_York` and `TZ=Asia/Shanghai`.
+
+使用合成快照和模拟时钟运行[离线串行检查](#s26-checks)，并分别在纽约和上海时区验证倒计时。
+
+使用合成快照和模擬時鐘執行[離線循序檢查](#s26-checks)，並分別在紐約和上海時區驗證倒數計時。

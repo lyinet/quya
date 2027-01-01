@@ -5,7 +5,11 @@ import { apiError, clearSession, refreshSession } from './auth'
 import type { AuthSession } from './auth'
 import { cancelAllQueuedPath, queuePausePath, retryFailedPath } from './generations'
 
-type ApiOptions = RequestInit & { responseType?: 'stream' | 'blob' }
+export type ServerTimeSample = { utc: number, receivedAt: number }
+type ApiOptions = RequestInit & {
+  responseType?: 'stream' | 'blob'
+  onServerTime?: (sample: ServerTimeSample) => void
+}
 export type RequestApi = <T>(url: string, options?: ApiOptions) => Promise<T>
 
 // A draft may still be open when the user switches languages after a failed save.
@@ -31,7 +35,7 @@ export function useWorkspaceApi({ session, setSession }: {
   session: AuthSession
   setSession: (session: AuthSession | null) => void
 }): RequestApi {
-  return useCallback(async <T,>(url: string, { responseType, ...options }: ApiOptions = {}) => {
+  return useCallback(async <T,>(url: string, { responseType, onServerTime, ...options }: ApiOptions = {}) => {
     const send = (current: AuthSession) => fetch(url, {
       ...options,
       cache: 'no-store',
@@ -70,6 +74,12 @@ export function useWorkspaceApi({ session, setSession }: {
       }
       if (response.status === 404) throw new RequestError('This item is unavailable.', '该内容不存在或无法访问。')
       throw new RequestError('Request failed. Check your input and try again.', await apiError(response), response.status)
+    }
+    if (onServerTime) {
+      // The body may arrive much later than the response headers.
+      const receivedAt = performance.now()
+      const date = response.headers.get('Date')
+      if (date && new Date(date).toUTCString() === date) onServerTime({ utc: Date.parse(date), receivedAt })
     }
     if (responseType === 'stream') return response.body as T
     if (responseType === 'blob') return await response.blob() as T

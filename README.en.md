@@ -26,6 +26,20 @@ After a move or automatic resume, **Waiting for an updated queue position…** m
 
 調整順序或自動恢復後，「正在等待排隊位置更新…」表示該任務的排位尚未確認。排位更新後才能再次調整順序，網頁不會自動重送調整請求。
 
+**S31 · [Queue overview and resume countdown / 队列概览与恢复倒计时 / 佇列概覽與恢復倒數計時](docs/development.md#s31)**
+
+The queue overview shows how many jobs are waiting across all your songs and whether dispatch is paused. An empty queue is marked explicitly. Only a scheduled pause shows the local resume time and a countdown. In the final minute you’ll see **Less than 1 minute left**. At the deadline the page checks the queue automatically. It stays marked as paused until the server confirms resumption. If a refresh fails, **Last confirmed** identifies the saved status and count.
+
+队列概览显示本账号所有歌曲的排队任务数和暂停状态，空队列会明确提示。仅定时暂停时显示本地恢复时刻和倒计时，最后一分钟显示「剩余不足 1 分钟」。到点后网页自动刷新，服务端确认恢复前仍显示暂停。刷新失败时，「上次确认」标出保留的状态和任务数。
+
+佇列概覽顯示本帳號所有歌曲的排隊任務數和暫停狀態，空佇列會明確提示。僅定時暫停時顯示本機恢復時刻和倒數計時，最後一分鐘顯示「剩餘不足 1 分鐘」。到點後網頁自動重新整理，伺服器確認恢復前仍顯示暫停。重新整理失敗時，「上次確認」標出保留的狀態和任務數。
+
+The countdown includes time spent downloading the queue response. The page checks the account at the deadline even if song history is still loading. **In 1 hour** uses the same clock as the countdown, so changing the device clock won’t shift the scheduled time.
+
+下载队列响应所用的时间也计入倒计时。即使歌曲历史仍在加载，网页也会在到点时检查账号队列。「1 小时后」和倒计时使用同一时钟，调整设备时间不会改变预定的恢复时刻。
+
+下載佇列回應所用的時間也計入倒數計時。即使歌曲歷史仍在載入，網頁也會在到點時檢查帳號佇列。「1 小時後」和倒數計時使用同一時鐘，調整裝置時間不會改變預定的恢復時刻。
+
 **S29 · [Pause and resume my queue / 个人生成队列暂停与恢复 / 個人生成佇列暫停與恢復](docs/development.md#s29)**
 
 Open any saved draft and choose **Pause my queue** above **Generation history**, even if the queue is empty. The setting persists across sessions and covers all your songs. Running jobs continue. New previews and manual retries still enter the queue with a 5-credit hold each. Automatic retries keep the existing hold. You can change their priority or cancel them. Positions stay visible while wait estimates are hidden. **Resume my queue** restores dispatch in priority order as jobs become ready. Other accounts keep working throughout.

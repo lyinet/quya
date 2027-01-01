@@ -120,6 +120,9 @@
 .generation audio { width: 100%; min-width: 0; }
 .generation-history { display: grid; gap: .65rem; border-top: 1px solid var(--line); padding-top: 1rem; }
 .generation-history-shell { display: grid; gap: .65rem; }
+.generation-queue-overview { display: grid; gap: .35rem; padding: .75rem; border: 1px solid var(--line); border-radius: 12px; }
+.generation-queue-overview p { margin: 0; overflow-wrap: anywhere; }
+.generation-queue-overview [role="timer"] { display: block; color: var(--focus-ink); font-variant-numeric: tabular-nums; }
 .generation-account-queue { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
 .generation-account-queue:empty { display: none; }
 .generation-account-queue p { margin: 0; flex: 1 1 15rem; }

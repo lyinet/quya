@@ -1,4 +1,4 @@
-import type { RequestApi } from './WorkspaceApi'
+import type { RequestApi, ServerTimeSample } from './WorkspaceApi'
 import type { Draft } from './drafts'
 import type { Language } from './language'
 import type { DraftReuse } from './reuse'
@@ -52,7 +52,7 @@ function nonNegativeInteger(value: unknown): value is number {
 }
 
 // Reject normalized invalid dates and nonexistent local times (e.g. a DST gap).
-export function localResumeTime(input: string, now = Date.now()): string | undefined {
+export function localResumeTime(input: string, now: number): string | undefined {
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(input)) return
   const date = new Date(input)
   if (!Number.isFinite(date.getTime()) || date.getTime() <= now) return
@@ -75,6 +75,24 @@ function sameResumeTime(a?: string | null, b?: string | null) {
   // RFC 3339 serialization may trim trailing fractional zeros.
   const trim = (time: string) => time.replace(/(\.\d*?)0+Z$/, '$1Z').replace('.Z', 'Z')
   return trim(a) === trim(b)
+}
+
+// Map UTC deadlines onto one monotonic timeline for this panel. Sample the
+// device clock only once. A trusted first HTTP Date can correct either skew,
+// then second-resolution headers must never extend an unchanged countdown.
+export function createQueueClock() {
+  let origin = Date.now() - performance.now()
+  let synced = false
+  return {
+    sync({ utc, receivedAt }: ServerTimeSample) {
+      const offset = utc - receivedAt
+      if (!Number.isFinite(offset)) return
+      origin = synced ? Math.max(origin, offset) : offset
+      synced = true
+    },
+    now: () => origin + performance.now(),
+    deadline: (resumeAt?: string | null) => resumeAt ? Date.parse(resumeAt) - origin : undefined,
+  }
 }
 
 export function isGenerationQueue(value: unknown): value is GenerationQueue {
@@ -161,6 +179,9 @@ export const generationHistoryCopy = {
     pauseSwitch: 'Queue pause', pauseQueue: 'Pause my queue', resumeQueue: 'Resume my queue',
     resumeChoice: 'Resume', resumeManual: 'Manually', resumeHour: 'In 1 hour', resumeCustom: 'Choose date and time',
     resumeLocal: 'Local date and time', resumeScheduled: 'As scheduled', resumeAt: 'Scheduled to resume at',
+    resumeRemaining: '{minutes} min {seconds} s left', resumeSoon: 'Less than 1 minute left',
+    resumeDue: 'Waiting for the server to confirm resumption…',
+    queueOverview: 'My queue', queueCount: '{count} queued',
     setResume: 'Set resume time', clearResume: 'Remove timer and stay paused',
     invalidResume: 'Choose a future date and time in your local time zone.',
     queueActive: 'My queue is active across all songs.',
@@ -215,6 +236,9 @@ export const generationHistoryCopy = {
     pauseSwitch: '暂停队列', pauseQueue: '暂停我的队列', resumeQueue: '恢复我的队列',
     resumeChoice: '恢复方式', resumeManual: '手动恢复', resumeHour: '1 小时后', resumeCustom: '指定日期和时间',
     resumeLocal: '本地日期和时间', resumeScheduled: '按原定时间', resumeAt: '计划恢复时间',
+    resumeRemaining: '剩余 {minutes} 分 {seconds} 秒', resumeSoon: '剩余不足 1 分钟',
+    resumeDue: '已到恢复时间，等待服务端确认…',
+    queueOverview: '我的队列', queueCount: '{count} 个任务排队中',
     setResume: '设置恢复时间', clearResume: '取消定时并保持暂停',
     invalidResume: '请按本地时区选择未来的日期和时间。',
     queueActive: '我的所有歌曲均已开启队列调度。',
@@ -269,6 +293,9 @@ export const generationHistoryCopy = {
     pauseSwitch: '暫停佇列', pauseQueue: '暫停我的佇列', resumeQueue: '恢復我的佇列',
     resumeChoice: '恢復方式', resumeManual: '手動恢復', resumeHour: '1 小時後', resumeCustom: '指定日期和時間',
     resumeLocal: '本機日期和時間', resumeScheduled: '按原定時間', resumeAt: '預定恢復時間',
+    resumeRemaining: '剩餘 {minutes} 分 {seconds} 秒', resumeSoon: '剩餘不足 1 分鐘',
+    resumeDue: '已到恢復時間，等待伺服器確認…',
+    queueOverview: '我的佇列', queueCount: '{count} 個任務排隊中',
     setResume: '設定恢復時間', clearResume: '取消定時並保持暫停',
     invalidResume: '請依本機時區選擇未來的日期和時間。',
     queueActive: '我的所有歌曲均已啟用佇列排程。',
@@ -306,6 +333,15 @@ export const generationHistoryCopy = {
 
 export function generationHistoryText(lang: GenerationHistoryLanguage, key: keyof typeof generationHistoryCopy.en) {
   return generationHistoryCopy[lang][key]
+}
+
+export function resumeCountdown(remainingMs: number, lang: GenerationHistoryLanguage = 'en') {
+  const copy = generationHistoryCopy[lang]
+  if (remainingMs <= 0) return copy.resumeDue
+  if (remainingMs < 60_000) return copy.resumeSoon
+  const seconds = Math.ceil(remainingMs / 1000)
+  return copy.resumeRemaining.replace('{minutes}', String(Math.floor(seconds / 60)))
+    .replace('{seconds}', String(seconds % 60).padStart(2, '0'))
 }
 
 export function generationHistoryStatus(status: Generation['status'], lang: GenerationHistoryLanguage = 'en') {

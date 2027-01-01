@@ -5,7 +5,8 @@ import { URL } from 'node:url'
 import { applyProgress, cancelGenerationPath, followGeneration, fusionGenerationLabel, generationHistoryCopy, generationHistoryStatus,
   generationHistoryText, generationPayload, isGenerationHistory, previewNotice, providerCopy,
   generationQueuePath, queuePausePath, isQueuePause, cancelAllQueuedPath, retryFailedPath, isGenerationQueue, isQueueCancellation, isQueueRetry,
-  localResumeTime, queueHint, replayGenerationPath, reorderGenerationPath } from '../src/generations.ts'
+  createQueueClock, localResumeTime, queueHint, replayGenerationPath, reorderGenerationPath,
+  resumeCountdown } from '../src/generations.ts'
 
 const { AbortController, ReadableStream, TextEncoder } = globalThis
 
@@ -188,6 +189,59 @@ test('queue pause receipts confirm only the requested transition at the next sha
     { ...after, retryable_count: 0 }, { paused: true, queued_count: 2, queue_version: 10 }]) {
     assert.equal(isQueuePause(bad, before), false)
   }
+})
+
+test('resume countdown uses whole seconds, an explicit final minute and a non-negative due state', () => {
+  assert.equal(resumeCountdown(3_601_001), '60 min 02 s left')
+  assert.equal(resumeCountdown(60_000), '1 min 00 s left')
+  assert.equal(resumeCountdown(59_999), 'Less than 1 minute left')
+  for (const [lang, remaining, soon, due] of [
+    ['en', '2 min 05 s left', 'Less than 1 minute left', 'Waiting for the server to confirm resumption…'],
+    ['zh', '剩余 2 分 05 秒', '剩余不足 1 分钟', '已到恢复时间，等待服务端确认…'],
+    ['zh-Hant', '剩餘 2 分 05 秒', '剩餘不足 1 分鐘', '已到恢復時間，等待伺服器確認…'],
+  ]) {
+    assert.equal(resumeCountdown(125_000, lang), remaining)
+    assert.equal(resumeCountdown(1, lang), soon)
+    assert.equal(resumeCountdown(0, lang), due)
+    assert.equal(resumeCountdown(-86_400_000, lang), due)
+  }
+})
+
+test('queue clock corrects initial device skew and ignores wall-clock jumps and late server samples', t => {
+  const start = Date.parse('2030-01-01T00:00:00Z')
+  let wall = start + 3_600_000
+  let elapsed = 25
+  t.mock.method(Date, 'now', () => wall)
+  t.mock.method(performance, 'now', () => elapsed)
+  const clock = createQueueClock()
+  const resume = '2030-01-01T00:02:05Z'
+  clock.sync({ utc: start, receivedAt: elapsed })
+  assert.equal(clock.deadline(null), undefined)
+  assert.equal(clock.deadline(resume), 125_025)
+  wall -= 86_400_000
+  elapsed += 30_000
+  clock.sync({ utc: start - 5000, receivedAt: elapsed })
+  assert.equal(clock.deadline(resume) - elapsed, 95_000)
+  wall += 172_800_000
+  assert.equal(clock.now(), start + 30_000)
+  assert.equal(clock.deadline(resume) - elapsed, 95_000)
+  clock.sync({ utc: start + 120_000, receivedAt: elapsed })
+  assert.equal(clock.deadline(resume) - elapsed, 5000)
+  clock.sync({ utc: NaN, receivedAt: elapsed })
+  assert.equal(clock.deadline(resume) - elapsed, 5000)
+  assert.equal(clock.deadline(undefined), undefined)
+})
+
+test('queue clock counts body download time from the monotonic header sample', t => {
+  const utc = Date.parse('2030-01-01T00:00:00Z')
+  let elapsed = 5200
+  t.mock.method(performance, 'now', () => elapsed)
+  const clock = createQueueClock()
+  const headers = { utc, receivedAt: elapsed }
+  elapsed += 75_000
+  clock.sync(headers)
+  assert.equal(clock.now(), utc + 75_000)
+  assert.equal(clock.deadline('2030-01-01T00:02:00Z') - elapsed, 45_000)
 })
 
 test('local resume choices are future calendar times and convert to a UTC instant', () => {

@@ -1,14 +1,14 @@
 import { useContext, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { AudioPreview } from './AudioPreview'
 import { Load, useAction } from './WorkspaceApi'
-import type { RequestApi } from './WorkspaceApi'
+import type { RequestApi, ServerTimeSample } from './WorkspaceApi'
 import type { Draft } from './drafts'
 import {
-  applyProgress, cancelAllQueuedPath, cancelGenerationPath, followGeneration, fusionGenerationLabel,
+  applyProgress, cancelAllQueuedPath, cancelGenerationPath, createQueueClock, followGeneration, fusionGenerationLabel,
   generationHistoryCopy, generationHistoryLanguages, generationHistoryStatus, generationPayload,
   generationQueuePath, hasQueuePosition, isActive, isGenerationHistory, isGenerationQueue, isQueueCancellation,
   isQueuePause, isQueueRetry, localResumeTime, previewNotice, queueHint, queuePausePath, reorderGenerationPath,
-  replayGenerationPath, retryFailedPath,
+  replayGenerationPath, resumeCountdown, retryFailedPath,
 } from './generations'
 import type {
   Generation, GenerationHistory, GenerationHistoryLanguage, GenerationQueue, QueueCancellation, QueuePause, QueueRetry,
@@ -41,6 +41,8 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
   const [history, setHistory] = useState<GenerationHistory[]>()
   const [account, setAccount] = useState<GenerationQueue>()
   const [accountFailed, setAccountFailed] = useState(false)
+  const [clock] = useState(createQueueClock)
+  const [resumeDue, setResumeDue] = useState<number>()
   const [queueVersion, setQueueVersion] = useState(job?.queue_version ?? 0)
   // The account GET can finish before React commits the history update.
   const latestVersion = useRef(queueVersion)
@@ -60,18 +62,24 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
     }
     return true
   }
-  function reconcileQueue(next: GenerationQueue) {
+  function reconcileQueue(next: GenerationQueue, serverTime?: ServerTimeSample) {
     const previous = lastQueueSnapshot.current
     // A version identifies a single pause state and deadline. Keep the version
     // after resume too, so a stale GET cannot bring back an expired timer.
     if (previous && next.queue_version === previous.queue_version && previous.paused !== undefined &&
-      (next.paused !== previous.paused || next.resume_at !== previous.resume_at)) return previous
-    if (!observeVersion(next.queue_version)) return previous
+      (next.paused !== previous.paused || next.resume_at !== previous.resume_at ||
+        next.queued_count !== previous.queued_count)) return
+    if (!observeVersion(next.queue_version)) return
+    // Arm only future deadlines. An already-due snapshot goes straight to
+    // worker polling, even when a new Date header corrects the clock.
+    if (serverTime) clock.sync(serverTime)
+    const due = clock.deadline(next.resume_at)
+    setResumeDue(due !== undefined && due > performance.now() ? due : undefined)
     lastQueueSnapshot.current = next
     return next
   }
-  const loadAccount = useEffectEvent((signal: AbortSignal) =>
-    api<unknown>(generationQueuePath, { signal }))
+  const loadAccount = useEffectEvent((signal: AbortSignal, onServerTime: (sample: ServerTimeSample) => void) =>
+    api<unknown>(generationQueuePath, { signal, onServerTime }))
   // Different drafts can share the same revision number. Only switch to the
   // new ID named by the receipt, once this song's history confirms it.
   const replacement = job && (job.status === 'failed' || isActive(job)) &&
@@ -123,30 +131,62 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
     polling.current = controller
     const { signal } = controller
     let timer: ReturnType<typeof setTimeout>
-    async function poll() {
-      if (signal.aborted) return
-      let active = false
+    let pendingHistory: Promise<boolean> | undefined
+    function resumeDueNow() {
+      const due = clock.deadline(lastQueueSnapshot.current?.resume_at)
+      return due !== undefined && due <= performance.now()
+    }
+    async function readHistory() {
+      const request = new AbortController()
+      const abort = () => request.abort()
+      signal.addEventListener('abort', abort)
+      const timeout = setTimeout(abort, 10_000)
       try {
-        const items = await load(signal)
-        if (signal.aborted) return
+        // Release the poll even if the API does not settle on abort.
+        const cancelled = new Promise<never>((_, reject) => {
+          request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true })
+        })
+        return await Promise.race([load(request.signal), cancelled])
+      } catch {
+        return undefined
+      } finally {
+        clearTimeout(timeout)
+        signal.removeEventListener('abort', abort)
+      }
+    }
+    function applyHistory(items?: GenerationHistory[]) {
+      if (signal.aborted) return false
+      try {
         if (!isGenerationHistory(items)) throw new TypeError('Invalid generation history')
         receive(items)
-        active = items.some(isActive)
+        return items.some(isActive)
       } catch {
-        if (!signal.aborted) setFailed(true)
+        setFailed(true)
+        return false
       }
+    }
+    async function poll() {
+      if (signal.aborted) return
+      // At expiry share one history GET across worker checks without delaying
+      // the account. Otherwise apply history immediately before the account GET.
+      if (resumeDueNow() && !pendingHistory) {
+        pendingHistory = readHistory().then(applyHistory).finally(() => { pendingHistory = undefined })
+      }
+      const historyActive = pendingHistory ?? applyHistory(await readHistory())
       // Song history may be empty while another song has queued jobs.
       if (signal.aborted) return
+      let accountActive: boolean
       try {
-        const value = await loadAccount(signal)
+        // Bind the clock sample to this read, including its abort and version checks.
+        let serverTime: ServerTimeSample | undefined
+        const value = await loadAccount(signal, time => { serverTime = time })
         if (signal.aborted) return
         if (!isGenerationQueue(value)) throw new TypeError('Invalid queue snapshot')
-        const snapshot = reconcileQueue(value)
-        if (!snapshot || snapshot.queue_version < latestVersion.current) throw new TypeError('Stale queue snapshot')
+        const snapshot = reconcileQueue(value, serverTime)
+        if (!snapshot) throw new TypeError('Stale queue snapshot')
         setAccount(snapshot)
-        // Ignoring a stale response cannot confirm counts after a failed read.
-        if (snapshot === value) setAccountFailed(false)
-        active ||= snapshot.queued_count > 0
+        setAccountFailed(false)
+        accountActive = snapshot.queued_count > 0
       } catch {
         if (signal.aborted) return
         // Preserve the confirmed switch in either direction, but never offer
@@ -154,15 +194,14 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
         setAccountFailed(true)
         // If both reads lag a move, keep polling the last confirmed work.
         const last = lastQueueSnapshot.current
-        active ||= !!last?.resume_at || !!last?.queued_count
+        if (last?.paused !== undefined) setAccount(last)
+        accountActive = !!last?.resume_at || !!last?.queued_count
       }
-      // Even an empty queue needs a fresh GET at its deadline. Only the
-      // worker can end the pause. Poll until its newer snapshot arrives.
-      const deadline = lastQueueSnapshot.current?.resume_at
-      if (active) timer = setTimeout(poll, 2000)
-      else if (deadline) {
-        const delay = Math.max(2000, Math.min(2_147_483_647, Date.parse(deadline) - Date.now()))
-        timer = setTimeout(poll, delay)
+      // Poll an expired pause even with no jobs. Before stopping, check
+      // whether pending history overtook the account with a newer version.
+      const versionAtRead = latestVersion.current
+      if (accountActive || resumeDueNow() || await historyActive || latestVersion.current > versionAtRead) {
+        if (!signal.aborted) timer = setTimeout(poll, 2000)
       }
     }
     void poll()
@@ -170,13 +209,30 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
       controller.abort()
       clearTimeout(timer)
     }
-  }, [songId, job?.id, job?.status, attempt, awaitingReceipt])
+  }, [songId, job?.id, job?.status, attempt, awaitingReceipt, clock])
+
+  function reread() {
+    polling.current?.abort()
+    setAttempt(n => n + 1)
+  }
+  useEffect(() => {
+    // Another tab may have replaced or cleared even an empty queue's timer.
+    function revisit() {
+      if (document.visibilityState !== 'hidden') reread()
+    }
+    document.addEventListener('visibilitychange', revisit)
+    window.addEventListener('focus', revisit)
+    return () => {
+      document.removeEventListener('visibilitychange', revisit)
+      window.removeEventListener('focus', revisit)
+    }
+  }, [])
 
   function refresh(update?: (item: GenerationHistory) => GenerationHistory, snapshot?: GenerationQueue) {
     if (update) setHistory(items => items?.map(update))
     const last = lastQueueSnapshot.current
     const confirmed = last?.paused || last?.resume_at !== undefined ? last : undefined
-    setAccount(snapshot ? reconcileQueue(snapshot) : confirmed)
+    setAccount(snapshot ? reconcileQueue(snapshot) ?? confirmed : confirmed)
     setAttempt(n => n + 1)
   }
   // History cannot confirm the account's timer or counts. Keep the last
@@ -185,6 +241,9 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
   return {
     history, account: accountFailed ? null : accountStale ? undefined : account, pauseSnapshot: account,
     failed, refresh, replacement, accountStale, observeVersion, queueVersion,
+    now: clock.now, resumeDue, onDeadline: (due: number) => {
+      if (due === clock.deadline(lastQueueSnapshot.current?.resume_at)) reread()
+    },
     isCurrentVersion: (version: number) => version === latestVersion.current,
     historyReady: history !== undefined && !failed,
     interruptPoll: () => polling.current?.abort(),
@@ -288,7 +347,7 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
   }
 
   function changePause(snapshot: GenerationQueue, change: QueuePause) {
-    if (busy || queue.accountStale || snapshot.paused === undefined) return
+    if (busy || !queue.isCurrentVersion(snapshot.queue_version) || snapshot.paused === undefined) return
     queue.interruptPoll()
     setCommand('pause')
     void run(async signal => {
@@ -445,9 +504,11 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
             </select>
           </label>
         </div>
+        {pauseSnapshot && <QueueOverview account={pauseSnapshot} lang={lang}
+          lastConfirmed={queue.accountStale || account === null} due={queue.resumeDue} onDeadline={queue.onDeadline} />}
         <div className="generation-account-queue" aria-busy={changingPause}>
           {pauseSnapshot?.paused !== undefined && <PauseControls key={pauseSnapshot.resume_at ?? String(paused)}
-            account={pauseSnapshot} lang={lang} busy={busy || queue.accountStale} changing={changingPause}
+            account={pauseSnapshot} lang={lang} now={queue.now} busy={busy || queue.accountStale} changing={changingPause}
             change={input => changePause(pauseSnapshot, input)} />}
           {command === 'pause' && error && <p role="alert" className="form-error">
             {errorCode === 'generation_queue_conflict' ? copy.priorityConflict
@@ -456,13 +517,11 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
         </div>
         <div className="generation-account-queue" aria-busy={cancellingAll}>
           {cancellingAll && <button type="button" className="secondary-button" disabled>{copy.cancellingAll}</button>}
-          {!cancellingAll && account && account.queued_count > 0 && <>
-            <p>{copy.queueScope.replace('{count}', String(account.queued_count))}</p>
+          {!cancellingAll && account && account.queued_count > 0 &&
             <button type="button" className="secondary-button" disabled={busy}
-              onClick={() => cancelAll(account)}>{copy.cancelAll}</button>
-          </>}
+              onClick={() => cancelAll(account)}>{copy.cancelAll}</button>}
           {!cancellingAll && (account === null || account?.queued_count === 0) && <>
-            {account === null ? <p role="alert">{copy.queueFailed}</p> : <p>{copy.queueEmpty}</p>}
+            {account === null && <p role="alert">{copy.queueFailed}</p>}
             <button type="button" className="secondary-button" disabled={busy}
               onClick={() => queue.refresh()}>{copy.refreshQueue}</button>
           </>}
@@ -504,8 +563,62 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
   )
 }
 
-function PauseControls({ account, lang, busy, changing, change }: {
+function QueueOverview({ account, lang, lastConfirmed, due, onDeadline }: {
+  account: GenerationQueue, lang: GenerationHistoryLanguage, lastConfirmed: boolean,
+  due?: number, onDeadline: (due: number) => void,
+}) {
+  const copy = generationHistoryCopy[lang]
+  const { paused, queued_count: count, resume_at: resumeAt } = account
+  const total = paused === undefined ? copy.queueScope : copy.queueCount
+  return (
+    <section className="generation-queue-overview" aria-label={copy.queueOverview}>
+      <p role="status">
+        {lastConfirmed && <span>{copy.lastConfirmed} · </span>}
+        <strong>{count ? total.replace('{count}', String(count)) : copy.queueEmpty}</strong>
+        {paused !== undefined && <> · {paused ? copy.queuePaused : copy.queueActive}</>}
+      </p>
+      {paused && resumeAt && <p>
+        {copy.resumeAt} <time dateTime={resumeAt}>
+          {new Date(resumeAt).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'long' })}
+        </time>
+        <strong role="timer">{due === undefined ? copy.resumeDue
+          : <ResumeCountdown key={due} due={due} lang={lang} onDeadline={onDeadline} />}</strong>
+      </p>}
+    </section>
+  )
+}
+
+function ResumeCountdown({ due, lang, onDeadline }: {
+  due: number, lang: GenerationHistoryLanguage, onDeadline: (due: number) => void,
+}) {
+  const [left, setLeft] = useState(() => due - performance.now())
+  const expire = useEffectEvent(onDeadline)
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>
+    let stopped = false
+    function tick() {
+      if (stopped) return
+      const ms = due - performance.now()
+      setLeft(ms)
+      if (ms <= 0) return expire(due)
+      // Recompute after late callbacks. During the final minute the next
+      // label change is the deadline itself, even for a sub-second pause.
+      const delay = ms < 60_000 ? ms : Math.min(ms - 59_999, ms % 1000 || 1000)
+      timer = setTimeout(tick, Math.ceil(delay))
+    }
+    // Rendering itself can finish after a short deadline has passed.
+    tick()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [due])
+  return resumeCountdown(left, lang)
+}
+
+function PauseControls({ account, lang, now, busy, changing, change }: {
   account: GenerationQueue, lang: GenerationHistoryLanguage, busy: boolean, changing: boolean,
+  now: () => number,
   change: (input: QueuePause) => void,
 }) {
   const copy = generationHistoryCopy[lang]
@@ -516,17 +629,12 @@ function PauseControls({ account, lang, busy, changing, change }: {
 
   function pause() {
     if (choice === 'manual') return change({ paused: true })
-    const resume_at = choice === 'hour' ? new Date(Date.now() + 3_600_000).toISOString() : localResumeTime(localTime)
+    const resume_at = choice === 'hour' ? new Date(now() + 3_600_000).toISOString() : localResumeTime(localTime, now())
     if (!resume_at) return setInvalid(true)
     change({ paused: true, resume_at })
   }
 
   return <>
-    <p role="status">{paused ? copy.queuePaused : copy.queueActive}
-      {deadline && <> {copy.resumeAt} <time dateTime={deadline}>
-        {new Date(deadline).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'long' })}
-      </time></>}
-    </p>
     {deadline !== undefined && <>
       <label>{copy.resumeChoice}
         <select disabled={busy} value={choice} onChange={event => {

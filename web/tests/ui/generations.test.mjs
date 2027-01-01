@@ -392,9 +392,405 @@ function enterLocalTime(container, time) {
   })
 }
 
+const clockStart = Date.parse('2030-01-01T00:00:00Z')
+const emptyQueue = { queued_count: 0, failed_count: 0, retryable_count: 0,
+  paused: false, resume_at: null, queue_version: 10 }
+
+// Advance timers and monotonic time together. User changes to the system
+// clock affect only Date.now(), independently of either source.
+function queueClock(t) {
+  let elapsed = 0
+  let skew = 0
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(Date, 'now', () => clockStart + elapsed + skew)
+  t.mock.method(performance, 'now', () => elapsed)
+  function tick(ms) {
+    elapsed += ms
+    t.mock.timers.tick(ms)
+  }
+  return {
+    jump(ms) { skew += ms },
+    tick,
+    advance: ms => act(async () => tick(ms)),
+  }
+}
+
+function overview(container) {
+  return container.findAll('SECTION').find(el => el.getAttribute('class') === 'generation-queue-overview')
+}
+
+function queueWorkspace(t, respond) {
+  const view = mount(t)
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === historyPath) return Response.json([])
+    return respond(path, options)
+  })
+  function Workspace() {
+    const api = useWorkspaceApi({ session: {}, setSession: assert.fail })
+    return h(GenerationPanel, { api, draft: { ...draft, generation_id: null }, dirty: false, onVersion: assert.fail })
+  }
+  return { ...view, render: () => view.render(h(Workspace)) }
+}
+
+test('queue deadline includes 75 seconds spent streaming the account body after the HTTP Date', async t => {
+  const { advance } = queueClock(t)
+  const timed = { ...emptyQueue, paused: true, resume_at: '2030-01-01T00:02:00Z' }
+  const reads = []
+  let stream
+  const { render, container } = queueWorkspace(t, (path, options) => {
+    assert.equal(path, queuePath)
+    assert.equal(options.method ?? 'GET', 'GET')
+    reads.push(performance.now())
+    if (reads.length > 1) return Response.json({ ...emptyQueue, queue_version: 11 })
+    const body = new ReadableStream({ start(controller) { stream = controller } })
+    return new Response(body, { headers: { Date: new Date(clockStart).toUTCString() } })
+  })
+  await render()
+  await advance(75_000)
+  await act(async () => {
+    stream.enqueue(new TextEncoder().encode(JSON.stringify(timed)))
+    stream.close()
+  })
+  const timer = overview(container).findAll().find(el => el.getAttribute('role') === 'timer')
+  const label = timer.textContent
+  await advance(44_999)
+  assert.deepEqual(reads, [0])
+  await advance(1)
+  const atDeadline = overview(container).textContent
+  await advance(75_000)
+  assert.deepEqual({ label, reads }, { label: 'Less than 1 minute left', reads: [0, 120_000] })
+  assert.match(atDeadline, /My queue is active/)
+})
+
+test('queue deadline still refreshes the account when song history hangs for 600 seconds', async t => {
+  const { advance } = queueClock(t)
+  const { render, state, container } = setup(t, [], { noPreview: true })
+  const timed = { ...emptyQueue, paused: true, resume_at: '2030-01-01T00:02:00Z' }
+  state.account = () => timed
+  await render()
+  const pending = Promise.withResolvers()
+  const reads = []
+  const historyReads = []
+  let historySignal
+  state.history = signal => {
+    historyReads.push(performance.now())
+    historySignal = signal
+    return pending.promise
+  }
+  state.account = () => {
+    reads.push(performance.now())
+    return reads.length === 1 ? timed : { ...emptyQueue, queue_version: 11 }
+  }
+  await advance(120_000)
+  await advance(2000)
+  await advance(598_000)
+  assert.deepEqual(reads, [120_000, 122_000])
+  assert.deepEqual(historyReads, [120_000], 'worker checks share a single pending history read')
+  assert.equal(historySignal.aborted, true)
+  assert.match(container.textContent, /Retry history/)
+  assert.match(overview(container).textContent, /My queue is active/)
+  await act(async () => pending.resolve([{ ...job('late', 'queued'), queue_version: 99 }]))
+  assert.equal(container.findAll('ARTICLE').length, 0)
+  assert.deepEqual(state.posts, [])
+})
+
+test('queue deadline rechecks an empty account if later history raises the version floor', async t => {
+  const { advance } = queueClock(t)
+  const { render, state, container, button } = setup(t, [], { noPreview: true })
+  state.account = () => ({ ...emptyQueue, paused: true, resume_at: '2030-01-01T00:02:00Z' })
+  await render()
+  const pending = Promise.withResolvers()
+  state.history = () => pending.promise
+  state.account = () => ({ ...emptyQueue, queue_version: 11 })
+  await advance(120_000)
+  assert.match(overview(container).textContent, /My queue is active/)
+  // Another tab paused again before the pending history query took its snapshot.
+  state.rows = [{ ...job('older', 'failed'), queue_version: 12 }]
+  state.history = undefined
+  state.account = () => ({ ...emptyQueue, queue_version: 12, paused: true })
+  await act(async () => pending.resolve(state.rows))
+  assert.match(overview(container).textContent, /Last confirmed/)
+  assert.notEqual(button('Queue pause').getAttribute('disabled'), null)
+  await advance(2000)
+  assert.match(overview(container).textContent, /My queue is paused/)
+  assert.doesNotMatch(overview(container).textContent, /Last confirmed/)
+  assert.equal(button('Queue pause').getAttribute('disabled'), null)
+  const reads = state.accountReads
+  await advance(60_000)
+  assert.equal(state.accountReads, reads)
+  assert.deepEqual(state.posts, [])
+})
+
+function queuePauseWorkspace(t) {
+  let snapshot = emptyQueue
+  const posts = []
+  const view = queueWorkspace(t, (path, options) => {
+    if (path === pausePath) {
+      posts.push(JSON.parse(options.body))
+      snapshot = { ...snapshot, ...posts.at(-1), queue_version: 11 }
+    } else assert.equal(path, queuePath)
+    const date = new Date(clockStart + performance.now()).toUTCString()
+    return Response.json(snapshot, { headers: { Date: date } })
+  })
+  return { ...view, posts }
+}
+
+test('queue clock schedules one hour from server time after a two-hour device clock jump', async t => {
+  const { jump, advance } = queueClock(t)
+  const { render, container, click, posts } = queuePauseWorkspace(t)
+  await render()
+  jump(7_200_000)
+  await chooseResume(container, 'hour')
+  await advance(15_000)
+  await click('Pause my queue')
+  assert.deepEqual(posts, [{ paused: true, resume_at: '2030-01-01T01:00:15.000Z', queue_version: 10 }])
+  assert.match(overview(container).textContent, /60 min 00 s left/)
+})
+
+test('queue overview loads after an initial history timeout and recovers on retry', async t => {
+  const { advance } = queueClock(t)
+  const { render, state, container, click } = setup(t, [], { noPreview: true })
+  const pending = Promise.withResolvers()
+  state.history = () => pending.promise
+  state.account = () => emptyQueue
+  await render()
+  await advance(10_000)
+  assert.equal(state.accountReads, 1)
+  assert.match(overview(container).textContent, /My queue is active/)
+  assert.match(container.textContent, /Retry history/)
+  state.history = undefined
+  await click('Retry history')
+  assert.doesNotMatch(container.textContent, /Retry history/)
+  await act(async () => pending.resolve([{ ...job('late', 'queued'), queue_version: 12 }]))
+  assert.equal(container.findAll('ARTICLE').length, 0)
+  assert.deepEqual(state.posts, [])
+})
+
+test('queue clock validates local dates against the server after backward and forward jumps', async t => {
+  const { jump } = queueClock(t)
+  jump(7_200_000)
+  const { render, container, click, posts } = queuePauseWorkspace(t)
+  function localMinute(utc) {
+    const offset = new Date(utc).getTimezoneOffset() * 60_000
+    return new Date(utc - offset).toISOString().slice(0, 16)
+  }
+  await render()
+  jump(-14_400_000)
+  await chooseResume(container, 'custom')
+  await enterLocalTime(container, localMinute(clockStart - 60_000))
+  await click('Pause my queue')
+  assert.match(container.textContent, /Choose a future date and time/)
+  assert.deepEqual(posts, [])
+  jump(14_400_000)
+  await enterLocalTime(container, localMinute(clockStart + 60_000))
+  await click('Pause my queue')
+  assert.deepEqual(posts, [{ paused: true, resume_at: '2030-01-01T00:01:00.000Z', queue_version: 10 }])
+})
+
+test('queue overview shows account totals across songs, empty and manually paused states without a timer', async t => {
+  const { advance } = queueClock(t)
+  const { render, container, state, click, language } = setup(t, [], { noPreview: true })
+  state.account = () => emptyQueue
+  await render()
+  assert.equal(overview(container).getAttribute('aria-label'), 'My queue')
+  assert.match(overview(container).textContent, /No queued jobs across your songs.*My queue is active/)
+  assert.equal(overview(container).findAll('TIME').length, 0)
+  state.account = () => ({ ...emptyQueue, paused: true, queued_count: 4, queue_version: 11 })
+  await click('Refresh queue')
+  for (const [lang, summary] of [
+    ['en', /4 queued.*My queue is paused/],
+    ['zh', /4 个任务排队中.*已暂停调度/],
+    ['zh-Hant', /4 個任務排隊中.*已暫停排程/],
+  ]) {
+    await language(lang)
+    assert.match(overview(container).textContent, summary)
+    assert.equal(overview(container).findAll('TIME').length, 0)
+    assert.ok(!overview(container).findAll().some(el => el.getAttribute('role') === 'timer'))
+  }
+  state.account = () => ({ ...emptyQueue, paused: true, queue_version: 12 })
+  await advance(2000)
+  assert.match(overview(container).textContent, /沒有排隊中的任務.*已暫停排程/)
+  const reads = state.accountReads
+  await advance(120_000)
+  assert.equal(state.accountReads, reads)
+  assert.deepEqual(state.posts, [])
+})
+
+test('queue overview restores a legacy active switch after a failed refresh without adding a timer', async t => {
+  queueClock(t)
+  const { render, state, container, click, button } = setup(t, [], { noPreview: true })
+  state.account = () => ({ queued_count: 0, failed_count: 0, retryable_count: 0, paused: false, queue_version: 5 })
+  await render()
+  state.account = () => { throw new TypeError('synthetic read failure') }
+  await click('Refresh queue')
+  assert.match(overview(container).textContent, /Last confirmed.*No queued jobs.*My queue is active/)
+  assert.match(container.textContent, /Could not load your queue/)
+  assert.equal(button('Queue pause').getAttribute('aria-checked'), 'false')
+  assert.equal(overview(container).findAll('TIME').length, 0)
+  assert.deepEqual(state.posts, [])
+})
+
+test('queue overview counts down locally through clock jumps, retains failed reads and waits for a worker', async t => {
+  const { jump, advance } = queueClock(t)
+  const { render, state, container, language, button } = setup(t, [], { noPreview: true })
+  const timed = { ...emptyQueue, paused: true, resume_at: '2030-01-01T00:02:05Z' }
+  state.account = () => timed
+  await render()
+  const reads = state.accountReads
+  assert.match(overview(container).textContent, /2 min 05 s left/)
+  jump(86_400_000)
+  await advance(60_000)
+  assert.match(overview(container).textContent, /1 min 05 s left/)
+  jump(-172_800_000)
+  await advance(5000)
+  assert.match(overview(container).textContent, /1 min 00 s left/)
+  await advance(1)
+  for (const [lang, soon] of [['en', /Less than 1 minute left/], ['zh', /剩余不足 1 分钟/], ['zh-Hant', /剩餘不足 1 分鐘/]]) {
+    await language(lang)
+    assert.match(overview(container).textContent, soon)
+    assert.equal(overview(container).findAll('TIME')[0].textContent,
+      new Date(timed.resume_at).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'long' }))
+  }
+  await advance(59_998)
+  assert.equal(state.accountReads, reads)
+  state.account = () => { throw new TypeError('synthetic read failure') }
+  await advance(1)
+  assert.equal(state.accountReads, reads + 1)
+  for (const [lang, last, due, error] of [
+    ['zh-Hant', /上次確認/, /等待伺服器確認/, /無法讀取我的佇列/],
+    ['zh', /上次确认/, /等待服务端确认/, /无法读取我的队列/],
+    ['en', /Last confirmed/, /Waiting for the server/, /Could not load your queue/],
+  ]) {
+    await language(lang)
+    assert.match(overview(container).textContent, last)
+    assert.match(overview(container).textContent, due)
+    assert.match(container.textContent, error)
+    assert.equal(overview(container).findAll('TIME').length, 1)
+  }
+  state.account = () => timed
+  await advance(2000)
+  assert.equal(button('Queue pause').getAttribute('aria-checked'), 'true')
+  assert.doesNotMatch(container.textContent, /Could not load your queue|Last confirmed/)
+  assert.match(overview(container).textContent, /Waiting for the server/)
+  state.account = () => ({ ...emptyQueue, queue_version: 11 })
+  await advance(2000)
+  assert.match(overview(container).textContent, /My queue is active/)
+  assert.equal(overview(container).findAll('TIME').length, 0)
+  const after = state.accountReads
+  await advance(60_000)
+  assert.equal(state.accountReads, after)
+  assert.deepEqual(state.posts, [])
+})
+
+test('queue deadline crossed before React commits still refreshes an empty queue exactly once', async t => {
+  const { tick, advance } = queueClock(t)
+  const { render, state, container } = setup(t, [], { noPreview: true })
+  const pending = Promise.withResolvers()
+  const timed = { ...emptyQueue, paused: true, resume_at: '2030-01-01T00:00:00.100Z' }
+  state.account = () => pending.promise
+  await render()
+  const reads = state.accountReads
+  state.account = () => timed
+  await act(async () => {
+    pending.resolve(timed)
+    // Drain the read before React commits its result, then stall rendering.
+    await new Promise(resolve => setImmediate(resolve))
+    tick(150)
+  })
+  assert.equal(state.accountReads, reads + 1)
+  assert.match(overview(container).textContent, /Waiting for the server/)
+  await advance(1999)
+  assert.equal(state.accountReads, reads + 1)
+  state.account = () => ({ ...emptyQueue, queue_version: 11 })
+  await advance(1)
+  assert.equal(state.accountReads, reads + 2)
+  assert.match(overview(container).textContent, /My queue is active/)
+  assert.deepEqual(state.posts, [])
+})
+
+test('queue deadline supersedes an in-flight poll and rejects stale history, versions and pause state', async t => {
+  const { advance } = queueClock(t)
+  const row = { ...job('other', 'queued'), queue_version: 10, estimated_wait_seconds: null }
+  const { render, state, container, button } = setup(t, [row], { noPreview: true })
+  const timed = { ...emptyQueue, queued_count: 3, paused: true, resume_at: '2030-01-01T00:00:02.500Z' }
+  state.account = () => timed
+  await render()
+  const delayed = Promise.withResolvers()
+  let first
+  state.account = signal => { first = signal; return delayed.promise }
+  await advance(2000)
+  const reads = state.accountReads
+  state.rows = [{ ...row, queue_version: 9, queue_position: 1 }]
+  state.account = () => ({ ...emptyQueue, queue_version: 9 })
+  await advance(500)
+  assert.ok(first.aborted)
+  assert.equal(state.accountReads, reads + 1)
+  assert.match(overview(container).textContent, /3 queued.*My queue is paused.*Waiting for the server/)
+  assert.match(container.textContent, /Queue position 3/)
+  assert.doesNotMatch(container.textContent, /Queue position 1|Cancel all my queued jobs/)
+  state.rows = [{ ...row, queue_version: 12, queue_position: 2, estimated_wait_seconds: 3 }]
+  state.account = () => ({ ...emptyQueue, queue_version: 12, queued_count: 2 })
+  await advance(2000)
+  await act(async () => delayed.resolve({ ...timed, queue_version: 13 }))
+  state.rows = [row]
+  state.account = () => timed
+  await advance(2000)
+  assert.equal(button('Queue pause').getAttribute('aria-checked'), 'false')
+  assert.match(overview(container).textContent, /2 queued.*My queue is active/)
+  assert.match(container.textContent, /Queue position 2 · Estimated wait 3 s/)
+  assert.doesNotMatch(container.textContent, /Queue position 3|Scheduled to resume/)
+  assert.deepEqual(state.posts, [])
+})
+
+test('queue overview uses only accepted HTTP dates and replaces a different tab’s timer on visibility', async t => {
+  const { jump, advance } = queueClock(t)
+  jump(3_600_000)
+  const { render, container } = mount(t)
+  let snapshot = { ...emptyQueue, paused: true, resume_at: '2030-01-01T00:01:30Z' }
+  let serverTime = clockStart
+  const reads = []
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    reads.push([path, options.method ?? 'GET'])
+    if (path === historyPath) return Response.json([])
+    assert.equal(path, queuePath)
+    assert.equal(Object.hasOwn(options, 'onServerTime'), false)
+    return Response.json(snapshot, { headers: { Date: new Date(serverTime).toUTCString() } })
+  })
+  function Workspace() {
+    const api = useWorkspaceApi({ session: {}, setSession: assert.fail })
+    return h(GenerationPanel, { api, draft: { ...draft, generation_id: null }, dirty: false, onVersion: assert.fail })
+  }
+  const revisit = () => act(async () => document.emit('visibilitychange'))
+  await render(h(Workspace))
+  assert.match(overview(container).textContent, /1 min 30 s left/)
+  snapshot = { ...snapshot, queue_version: 9 }
+  serverTime += 86_400_000
+  await revisit()
+  assert.match(overview(container).textContent, /1 min 30 s left/)
+  snapshot = { ...snapshot, queue_version: 10, queued_count: 12 }
+  await revisit()
+  assert.match(overview(container).textContent, /No queued jobs.*1 min 30 s left/)
+  serverTime = clockStart + 30_000
+  snapshot = { ...snapshot, queue_version: 11, queued_count: 0, resume_at: '2030-01-01T00:03:30Z' }
+  await revisit()
+  assert.match(overview(container).textContent, /3 min 00 s left/)
+  const before = reads.length
+  await advance(90_000)
+  assert.equal(reads.length, before, 'old deadline did not trigger another GET')
+  assert.match(overview(container).textContent, /1 min 30 s left/)
+  snapshot = { ...snapshot, queue_version: 12, resume_at: null }
+  await revisit()
+  const after = reads.length
+  await advance(90_000)
+  assert.equal(reads.length, after)
+  assert.equal(overview(container).findAll('TIME').length, 0)
+  assert.ok(reads.every(([path, method]) => [queuePath, historyPath].includes(path) && method === 'GET'))
+})
+
 test('a one-hour pause retains rank and hides ETA until a worker reports a newer resume', async t => {
   const now = Date.parse('2030-01-01T00:00:00Z')
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  t.mock.method(performance, 'now', () => Date.now() - now)
   const { render, container, click, button, state, language } = setup(t, [job('current', 'queued')])
   const before = { paused: false, resume_at: null, queued_count: 1, failed_count: 0, retryable_count: 0, queue_version: 1 }
   const timed = { ...before, paused: true, resume_at: '2030-01-01T01:00:00Z', queue_version: 2 }
@@ -489,6 +885,7 @@ test('custom local times can replace or clear a timer without resuming or accept
 
 test('an empty timed queue rereads on expiry, survives a read failure and ignores older pauses after resume', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2030-01-01T00:00:00Z') })
+  t.mock.method(performance, 'now', () => Date.now() - clockStart)
   const { render, container, state, button, click } = setup(t, [], { noPreview: true })
   const timed = { paused: true, resume_at: '2030-01-01T00:01:00Z', queued_count: 0,
     failed_count: 0, retryable_count: 0, queue_version: 11 }
