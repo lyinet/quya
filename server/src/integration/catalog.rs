@@ -68,7 +68,12 @@ pub(super) async fn request_with_method(
             StatusCode::NOT_FOUND => "not_found",
             StatusCode::PAYMENT_REQUIRED => "insufficient_credits",
             StatusCode::CONFLICT if path == "/api/generations" => "generation_changed",
-            StatusCode::CONFLICT if path == "/api/generations/queue/cancel-all" => {
+            StatusCode::CONFLICT
+                if matches!(
+                    path,
+                    "/api/generations/queue/cancel-all" | "/api/generations/queue/retry-failed"
+                ) =>
+            {
                 "generation_queue_conflict"
             }
             StatusCode::CONFLICT if path.ends_with("/cancel") => "generation_not_queued",

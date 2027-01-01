@@ -28,10 +28,19 @@ export interface GenerationHistory extends Generation {
   created_at: string
 }
 
-export type GenerationQueue = { queued_count: number, queue_version: number }
+export type GenerationQueue = {
+  queued_count: number, queue_version: number,
+  // An older API may supply cancellation counts only.
+  failed_count?: number, retryable_count?: number,
+}
+export type QueueRetry = {
+  retried_count: number, skipped_count: number, failed_count: number,
+  queue_version: number, retries: Record<string, string>,
+}
 export type QueueCancellation = { cancelled_count: number, refunded_credits: number, queue_version: number }
 export const generationQueuePath = '/api/generations/queue'
 export const cancelAllQueuedPath = `${generationQueuePath}/cancel-all`
+export const retryFailedPath = `${generationQueuePath}/retry-failed`
 
 function nonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
@@ -40,7 +49,32 @@ function nonNegativeInteger(value: unknown): value is number {
 export function isGenerationQueue(value: unknown): value is GenerationQueue {
   return !!value && typeof value === 'object' &&
     'queued_count' in value && nonNegativeInteger(value.queued_count) &&
-    'queue_version' in value && nonNegativeInteger(value.queue_version)
+    'queue_version' in value && nonNegativeInteger(value.queue_version) &&
+    (!('failed_count' in value || 'retryable_count' in value) ||
+      ('failed_count' in value && nonNegativeInteger(value.failed_count) &&
+       'retryable_count' in value && nonNegativeInteger(value.retryable_count) &&
+       value.retryable_count <= value.failed_count))
+}
+
+export function isQueueRetry(value: unknown, snapshot: GenerationQueue): value is QueueRetry {
+  const { failed_count: total, retryable_count: eligible } = snapshot
+  if (total === undefined || eligible === undefined || !value || typeof value !== 'object' ||
+    !('retried_count' in value) || !nonNegativeInteger(value.retried_count) ||
+    !('failed_count' in value) || !nonNegativeInteger(value.failed_count) ||
+    !('skipped_count' in value) || value.skipped_count !== total - eligible ||
+    value.retried_count + value.failed_count !== eligible ||
+    !('queue_version' in value) || !nonNegativeInteger(value.queue_version) ||
+    value.queue_version !== snapshot.queue_version + (value.retried_count > 0 ? 1 : 0) ||
+    !('retries' in value) || !value.retries || typeof value.retries !== 'object' ||
+    Array.isArray(value.retries)) return false
+  const entries = Object.entries(value.retries)
+  const ids = new Set<string>()
+  for (const [source, next] of entries) {
+    if (!/^[a-z0-9_-]+$/i.test(source) || typeof next !== 'string' || !/^[a-z0-9_-]+$/i.test(next) ||
+      source === next || Object.hasOwn(value.retries, next) || ids.has(next)) return false
+    ids.add(next)
+  }
+  return entries.length === value.retried_count
 }
 
 export function isQueueCancellation(value: unknown, snapshot: GenerationQueue): value is QueueCancellation {
@@ -76,6 +110,13 @@ export const generationHistoryCopy = {
     cancelAll: 'Cancel all my queued jobs', cancellingAll: 'Cancelling queued jobs…',
     bulkResult: 'Cancelled {count} · Refunded {credits} credits',
     bulkFailed: 'Could not confirm cancellation. Check your queue and credit history before trying again.',
+    retryScope: 'Across all my songs · {total} failed · {count} to retry. Each new job reserves 5 credits.',
+    retryAll: 'Retry all my failed jobs', retryingAll: 'Retrying failed jobs…',
+    retryResult: 'Queued {count} · Skipped {skipped} · Failed to queue {failed}.',
+    retryFailed: 'Could not confirm retries. Check your queue and credit history before trying again.',
+    retryUnavailable: 'All failed previews already have a newer attempt.',
+    retryAdvice: 'Check your available credits and credit history before trying again.',
+    awaitingRetry: 'Waiting for the new preview in generation history.',
     queueFailed: 'Could not load your queue.', refreshQueue: 'Refresh queue',
     queueEmpty: 'No queued jobs across your songs.',
     cancel: 'Cancel queued job', cancelling: 'Cancelling…', cancelled: 'Cancelled',
@@ -111,6 +152,13 @@ export const generationHistoryCopy = {
     cancelAll: '取消我的全部排队任务', cancellingAll: '正在批量取消…',
     bulkResult: '已取消 {count} 个任务，已退回 {credits} 积分。',
     bulkFailed: '无法确认批量取消结果，请先核对队列和积分流水再试。',
+    retryScope: '我的所有歌曲共 {total} 个失败任务，其中 {count} 个待重试。每个新任务冻结 5 积分。',
+    retryAll: '重试我的全部失败任务', retryingAll: '正在批量重试…',
+    retryResult: '已入队 {count} 个，跳过 {skipped} 个，入队失败 {failed} 个。',
+    retryFailed: '无法确认批量重试结果，请先核对队列和积分流水再试。',
+    retryUnavailable: '所有失败的试听任务都已有后续尝试。',
+    retryAdvice: '请先核对可用积分和积分流水再试。',
+    awaitingRetry: '正在等待生成历史显示新试听。',
     queueFailed: '无法读取我的队列。', refreshQueue: '刷新队列',
     queueEmpty: '我的所有歌曲都没有排队中的任务。',
     cancel: '取消排队', cancelling: '正在取消…', cancelled: '已取消',
@@ -146,6 +194,13 @@ export const generationHistoryCopy = {
     cancelAll: '取消我的全部排隊任務', cancellingAll: '正在批次取消…',
     bulkResult: '已取消 {count} 個任務，已退回 {credits} 積分。',
     bulkFailed: '無法確認批次取消結果，請先核對佇列和積分明細再試。',
+    retryScope: '我的所有歌曲共有 {total} 個失敗任務，其中 {count} 個待重試。每個新任務凍結 5 積分。',
+    retryAll: '重試我的全部失敗任務', retryingAll: '正在批次重試…',
+    retryResult: '已排隊 {count} 個，略過 {skipped} 個，排隊失敗 {failed} 個。',
+    retryFailed: '無法確認批次重試結果，請先核對佇列和積分明細再試。',
+    retryUnavailable: '所有失敗的試聽任務都已有後續嘗試。',
+    retryAdvice: '請先核對可用積分和積分明細再試。',
+    awaitingRetry: '正在等候生成歷史顯示新試聽。',
     queueFailed: '無法讀取我的佇列。', refreshQueue: '重新整理佇列',
     queueEmpty: '我的所有歌曲都沒有排隊中的任務。',
     cancel: '取消排隊', cancelling: '正在取消…', cancelled: '已取消',

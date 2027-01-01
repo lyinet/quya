@@ -160,6 +160,14 @@ While the batch is pending, **Retry generation** stays disabled on failed previe
 
 S27 needs no new migration. Use the S26 order above, then update the API before the Web app. / S27 无新增迁移。沿用上方 S26 顺序，先更新 API，再更新网页。 / S27 無新增遷移。沿用上方 S26 順序，先更新 API，再更新網頁。
 
+**S28 · [Retry all my failed jobs / 批量重试失败任务 / 批次重試失敗任務](docs/development.md#s28)**
+
+Open any saved draft. Above **Generation history**, check the count across **all your songs**, then choose **Retry all my failed jobs**. Each new preview reserves 5 credits. The latest failed attempt for each draft revision uses its saved parameters, even if you have unsaved edits. Older attempts and revisions with a replacement are skipped. The summary shows jobs queued, skipped and unable to queue. A new job can still fail later and receive its own refund. The preview stays on the original job if it is missing from refreshed history or the retry ID was already in use. If the queue changes, refresh and review the count before trying again.
+
+打开任一已保存草稿，在「生成历史」上方核对本人**所有歌曲**的数量，点击「重试我的全部失败任务」。每个新试听冻结 5 积分。按草稿修订重试最新失败项，使用原参数，不采用未保存的修改。较旧或已有后续任务的失败记录会跳过。结果分别显示已入队、跳过和入队失败的数量。新任务后续生成失败时单独退款。若刷新后的历史中找不到原失败任务，或重试任务沿用已有 ID，页面不会切换试听。队列变化时，请刷新并核对数量后再试。
+
+開啟任一已儲存的草稿，在「生成歷史」上方核對本人**所有歌曲**的數量，點選「重試我的全部失敗任務」。每個新試聽凍結 5 積分。依草稿修訂重試最新失敗項，使用原參數，不採用未儲存的修改。較舊或已有後續任務的失敗紀錄會略過。結果分別顯示已排隊、略過和排隊失敗的數量。新任務後續生成失敗時單獨退款。若重新整理後的歷史中找不到原失敗任務，或重試任務沿用已有 ID，頁面不會切換試聽。佇列變更時，請重新整理並核對數量後再試。
+
 [Offline checks / 离线回归 / 離線回歸](docs/development.md#s26-checks) · Web
 
 ```sh

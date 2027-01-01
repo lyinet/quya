@@ -932,7 +932,7 @@ During a batch request, a failed preview keeps the **Retry generation** label. T
 
 | Authenticated API / 登录接口 / 登入介面 | Request / 请求 / 請求 | Example response / 响应示例 / 回應範例 |
 | --- | --- | --- |
-| `GET /api/generations/queue` | No body / 无请求体 / 無請求本文 | `{"queued_count":2,"queue_version":7}` |
+| `GET /api/generations/queue` | No body / 无请求体 / 無請求本文 | `{"queued_count":2,"failed_count":0,"retryable_count":0,"queue_version":7}` |
 | `POST /api/generations/queue/cancel-all` | `{"queue_version":7}` | `{"cancelled_count":2,"refunded_credits":10,"queue_version":8}` |
 
 The receipt gives the total refund for the batch. Individual previews show **Cancelled** without assigning a refund amount to each job. In this example, once the receipt passes validation, the app immediately marks queued previews and history rows at the **submitted version 7** as cancelled, clears their position, wait and queue controls, and stops tracking the cancelled preview. Version 8 is the result of the cancellation. A preview at version 6 may already be running and keeps its progress stream. If the history refresh fails, use **Retry history** to check older records without repeating the cancellation.
@@ -958,3 +958,36 @@ The session supplies the owner. Only a nonnegative integer version is accepted. 
 无需新增迁移。依次应用 0015、0016，更新 API 与 worker，再更新网页。沿用 S26 离线串行命令，含 S27 测试。数据库用例仅在隔离的本地临时 PostgreSQL 库执行。
 
 無需新增遷移。依序套用 0015、0016，更新 API 與 worker，再更新網頁。沿用 S26 離線循序指令，含 S27 測試。資料庫測試僅在隔離的本機臨時 PostgreSQL 資料庫執行。
+
+<a id="s28"></a>
+
+### S28 · Retry all my failed jobs / 批量重试失败任务 / 批次重試失敗任務
+
+Open a saved draft and look above **Generation history**. **Retry all my failed jobs** covers all songs owned by the signed-in account, including when this song has no history. The default language is English. The queue and history selector also offers Simplified and Traditional Chinese. The button appears when at least one failure is eligible. Check the count first. Each accepted retry immediately reserves 5 available credits.
+
+打开已保存草稿，查看「生成历史」上方。即使当前歌曲没有记录，「重试我的全部失败任务」也覆盖登录账号的所有歌曲。默认英文，队列与历史语言可选简体、繁体。至少有一项可重试时显示按钮。请先核对数量，每个成功入队的新任务立即冻结 5 个可用积分。
+
+開啟已儲存的草稿，查看「生成歷史」上方。即使目前歌曲沒有紀錄，「重試我的全部失敗任務」也涵蓋登入帳號的所有歌曲。預設英文，佇列與歷史語言可選簡體、繁體。至少有一項可重試時顯示按鈕。請先核對數量，每個成功排隊的新任務立即凍結 5 個可用積分。
+
+| Authenticated API / 登录接口 / 登入介面 | Request / 请求 / 請求 | Example response / 响应示例 / 回應範例 |
+| --- | --- | --- |
+| `GET /api/generations/queue` | No body / 无请求体 / 無請求本文 | `{"queued_count":0,"failed_count":3,"retryable_count":2,"queue_version":12}` |
+| `POST /api/generations/queue/retry-failed` | `{"queue_version":12}` | `{"retried_count":1,"skipped_count":1,"failed_count":1,"queue_version":13,"retries":{"00000000-0000-4000-8000-000000000001":"00000000-0000-4000-8000-000000000002"}}` |
+
+- **Selection**. GET counts failed previews with a hold. Only the latest failure per draft revision can be retried. A newer attempt of any status or an active attempt skips that failure. Other accounts, legacy jobs without a hold and all nonfailed jobs stay untouched. Historical attempts keep their status. Each new job uses the saved lyrics and parameters for that revision, including older revisions.
+- **筛选**。GET 统计有冻结记录的失败试听。每个草稿修订仅重试最新失败项。已有更新尝试或活跃任务时跳过。其他账号、无冻结的旧任务和非失败任务保持不变。历史记录保留原状态，旧修订也使用当时保存的歌词和参数。
+- **篩選**。GET 統計有凍結紀錄的失敗試聽。每個草稿修訂僅重試最新失敗項。已有更新嘗試或執行中、排隊中的任務時略過。其他帳號、無凍結的舊任務和非失敗任務維持原狀。歷史紀錄保留原狀態，舊修訂也使用當時儲存的歌詞和參數。
+
+- **Results**. Eligible attempts run oldest first, breaking ties by job ID. The server checks the original refund and creates a fresh hold and job within a savepoint. Missing refunds, insufficient funds and individual insert errors count as failures and leave no new charge for that item. POST reports newly queued, skipped and failed counts. They sum to the GET failure count. New jobs settle or refund separately. The `retries` mapping links original and new IDs. The app rejects replacement IDs already present before submission. Before switching previews or updating the version tree for a retry, it checks that refreshed song history contains both the failed original and the replacement for the same revision.
+- **结果**。按创建时间从早到晚处理，同一时间按任务 ID 排序。先核对原退款，再在各自的保存点内冻结积分、创建新任务。未退款、余额不足或单项插入错误均计入失败，该项不新增扣费。POST 的已入队、跳过和入队失败之和等于 GET 的失败总数。新任务独立结算或退款。`retries` 将原任务 ID 映射到新任务 ID。若新 ID 在提交前已存在，页面会拒绝该回执。只有刷新后的本曲历史同时包含原失败任务和同一修订的对应新任务，页面才会据此切换试听或更新版本树。
+- **結果**。依建立時間由早到晚處理，同一時間依任務 ID 排序。先核對原退款，再於各自的儲存點內凍結積分、建立新任務。未退款、餘額不足或單項寫入錯誤均計入失敗，該項不新增扣費。POST 的已排隊、略過和排隊失敗之和等於 GET 的失敗總數。新任務獨立結算或退款。`retries` 將原任務 ID 對應至新任務 ID。若新 ID 在提交前已存在，頁面會拒絕該回執。只有重新整理後的本曲歷史同時包含失敗的原任務和同一修訂的對應新任務，頁面才會據此切換試聽或更新版本樹。
+
+- **Version and recovery**. Send only a nonnegative integer `queue_version`. Extra fields return 400. The queue lock protects the version check before any write. A new failure also changes the shared version. A mismatch returns 409 `generation_queue_conflict` without writes. Any successful enqueue advances the version once per batch. Zero successes leave it unchanged. The UI refreshes history and totals without automatically resending. For missing or invalid receipts check the queue and credit history. Use **Retry history** if a read fails.
+- **版本与恢复**。仅提交非负整数 `queue_version`，多余字段返回 400。持有队列锁后先核对版本再写入，新增失败试听也会推进共享版本。版本失配返回 409，零写入。至少一项入队时整批仅推进一次版本，零成功则不变。页面刷新历史和数量，不自动重发。回执丢失或无效时请核对队列与积分流水。读取失败时点击「重试读取历史」。
+- **版本與恢復**。僅送出非負整數 `queue_version`，多餘欄位回傳 400。持有佇列鎖後先核對版本再寫入，新增失敗試聽也會推進共用版本。版本不符回傳 409，零寫入。至少一項排隊時整批僅推進一次版本，零成功則不變。頁面重新整理歷史和數量，不自動重送。回執遺失或無效時請核對佇列與積分明細。讀取失敗時點選「重試讀取歷史」。
+
+No new migration. Update API and worker together before the Web app. Run the [serial offline checks](#s26-checks). Use a disposable local PostgreSQL database for `retry_failed_is_scoped_versioned_and_isolates_each_hold`.
+
+无需新增迁移。先同步更新 API 和 worker，再更新网页。沿用 S26 离线串行检查，数据库用例仅在本地隔离临时 PostgreSQL 库执行。
+
+無需新增遷移。先同步更新 API 與 worker，再更新網頁。沿用 S26 離線循序檢查，資料庫案例僅在本機隔離臨時 PostgreSQL 資料庫執行。

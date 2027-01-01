@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { URL } from 'node:url'
 import { applyProgress, cancelGenerationPath, followGeneration, fusionGenerationLabel, generationHistoryCopy, generationHistoryStatus,
   generationHistoryText, generationPayload, isGenerationHistory, previewNotice, providerCopy,
-  generationQueuePath, cancelAllQueuedPath, isGenerationQueue, isQueueCancellation,
+  generationQueuePath, cancelAllQueuedPath, retryFailedPath, isGenerationQueue, isQueueCancellation, isQueueRetry,
   queueHint, replayGenerationPath, reorderGenerationPath } from '../src/generations.ts'
 
 const { AbortController, ReadableStream, TextEncoder } = globalThis
@@ -184,6 +184,45 @@ test('account queue snapshots and cancellation totals require safe, matching cou
   for (const invalid of [null, {}, { ...result, cancelled_count: 1 }, { ...result, refunded_credits: 0 },
     { ...result, queue_version: 14 }, { ...result, queue_version: 16 }]) {
     assert.equal(isQueueCancellation(invalid, snapshot), false)
+  }
+})
+
+test('batch retry validates account totals, unique replacements and exactly one version change', () => {
+  assert.equal(retryFailedPath, '/api/generations/queue/retry-failed')
+  const snapshot = { queue_version: 10, queued_count: 1, failed_count: 5, retryable_count: 3 }
+  const result = { retried_count: 2, skipped_count: 2, failed_count: 1, queue_version: 11,
+    retries: { a: 'a1', b: 'b1' } }
+  assert.ok(isGenerationQueue(snapshot))
+  assert.ok(isQueueRetry(result, snapshot))
+  const none = { retried_count: 0, skipped_count: 2, failed_count: 3, queue_version: 10, retries: {} }
+  assert.ok(isQueueRetry(none, snapshot))
+  assert.equal(isQueueRetry({ ...none, queue_version: 11 }, snapshot), false)
+  assert.equal(isQueueRetry(result, { queued_count: 1, queue_version: 10 }), false)
+  assert.equal(isGenerationQueue({ ...snapshot, retryable_count: 6 }), false)
+  assert.equal(isGenerationQueue({ queued_count: 1, queue_version: 10, failed_count: 2 }), false)
+  assert.equal(isGenerationQueue({ queued_count: 1, queue_version: 10, retryable_count: 2 }), false)
+  for (const invalid of [undefined, null, -1, 1.5, Infinity, NaN, '2', Number.MAX_SAFE_INTEGER + 1]) {
+    for (const field of ['failed_count', 'retryable_count']) {
+      assert.equal(isGenerationQueue({ ...snapshot, [field]: invalid }), false)
+    }
+    for (const field of ['retried_count', 'skipped_count', 'failed_count', 'queue_version']) {
+      assert.equal(isQueueRetry({ ...result, [field]: invalid }, snapshot), false)
+    }
+  }
+  for (const invalid of [null, {}, { ...result, skipped_count: 1 }, { ...result, failed_count: 2 },
+    { ...result, queue_version: 10 }, { ...result, queue_version: 12 },
+    { ...result, skipped_count: 1, failed_count: 2 }]) {
+    assert.equal(isQueueRetry(invalid, snapshot), false)
+  }
+  for (const retries of [null, [], {}, { a: 'a1' }, { a: 'a1', b: 'a1' }, { a: 'b', b: 'b1' },
+    { a: 'a', b: 'b1' }, { a: 'a1', b: 'a1' }, { a: null, b: 'b1' }, { 'a/': 'a1', b: 'b1' }, { a: 'a1', b: '../b1' }]) {
+    assert.equal(isQueueRetry({ ...result, retries }, snapshot), false)
+  }
+  for (const lang of ['zh', 'zh-Hant']) {
+    const fields = value => value.match(/[{][a-z]+[}]/g)?.sort() ?? []
+    for (const [key, english] of Object.entries(generationHistoryCopy.en)) {
+      assert.deepEqual(fields(generationHistoryCopy[lang][key]), fields(english), lang + ' ' + key)
+    }
   }
 })
 

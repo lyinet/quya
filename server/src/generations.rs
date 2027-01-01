@@ -1,8 +1,10 @@
 //! One active mock preview per saved revision. Submission and completion each have
 //! one database commit, with the existing leased queue between them.
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{FromRow, PgConnection};
+use sqlx::{Acquire, FromRow, PgConnection};
 use time::OffsetDateTime;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -46,6 +48,10 @@ pub struct ReorderGeneration {
 pub struct GenerationQueue {
     /// Cancellable previews across all songs owned by this account.
     pub queued_count: i64,
+    /// All historical failed previews, including superseded attempts.
+    pub failed_count: i64,
+    /// Latest failures that have no active replacement for their revision.
+    pub retryable_count: i64,
     pub queue_version: i64,
 }
 
@@ -61,6 +67,23 @@ pub struct QueueCancellation {
     pub cancelled_count: i64,
     pub refunded_credits: i64,
     pub queue_version: i64,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RetryFailedGenerations {
+    #[schema(minimum = 0)]
+    pub queue_version: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct QueueRetry {
+    pub retried_count: i64,
+    pub skipped_count: i64,
+    pub failed_count: i64,
+    pub queue_version: i64,
+    /// Failed preview ID to newly queued preview ID, only for successful retries.
+    pub retries: BTreeMap<Uuid, Uuid>,
 }
 
 #[derive(FromRow, Serialize, ToSchema)]
@@ -130,6 +153,17 @@ pub enum GenerationError {
     #[error("The generation queue changed")]
     QueueConflict,
 }
+
+// Keep the account count and the batch selection identical. A later success
+// or cancellation also supersedes a failure, even after it leaves the queue.
+const FAILED_PREVIEWS: &str = "SELECT j.id, j.created_at, NOT EXISTS (
+        SELECT 1 FROM generation_jobs n
+        WHERE n.user_id=j.user_id AND n.source_draft_id=j.source_draft_id
+          AND n.source_revision=j.source_revision
+          AND (n.status IN ('queued','running') OR (n.created_at,n.id) > (j.created_at,j.id))
+     ) AS retryable
+     FROM generation_jobs j
+     WHERE j.user_id=$1 AND j.status='failed' AND j.freeze_id IS NOT NULL";
 
 const DETAIL: &str =
     "SELECT j.id, j.status, j.source_revision AS revision, j.attempts, j.cost_credits,
@@ -233,6 +267,9 @@ impl Workspace {
             return Err(GenerationError::Invalid);
         }
         let mut tx = self.db.begin().await?;
+        // All submissions take the queue lock before the lyrics lock. A batch
+        // may insert a referencing job for this draft in the same transaction.
+        lock_queue(&mut tx).await?;
         // Serialize duplicate submissions with each other and with lyric edits.
         let source: Source = sqlx::query_as(
             "SELECT s.id AS song_id, l.revision, v.params, l.sections
@@ -266,12 +303,15 @@ impl Workspace {
             }
             None if input.retry_of.is_some() => return Err(GenerationError::Changed),
             _ => {
-                self.enqueue_generation(&mut tx, input.draft_id, source.revision, source.song_id, {
-                    let mut params = source.params;
-                    params["sections"] = source.sections;
-                    params
-                })
-                .await?
+                let id = self
+                    .enqueue_generation(&mut tx, input.draft_id, source.revision, source.song_id, {
+                        let mut params = source.params;
+                        params["sections"] = source.sections;
+                        params
+                    })
+                    .await?;
+                bump_queue_version(&mut tx).await?;
+                id
             }
         };
         let result = sqlx::query_as(DETAIL)
@@ -285,13 +325,105 @@ impl Workspace {
 
     pub async fn generation_queue(&self) -> sqlx::Result<GenerationQueue> {
         // One statement gives even an empty account a consistent count and version.
-        sqlx::query_as(
+        sqlx::query_as(&format!(
             "SELECT (SELECT count(*) FROM generation_jobs
                      WHERE user_id=$1 AND status='queued' AND freeze_id IS NOT NULL) AS queued_count,
-                    version AS queue_version FROM generation_queue_state WHERE id=TRUE",
-        )
+                    failed_count, retryable_count, version AS queue_version
+             FROM generation_queue_state CROSS JOIN (
+                 SELECT count(*) AS failed_count,
+                        count(*) FILTER (WHERE retryable) AS retryable_count
+                 FROM ({FAILED_PREVIEWS}) AS failures
+             ) AS totals WHERE id=TRUE"
+        ))
         .bind(self.user_id)
         .fetch_one(&self.db)
+        .await
+    }
+
+    pub async fn retry_failed_generations(
+        &self,
+        input: RetryFailedGenerations,
+    ) -> Result<QueueRetry, GenerationError> {
+        if input.queue_version < 0 {
+            return Err(GenerationError::InvalidQueueVersion);
+        }
+        let mut tx = self.db.begin().await?;
+        let mut version = lock_queue(&mut tx).await?;
+        if version != input.queue_version {
+            return Err(GenerationError::QueueConflict);
+        }
+        // Freeze the selection before inserting replacements. Oldest first
+        // makes the outcome deterministic when only some holds can be funded.
+        let jobs: Vec<(Uuid, bool)> = sqlx::query_as(&format!(
+            "SELECT id, retryable FROM ({FAILED_PREVIEWS}) AS failures ORDER BY created_at, id"
+        ))
+        .bind(self.user_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut retries = BTreeMap::new();
+        let mut skipped_count = 0;
+        let mut failed_count = 0;
+        for (id, retryable) in jobs {
+            if !retryable {
+                skipped_count += 1;
+                continue;
+            }
+            // Each savepoint includes the freeze, insert and event. An insert
+            // error after a hold must leave neither the hold nor a partial job.
+            let mut item = tx.begin().await?;
+            match self.retry_failed_preview(&mut item, id).await {
+                Ok(next) => {
+                    item.commit().await?;
+                    retries.insert(id, next);
+                }
+                Err(_) => {
+                    item.rollback().await?;
+                    failed_count += 1;
+                }
+            }
+        }
+        if !retries.is_empty() {
+            version = bump_queue_version(&mut tx).await?;
+        }
+        tx.commit().await?;
+        Ok(QueueRetry {
+            retried_count: retries.len() as i64,
+            skipped_count,
+            failed_count,
+            queue_version: version,
+            retries,
+        })
+    }
+
+    async fn retry_failed_preview(
+        &self,
+        conn: &mut PgConnection,
+        id: Uuid,
+    ) -> Result<Uuid, GenerationError> {
+        // Never reopen or refund the original hold. The worker must already
+        // have closed it with a full refund in the failed job's transaction.
+        let source: ReplaySource = sqlx::query_as(
+            "SELECT j.source_draft_id AS draft_id, j.song_id, j.source_revision AS revision,
+                    j.params
+             FROM generation_jobs j JOIN credit_ledger r
+               ON r.user_id=j.user_id AND r.freeze_id=j.freeze_id AND r.kind='refund'
+                  AND r.frozen_delta < 0 AND r.balance_delta = -r.frozen_delta
+             WHERE j.user_id=$1 AND j.id=$2 AND j.status='failed'
+               AND j.source_draft_id IS NOT NULL
+               AND jsonb_typeof(j.params->'sections')='array'
+             FOR UPDATE OF j",
+        )
+        .bind(self.user_id)
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+        self.enqueue_generation(
+            conn,
+            source.draft_id,
+            source.revision,
+            source.song_id,
+            source.params,
+        )
         .await
     }
 
@@ -501,6 +633,7 @@ impl Workspace {
 
     pub async fn replay_generation(&self, id: Uuid) -> Result<Generation, GenerationError> {
         let mut tx = self.db.begin().await?;
+        lock_queue(&mut tx).await?;
         // Serialize retries with submit and with replays of other jobs for this revision.
         let source: ReplaySource = sqlx::query_as(
             "SELECT j.source_draft_id AS draft_id, j.song_id, j.source_revision AS revision,
@@ -529,14 +662,17 @@ impl Workspace {
         let id = match active {
             Some(id) => id,
             None => {
-                self.enqueue_generation(
-                    &mut tx,
-                    source.draft_id,
-                    source.revision,
-                    source.song_id,
-                    source.params,
-                )
-                .await?
+                let id = self
+                    .enqueue_generation(
+                        &mut tx,
+                        source.draft_id,
+                        source.revision,
+                        source.song_id,
+                        source.params,
+                    )
+                    .await?;
+                bump_queue_version(&mut tx).await?;
+                id
             }
         };
         let result = sqlx::query_as(DETAIL)
@@ -548,6 +684,8 @@ impl Workspace {
         Ok(result)
     }
 
+    // The caller holds the queue lock and bumps its version once per
+    // committed action, even when that action enqueues multiple previews.
     async fn enqueue_generation(
         &self,
         conn: &mut PgConnection,
@@ -596,7 +734,6 @@ impl Workspace {
         .bind(queue_priority)
         .execute(&mut *conn)
         .await?;
-        bump_queue_version(conn).await?;
         Ok(id)
     }
 

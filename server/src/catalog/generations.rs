@@ -12,7 +12,7 @@ use quya_server::{
     domain::JobStatus,
     generations::{
         CancelQueuedGenerations, Generation, GenerationError, GenerationHistory, GenerationQueue,
-        QueueCancellation, ReorderGeneration, SubmitGeneration,
+        QueueCancellation, QueueRetry, ReorderGeneration, RetryFailedGenerations, SubmitGeneration,
     },
 };
 use uuid::Uuid;
@@ -26,6 +26,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/generations", post(submit))
         .route("/generations/queue", get(queue))
         .route("/generations/queue/cancel-all", post(cancel_all))
+        .route("/generations/queue/retry-failed", post(retry_failed))
         .route("/generations/{id}/replay", post(replay))
         .route("/generations/{id}/cancel", post(cancel))
         .route("/generations/{id}/priority", post(reorder))
@@ -88,7 +89,7 @@ pub(super) async fn submit(
     ))
 }
 
-/// Count the caller's queued previews across all songs at one shared queue version.
+/// Count the caller's queued and failed previews across songs at one shared version.
 #[utoipa::path(get, path = "/generations/queue",
     responses((status = 200, body = GenerationQueue), (status = 401, body = ErrorResponse)),
     security(("bearerAuth" = [])))]
@@ -107,6 +108,19 @@ pub(super) async fn cancel_all(
     payload: Payload<CancelQueuedGenerations>,
 ) -> Result<Json<QueueCancellation>, ApiError> {
     Ok(Json(repo.cancel_queued_generations(body(payload)?).await?))
+}
+
+/// Retry the caller's failed previews across songs, isolating each new reservation.
+#[utoipa::path(post, path = "/generations/queue/retry-failed", request_body = RetryFailedGenerations,
+    responses((status = 200, body = QueueRetry), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 409, body = ErrorResponse),
+        (status = 500, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn retry_failed(
+    Session(repo): Session,
+    payload: Payload<RetryFailedGenerations>,
+) -> Result<Json<QueueRetry>, ApiError> {
+    Ok(Json(repo.retry_failed_generations(body(payload)?).await?))
 }
 
 /// Cancel a queued preview and refund its hold. Repeating a cancellation is safe.

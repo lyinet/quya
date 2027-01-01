@@ -23,6 +23,7 @@ use crate::{ApiDoc, AppState, OpenApi, app_with_state, issue_token};
 
 const POST: &str = "/api/generations";
 const QUEUE: &str = "/api/generations/queue";
+const RETRY_FAILED: &str = "/api/generations/queue/retry-failed";
 const CANCEL_ALL: &str = "/api/generations/queue/cancel-all";
 
 async fn submit(app: &Router, auth: &str, body: &Value) -> Value {
@@ -322,6 +323,7 @@ async fn built_in_mock_retries_storage_failure_then_refunds_and_allows_explicit_
         assert_eq!(queued["mock"], true);
         assert_eq!(queued["mock_reason"], "no_route");
         std::fs::File::create_new(&root).unwrap();
+        let initial_version = queued["queue_version"].as_i64().unwrap();
         for _ in 0..3 {
             assert_eq!(ledger(&db, owner).await, (5, 5, 1, 0, 0));
             expire(&db, id).await;
@@ -330,6 +332,16 @@ async fn built_in_mock_retries_storage_failure_then_refunds_and_allows_explicit_
         let failed = submit(&app, &auth, &body).await;
         assert_eq!(failed["id"], queued["id"]);
         assert_eq!(failed["error_code"], "artifact_unavailable");
+        // Three claims, two automatic requeues and one terminal failure.
+        assert_eq!(failed["queue_version"], initial_version + 6);
+        request(
+            &app,
+            &auth,
+            RETRY_FAILED,
+            Some(json!({"queue_version":initial_version + 5})),
+            S::CONFLICT,
+        )
+        .await;
         assert_eq!(failed["status"], "failed");
         assert_not_reorderable(&app, &auth, &failed).await;
         assert!(failed["version_id"].is_null());
@@ -766,7 +778,10 @@ async fn cancel_all_is_account_scoped_versioned_and_atomic() {
         untouched.push(queue_new_song(&app, &b).await);
         let snapshot = request(&app, &a, QUEUE, None, S::OK).await;
         let version = stale + 1;
-        assert_eq!(snapshot, json!({"queued_count":2,"queue_version":version}));
+        assert_eq!(
+            snapshot,
+            json!({"queued_count":2,"failed_count":1,"retryable_count":1,"queue_version":version})
+        );
         assert_eq!(
             request(&app, &b, QUEUE, None, S::OK).await["queued_count"],
             1
@@ -808,7 +823,7 @@ async fn cancel_all_is_account_scoped_versioned_and_atomic() {
         );
         assert_eq!(
             request(&app, &a, QUEUE, None, S::OK).await,
-            json!({"queued_count":0,"queue_version":version+1})
+            json!({"queued_count":0,"failed_count":1,"retryable_count":1,"queue_version":version+1})
         );
         for id in [first, second] {
             let job = request_with_method(
@@ -847,10 +862,277 @@ async fn cancel_all_is_account_scoped_versioned_and_atomic() {
     .await;
 }
 
+async fn failed_song(db: &PgPool, app: &Router, auth: &str, owner: Uuid) -> Uuid {
+    let id = queue_new_song(app, auth).await;
+    fail_and_refund(db, owner, id).await;
+    id
+}
+
+async fn fail_and_refund(db: &PgPool, owner: Uuid, id: Uuid) {
+    let hold: Uuid = sqlx::query_scalar(
+        "UPDATE generation_jobs SET status='failed', attempts=3, error_code='artifact_unavailable'
+         WHERE id=$1 RETURNING freeze_id",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    Workspace::new(db.clone(), owner)
+        .refund(hold, &format!("generation:{id}:close"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn retry_failed_uses_the_latest_attempt_of_each_saved_revision() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        fund(&db, owner).await;
+        let repo = Workspace::new(db.clone(), owner);
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let auth = issue_token(&state, owner, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let draft = Uuid::new_v4();
+        let path = format!("/api/drafts/{draft}");
+        let initial = start(&app, &auth).await;
+        save(&app, &auth, &path, &initial, S::OK).await;
+        let body = json!({"draft_id":draft, "revision":1});
+        let first = submit(&app, &auth, &body).await;
+        let first: Uuid = serde_json::from_value(first["id"].clone()).unwrap();
+        fail_and_refund(&db, owner, first).await;
+        let latest = repo.replay_generation(first).await.unwrap().id;
+        fail_and_refund(&db, owner, latest).await;
+
+        let changed = json!({"revision":1,"sections":[{"kind":"verse","text":"Second revision"}]});
+        save(&app, &auth, &path, &changed, S::OK).await;
+        let body = json!({"draft_id":draft, "revision":2});
+        let second = submit(&app, &auth, &body).await;
+        let second: Uuid = serde_json::from_value(second["id"].clone()).unwrap();
+        fail_and_refund(&db, owner, second).await;
+        let queue = repo.generation_queue().await.unwrap();
+        assert_eq!((queue.failed_count, queue.retryable_count), (3, 2));
+        let payload = Some(json!({"queue_version":queue.queue_version}));
+        let result = request(&app, &auth, RETRY_FAILED, payload, S::OK).await;
+        assert_eq!(result["retried_count"], 2);
+        assert_eq!(result["skipped_count"], 1);
+        assert_eq!(result["failed_count"], 0);
+        let retries = result["retries"].as_object().unwrap();
+        assert!(!retries.contains_key(&first.to_string()));
+        for (source, expected) in [
+            (latest, &initial["sections"]),
+            (second, &changed["sections"]),
+        ] {
+            let id: Uuid =
+                serde_json::from_value(retries.get(&source.to_string()).unwrap().clone()).unwrap();
+            let sections: Value =
+                sqlx::query_scalar("SELECT params->'sections' FROM generation_jobs WHERE id=$1")
+                    .bind(id)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap();
+            assert_eq!(&sections, expected);
+        }
+        let after = repo.generation_queue().await.unwrap();
+        assert_eq!(after.queue_version, queue.queue_version + 1);
+        assert_eq!((after.queued_count, after.retryable_count), (2, 0));
+        assert_eq!(ledger(&db, owner).await, (0, 10, 5, 0, 3));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn retry_failed_is_scoped_versioned_and_isolates_each_hold() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        fund_amount(&db, owner, 30).await;
+        fund(&db, other).await;
+        let repo = Workspace::new(db.clone(), owner);
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let a = issue_token(&state, owner, "access", 60).unwrap();
+        let b = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let at = |version: i64| Some(json!({"queue_version":version}));
+        request(&app, "", RETRY_FAILED, at(0), S::UNAUTHORIZED).await;
+        for invalid in [
+            json!({}), json!({"queue_version":-1}), json!({"queue_version":"0"}),
+            json!({"queue_version":0,"user_id":other}), json!({"queue_version":0,"ids":[]}),
+        ] {
+            request(&app, &a, RETRY_FAILED, Some(invalid), S::BAD_REQUEST).await;
+        }
+        assert_eq!(
+            request(&app, &a, RETRY_FAILED, at(0), S::OK).await,
+            json!({"retried_count":0,"skipped_count":0,"failed_count":0,"queue_version":0,"retries":{}})
+        );
+
+        let first = failed_song(&db, &app, &a, owner).await;
+        let blocked = failed_song(&db, &app, &a, owner).await;
+        let second = failed_song(&db, &app, &a, owner).await;
+        let unfunded = failed_song(&db, &app, &a, owner).await;
+        let replaced = failed_song(&db, &app, &a, owner).await;
+        let superseded = failed_song(&db, &app, &a, owner).await;
+        let open_hold = queue_new_song(&app, &a).await;
+        let legacy = repo.create_job(None, "music", &json!({})).await.unwrap().id;
+        sqlx::query("UPDATE generation_jobs SET status='failed' WHERE id IN ($1,$2)")
+            .bind(open_hold).bind(legacy).execute(&db).await.unwrap();
+        let active = repo.replay_generation(replaced).await.unwrap().id;
+        let cancelled = repo.replay_generation(superseded).await.unwrap().id;
+        repo.cancel_generation(cancelled).await.unwrap();
+        let running = queue_new_song(&app, &a).await;
+        let succeeded = queue_new_song(&app, &a).await;
+        sqlx::query("UPDATE generation_jobs SET status='running' WHERE id=$1")
+            .bind(running).execute(&db).await.unwrap();
+        let hold: Uuid = sqlx::query_scalar(
+            "UPDATE generation_jobs SET status='succeeded' WHERE id=$1 RETURNING freeze_id")
+            .bind(succeeded).fetch_one(&db).await.unwrap();
+        repo.settle(hold, 5, &format!("generation:{succeeded}:close")).await.unwrap();
+        let stale = repo.generation_queue().await.unwrap().queue_version;
+        let foreign = failed_song(&db, &app, &b, other).await;
+        let original_ids = vec![first, blocked, second, unfunded, replaced, superseded,
+            open_hold, legacy, active, cancelled, running, succeeded, foreign];
+        let read = "SELECT to_jsonb(j) FROM generation_jobs j WHERE id=ANY($1) ORDER BY id";
+        let originals: Vec<Value> = sqlx::query_scalar(read)
+            .bind(&original_ids).fetch_all(&db).await.unwrap();
+        let version = stale + 1;
+        let snapshot = json!({"queued_count":1,"failed_count":7,"retryable_count":5,"queue_version":version});
+        assert_eq!(request(&app, &a, QUEUE, None, S::OK).await, snapshot);
+        assert_eq!(request(&app, &b, QUEUE, None, S::OK).await["failed_count"], 1);
+        request(&app, &a, RETRY_FAILED, at(stale), S::CONFLICT).await;
+        assert_eq!(request(&app, &a, QUEUE, None, S::OK).await, snapshot);
+        assert_eq!(ledger(&db, owner).await, (10, 15, 11, 1, 7));
+
+        // Force an INSERT failure *after* the freeze. The next song can still
+        // use those five credits. The fourth eligible attempt lacks funds.
+        let song: Uuid = sqlx::query_scalar("SELECT song_id FROM generation_jobs WHERE id=$1")
+            .bind(blocked).fetch_one(&db).await.unwrap();
+        sqlx::query(&format!(
+            "ALTER TABLE generation_jobs ADD CONSTRAINT stop_retry
+             CHECK (song_id <> '{song}' OR status <> 'queued') NOT VALID"
+        )).execute(&db).await.unwrap();
+        let result = request(&app, &a, RETRY_FAILED, at(version), S::OK).await;
+        assert_eq!(result["retried_count"], 2);
+        assert_eq!(result["skipped_count"], 2);
+        assert_eq!(result["failed_count"], 3);
+        assert_eq!(result["queue_version"], version + 1);
+        let retries = result["retries"].as_object().unwrap();
+        assert_eq!(retries.len(), 2);
+        for source in [first, second] {
+            let new_id: Uuid = serde_json::from_value(retries.get(&source.to_string()).unwrap().clone()).unwrap();
+            assert_ne!(new_id, source);
+            let matching: bool = sqlx::query_scalar(
+                "SELECT n.user_id=j.user_id AND n.song_id=j.song_id
+                     AND n.source_draft_id=j.source_draft_id AND n.source_revision=j.source_revision
+                     AND n.params=j.params AND n.freeze_id<>j.freeze_id
+                     AND n.status='queued' AND n.attempts=0 AND n.error_code IS NULL
+                 FROM generation_jobs n, generation_jobs j WHERE n.id=$1 AND j.id=$2")
+                .bind(new_id).bind(source).fetch_one(&db).await.unwrap();
+            assert!(matching);
+            assert_eq!(repo.job_events(new_id, 0).await.unwrap().len(), 1);
+        }
+        assert_eq!(ledger(&db, owner).await, (0, 25, 13, 1, 7));
+        request(&app, &a, RETRY_FAILED, at(version), S::CONFLICT).await;
+        assert_eq!(
+            request(&app, &a, RETRY_FAILED, at(version + 1), S::OK).await,
+            json!({"retried_count":0,"skipped_count":4,"failed_count":3,"queue_version":version+1,"retries":{}})
+        );
+        assert_eq!(ledger(&db, owner).await, (0, 25, 13, 1, 7));
+        assert_eq!(ledger(&db, other).await, (10, 0, 1, 0, 1));
+        assert_eq!(sqlx::query_scalar::<_, Value>(read)
+            .bind(&original_ids).fetch_all(&db).await.unwrap(), originals);
+        let retried: Uuid = serde_json::from_value(retries.get(&first.to_string()).unwrap().clone()).unwrap();
+        repo.cancel_generation(retried).await.unwrap();
+        repo.cancel_generation(retried).await.unwrap();
+        assert_eq!(ledger(&db, owner).await, (5, 20, 13, 1, 8));
+    }).await;
+}
+
+#[tokio::test]
+async fn retry_failed_requires_a_full_refund_before_creating_a_new_hold() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        fund(&db, owner).await;
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let auth = issue_token(&state, owner, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let id = queue_new_song(&app, &auth).await;
+        let hold: Uuid = sqlx::query_scalar(
+            "UPDATE generation_jobs SET status='failed', attempts=3,
+                    error_code='artifact_unavailable'
+             WHERE id=$1 RETURNING freeze_id",
+        )
+        .bind(id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        Workspace::new(db.clone(), owner)
+            .settle(hold, 1, &format!("generation:{id}:close"))
+            .await
+            .unwrap();
+
+        let snapshot = Workspace::new(db.clone(), owner)
+            .generation_queue()
+            .await
+            .unwrap();
+        assert_eq!((snapshot.failed_count, snapshot.retryable_count), (1, 1));
+        let jobs_before: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM generation_jobs WHERE user_id=$1")
+                .bind(owner)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let result = request(
+            &app,
+            &auth,
+            RETRY_FAILED,
+            Some(json!({"queue_version":snapshot.queue_version})),
+            S::OK,
+        )
+        .await;
+        assert_eq!(
+            result,
+            json!({"retried_count":0,"skipped_count":0,"failed_count":1,
+                "queue_version":snapshot.queue_version,"retries":{}})
+        );
+        let jobs_after: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM generation_jobs WHERE user_id=$1")
+                .bind(owner)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(jobs_after, jobs_before);
+        assert_eq!(ledger(&db, owner).await, (9, 0, 1, 1, 0));
+    })
+    .await;
+}
+
 #[test]
 fn generation_endpoints_document_access_and_media() {
     let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
     let schemas = &doc["components"]["schemas"];
+    let retry = &doc["paths"][RETRY_FAILED]["post"];
+    assert_eq!(
+        retry["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/RetryFailedGenerations"
+    );
+    assert_eq!(
+        schemas["RetryFailedGenerations"]["required"],
+        json!(["queue_version"])
+    );
+    for code in ["400", "401", "409", "500"] {
+        assert!(retry["responses"][code].is_object());
+    }
+    for field in [
+        "retried_count",
+        "skipped_count",
+        "failed_count",
+        "queue_version",
+        "retries",
+    ] {
+        assert!(schemas["QueueRetry"]["properties"][field].is_object());
+    }
+    for field in ["failed_count", "retryable_count"] {
+        assert!(schemas["GenerationQueue"]["properties"][field].is_object());
+    }
     let cancel_all = &doc["paths"][CANCEL_ALL]["post"];
     assert_eq!(
         cancel_all["requestBody"]["content"]["application/json"]["schema"]["$ref"],
@@ -901,6 +1183,7 @@ fn generation_endpoints_document_access_and_media() {
         (POST, "post", "202", "application/json"),
         (QUEUE, "get", "200", "application/json"),
         (CANCEL_ALL, "post", "200", "application/json"),
+        (RETRY_FAILED, "post", "200", "application/json"),
         (
             "/api/generations/{id}/replay",
             "post",

@@ -129,6 +129,12 @@ impl QueueJob {
         let delay = self
             .advance(action)
             .ok_or_else(|| sqlx::Error::Protocol("invalid job transition".into()))?;
+        // A newly failed preview changes the account retry selection even
+        // when it was already running. Lock before the job and its settlement.
+        let newly_failed = self.status == JobStatus::Failed && self.freeze_id.is_some();
+        if newly_failed {
+            lock_queue(conn).await?;
+        }
         // A retry rejoins at the tail. Its old priority may already be in use.
         let retry_priority = if self.status == JobStatus::Queued {
             Some(next_queue_priority(conn).await?)
@@ -164,7 +170,7 @@ impl QueueJob {
         .await?;
         if saved.rows_affected() == 0 {
             tracing::debug!(job_id = %self.id, attempts, "任务已删除或租约已失效，丢弃迟到的结果");
-        } else if status == JobStatus::Queued || self.status == JobStatus::Queued {
+        } else if status == JobStatus::Queued || self.status == JobStatus::Queued || newly_failed {
             bump_queue_version(conn).await?;
         }
         Ok(saved.rows_affected() == 1)

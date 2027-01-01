@@ -7,10 +7,10 @@ import {
   applyProgress, cancelAllQueuedPath, cancelGenerationPath, followGeneration, fusionGenerationLabel,
   generationHistoryCopy, generationHistoryLanguages, generationHistoryStatus, generationPayload,
   generationQueuePath, isActive, isGenerationHistory, isGenerationQueue, isQueueCancellation,
-  previewNotice, queueHint, reorderGenerationPath, replayGenerationPath,
+  isQueueRetry, previewNotice, queueHint, reorderGenerationPath, replayGenerationPath, retryFailedPath,
 } from './generations'
 import type {
-  Generation, GenerationHistory, GenerationHistoryLanguage, GenerationQueue, QueueCancellation,
+  Generation, GenerationHistory, GenerationHistoryLanguage, GenerationQueue, QueueCancellation, QueueRetry,
 } from './generations'
 import { Locale, useText } from './locale'
 
@@ -34,7 +34,8 @@ type Command = { id: string, kind: 'cancel' | 'retry' | 'replay' }
 // A job's SSE stream has no events when another job leaves the queue. Refresh
 // one song snapshot while there is work, including jobs on other revisions.
 function useSongQueue(api: RequestApi, songId: string, job: Generation | undefined,
-  onProgress: (item: Generation) => void, onVersion: Props['onVersion']) {
+  receipt: QueueRetry | undefined, onProgress: (item: Generation, replacing: boolean) => void,
+  onVersion: Props['onVersion']) {
   const [history, setHistory] = useState<GenerationHistory[]>()
   const [account, setAccount] = useState<GenerationQueue | null>()
   const [failed, setFailed] = useState(false)
@@ -42,13 +43,39 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
   const load = useEffectEvent((signal: AbortSignal) =>
     api<GenerationHistory[]>(`/api/songs/${songId}/generations`, { signal }))
   const loadAccount = useEffectEvent((signal: AbortSignal) => api<unknown>(generationQueuePath, { signal }))
+  // Different drafts can share the same revision number. Only switch to the
+  // new ID named by the receipt, once this song's history confirms it.
+  const replacement = job && (job.status === 'failed' || isActive(job)) &&
+    receipt && Object.hasOwn(receipt.retries, job.id) ? receipt.retries[job.id] : undefined
   const receive = useEffectEvent((items: GenerationHistory[]) => {
+    const previous = new Map(history?.map(item => [item.id, item]))
+    const newIds = new Set<string>()
+    if (receipt) {
+      const byId = new Map(items.map(item => [item.id, item]))
+      for (const [id, nextId] of Object.entries(receipt.retries)) {
+        const source = byId.get(id)
+        const next = byId.get(nextId)
+        // A known local source can disappear from an incomplete refresh.
+        if (!source && !next && job?.id !== id && !previous.has(id)) continue // Another song.
+        // Only refreshed history can confirm the failure, even if the preview stream lags.
+        if (source?.status !== 'failed' || !next || next.queue_version < receipt.queue_version ||
+          source.revision !== next.revision) {
+          throw new TypeError('History does not match the retry receipt')
+        }
+        newIds.add(nextId)
+      }
+    }
     setFailed(false)
     setHistory(items)
-    const current = items.find(item => item.id === job?.id)
-    if (current && isActive(job)) onProgress(current)
-    const finished = items.find(item => item.id !== job?.id && item.status === 'succeeded' &&
-      history?.some(previous => previous.id === item.id && isActive(previous)))
+    const current = items.find(item => item.id === (replacement ?? job?.id))
+    if (current && (replacement || isActive(job))) onProgress(current, !!replacement)
+    // A new retry can finish before the first poll, without an active row
+    // in the previous history. Notify once, leaving the open preview to SSE.
+    const finished = items.find(item => {
+      if (item.id === current?.id || item.status !== 'succeeded') return false
+      const prior = previous.get(item.id)
+      return prior ? isActive(prior) : newIds.has(item.id)
+    })
     if (finished?.version_number) onVersion(finished.version_number)
   })
 
@@ -93,7 +120,7 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
     setAccount(undefined)
     setAttempt(n => n + 1)
   }
-  return { history, account, failed, refresh }
+  return { history, account, failed, refresh, replacement }
 }
 
 function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: Generation }) {
@@ -108,15 +135,16 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
   const notice = previewNotice(job, locale)
   const [disconnected, setDisconnected] = useState<string>()
   const [connection, setConnection] = useState(0)
-  const [command, setCommand] = useState<Command | 'cancelAll'>()
+  const [command, setCommand] = useState<Command | 'cancelAll' | 'retryAll'>()
   const [summary, setSummary] = useState<QueueCancellation>()
+  const [retrySummary, setRetrySummary] = useState<QueueRetry>()
   const { busy, error, errorStatus, errorCode, run } = useAction()
-  const batch = command === 'cancelAll'
+  const batch = command === 'cancelAll' || command === 'retryAll'
   const single = batch ? undefined : command
   const pending = busy ? single : undefined
   const active = job && isActive(job) ? job.id : null
-  const queue = useSongQueue(api, draft.song_id, job, item => {
-    setJob(prev => prev && applyProgress(prev, item))
+  const queue = useSongQueue(api, draft.song_id, job, retrySummary, (item, replacing) => {
+    setJob(prev => replacing ? item : prev && applyProgress(prev, item))
   }, onVersion)
 
   // On reopen, the first job detail can already be newer than the tree.
@@ -211,10 +239,39 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
     })
   }
 
+  function retryAll(snapshot: GenerationQueue) {
+    if (busy || !snapshot.retryable_count) return
+    // All rows share one queue version. Compare IDs at submission, before
+    // subsequent polls can include the actual replacements.
+    const previousIds = new Set(queue.history?.map(row => row.id))
+    if (job) previousIds.add(job.id)
+    setCommand('retryAll')
+    setRetrySummary(undefined)
+    void run(async signal => {
+      try {
+        const result = await api<unknown>(retryFailedPath, {
+          method: 'POST', signal, body: JSON.stringify({ queue_version: snapshot.queue_version }),
+        })
+        if (!isQueueRetry(result, snapshot) || Object.values(result.retries).some(id => previousIds.has(id))) {
+          throw new TypeError('Invalid retry result')
+        }
+        return result
+      } catch (reason) {
+        if (!signal.aborted) queue.refresh()
+        throw reason
+      }
+    }, result => {
+      setRetrySummary(result)
+      queue.refresh()
+    })
+  }
+
   const account = queue.account
   const submitting = busy && !command
   const retrying = submitting || (pending?.kind === 'retry' && pending.id === job?.id)
-  const cancellingAll = busy && batch
+  const cancellingAll = busy && command === 'cancelAll'
+  const retryingAll = busy && command === 'retryAll'
+  const confirmed = command === 'cancelAll' ? summary : command === 'retryAll' ? retrySummary : undefined
   const priorityCommand = single && 'queueVersion' in single
   const actionError = errorStatus === 402 ? copy.insufficient
     : single?.kind === 'cancel' && errorStatus === 409 ? copy.notQueued
@@ -241,7 +298,7 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
           <QueueHint job={job} lang={lang} />
         </>}
         {job?.status === 'running' && <span lang={lang}>{copy.running}</span>}
-        {job?.status === 'failed' && <span lang={lang}>{copy.failureRefund}</span>}
+        {job?.status === 'failed' && <span lang={lang}>{queue.replacement ? copy.awaitingRetry : copy.failureRefund}</span>}
         {job?.status === 'cancelled' && <span lang={lang}>
           {summary?.queue_version === job.queue_version ? copy.cancelled : copy.refunded}
         </span>}
@@ -256,7 +313,7 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
         disabled={busy} onClick={() => execute({ id: job.id, kind: 'cancel' })}>
         {pending?.id === job.id && pending.kind === 'cancel' ? copy.cancelling : copy.cancel}
       </button>}
-      {(!job || job.status === 'failed' || job.status === 'cancelled') && (
+      {!queue.replacement && (!job || job.status === 'failed' || job.status === 'cancelled') && (
         <button type="button" className="primary-button" lang={job ? lang : locale} disabled={busy || dirty} onClick={submit}>
           {!job ? t('Generate preview', '生成试听')
             : retrying ? copy.retrying
@@ -287,19 +344,37 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
             <button type="button" className="secondary-button" disabled={busy}
               onClick={() => queue.refresh()}>{copy.refreshQueue}</button>
           </>}
-          {batch && error && <p role="alert" className="form-error">
+          {command === 'cancelAll' && error && <p role="alert" className="form-error">
             {errorCode === 'generation_queue_conflict' ? copy.priorityConflict : copy.bulkFailed}
           </p>}
-          {batch && summary && <p role="status">{copy.bulkResult
+          {command === 'cancelAll' && summary && <p role="status">{copy.bulkResult
             .replace('{count}', String(summary.cancelled_count))
             .replace('{credits}', String(summary.refunded_credits))}</p>}
         </div>
+        <div className="generation-account-queue" aria-busy={retryingAll}>
+          {retryingAll && <button type="button" className="secondary-button" disabled>{copy.retryingAll}</button>}
+          {!retryingAll && account && !!account.retryable_count && <>
+            <p>{copy.retryScope.replace('{total}', String(account.failed_count))
+              .replace('{count}', String(account.retryable_count))}</p>
+            <button type="button" className="secondary-button" disabled={busy}
+              onClick={() => retryAll(account)}>{copy.retryAll}</button>
+          </>}
+          {!retryingAll && !!account?.failed_count && !account.retryable_count && <p>{copy.retryUnavailable}</p>}
+          {command === 'retryAll' && error && <p role="alert" className="form-error">
+            {errorCode === 'generation_queue_conflict' ? copy.priorityConflict : copy.retryFailed}
+          </p>}
+          {command === 'retryAll' && retrySummary && <p role="status">{copy.retryResult
+            .replace('{count}', String(retrySummary.retried_count))
+            .replace('{skipped}', String(retrySummary.skipped_count))
+            .replace('{failed}', String(retrySummary.failed_count))}
+            {retrySummary.failed_count > 0 && ` ${copy.retryAdvice}`}</p>}
+        </div>
         {queue.failed && <div className="workspace-state">
-          <p role="alert">{copy.failed}{batch && summary && ` ${copy.checkOlder}`}</p>
+          <p role="alert">{copy.failed}{confirmed && ` ${copy.checkOlder}`}</p>
           <button type="button" className="secondary-button" onClick={() => queue.refresh()}>{copy.retry}</button>
         </div>}
         {!queue.failed && !queue.history && <p role="status">{copy.loading}</p>}
-        {queue.history && <HistoryItems history={queue.history} current={job} lang={lang}
+        {queue.history && <HistoryItems history={queue.history} current={job} lang={lang} receipt={retrySummary}
           busy={busy} pending={pending} execute={execute} />}
       </section>
     </section>
@@ -311,8 +386,8 @@ function QueueHint({ job, lang }: { job: Generation, lang: GenerationHistoryLang
   return hint ? <p className="generation-queue-hint" lang={lang}>{hint}</p> : null
 }
 
-function HistoryItems({ history, current, lang, busy, pending, execute }: {
-  history: GenerationHistory[], current?: Generation, lang: GenerationHistoryLanguage,
+function HistoryItems({ history, current, lang, receipt, busy, pending, execute }: {
+  history: GenerationHistory[], current?: Generation, lang: GenerationHistoryLanguage, receipt?: QueueRetry,
   busy: boolean, pending?: Command, execute: (action: Command) => void
 }) {
   const copy = generationHistoryCopy[lang]
@@ -324,6 +399,8 @@ function HistoryItems({ history, current, lang, busy, pending, execute }: {
         const item = current?.id === row.id ? { ...row, ...current } : row
         const kind = item.status === 'queued' ? 'cancel' : item.status === 'failed' ? 'retry' : 'replay'
         const working = pending?.id === item.id && pending.kind === kind
+        const awaitingHistory = !!receipt && Object.hasOwn(receipt.retries, item.id) &&
+          !history.some(row => row.id === receipt.retries[item.id])
         const label = kind === 'cancel' ? (working ? copy.cancelling : copy.cancel)
           : kind === 'retry' ? (working ? copy.retrying : copy.retryGeneration)
           : working ? copy.replaying : copy.replay
@@ -352,7 +429,7 @@ function HistoryItems({ history, current, lang, busy, pending, execute }: {
               })}
             </div>}
             {item.status !== 'running' && (
-              <button type="button" className="secondary-button" disabled={busy}
+              <button type="button" className="secondary-button" disabled={busy || awaitingHistory}
                 aria-label={`${label} · ${copy.revision} ${item.revision}`}
                 onClick={() => execute({ id: item.id, kind })}>{label}</button>
             )}

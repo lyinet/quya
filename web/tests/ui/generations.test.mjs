@@ -5,6 +5,7 @@ import { act, GenerationPanel, h, mount, useWorkspaceApi } from './render.mjs'
 const base = '/api/generations'
 const queuePath = base + '/queue'
 const cancelAllPath = queuePath + '/cancel-all'
+const retryFailedPath = queuePath + '/retry-failed'
 const historyPath = '/api/songs/song/generations'
 const draft = { id: 'draft', revision: 2, song_id: 'song', generation_id: 'current' }
 
@@ -67,6 +68,288 @@ function setup(t, initial, options = {}) {
   })
   return { ...view, render, state, language }
 }
+
+test('batch retry across songs uses one account snapshot and follows only the mapped failed preview', async t => {
+  const failed = job('current', 'failed')
+  const { render, state, language, container, button } = setup(t, [failed, job('old', 'queued', 1)], { dirty: true })
+  state.account = () => ({ queued_count: 2, failed_count: 4, retryable_count: 3, queue_version: 17 })
+  await render()
+  assert.match(container.textContent, /4 failed · 3 to retry. Each new job reserves 5 credits/)
+  assert.ok(button('Retry all my failed jobs'))
+  await language('zh')
+  assert.match(container.textContent, /4 个失败任务，其中 3 个待重试。每个新任务冻结 5 积分/)
+  assert.ok(button('重试我的全部失败任务'))
+  await language('zh-Hant')
+  assert.match(container.textContent, /4 個失敗任務，其中 3 個待重試。每個新任務凍結 5 積分/)
+  const pending = Promise.withResolvers()
+  state.respond = () => pending.promise
+  await act(async () => {
+    const target = button('重試我的全部失敗任務')
+    target.emit('click')
+    target.emit('click')
+  })
+  assert.deepEqual(state.posts, [[retryFailedPath, { queue_version: 17 }]])
+  for (const [lang, pendingLabel, cancel, retry] of [
+    ['en', 'Retrying failed jobs…', 'Cancel all my queued jobs', 'Retry generation'],
+    ['zh', '正在批量重试…', '取消我的全部排队任务', '重试生成'],
+    ['zh-Hant', '正在批次重試…', '取消我的全部排隊任務', '重試生成'],
+  ]) {
+    await language(lang)
+    for (const label of [pendingLabel, cancel, retry]) assert.notEqual(button(label).getAttribute('disabled'), null)
+  }
+  state.account = () => ({ queued_count: 4, failed_count: 4, retryable_count: 1, queue_version: 18 })
+  state.rows = [job('same-revision', 'queued'), job('replacement', 'queued'), ...state.rows]
+    .map(row => ({ ...row, queue_version: 18 }))
+  await act(async () => pending.resolve({
+    retried_count: 2, skipped_count: 1, failed_count: 1, queue_version: 18,
+    retries: { current: 'replacement', another: 'elsewhere' },
+  }))
+  assert.deepEqual(state.streams.map(s => s.path), ['/api/jobs/replacement/events'])
+  assert.match(container.findAll('ARTICLE')[2].textContent, /失敗/)
+  assert.match(container.textContent, /已排隊 2 個，略過 1 個，排隊失敗 1 個。 請先核對可用積分/)
+  await language('zh')
+  assert.match(container.textContent, /已入队 2 个，跳过 1 个，入队失败 1 个。 请先核对可用积分/)
+  await language('en')
+  assert.match(container.textContent, /Queued 2 · Skipped 1 · Failed to queue 1\. Check your available credits/)
+  assert.equal(state.posts.length, 1)
+  assert.deepEqual(state.versions, [])
+})
+
+test('batch retry is available with no local history and hides fully superseded failures', async t => {
+  const { render, state, container, click } = setup(t, [], { noPreview: true })
+  state.account = () => ({ queued_count: 0, failed_count: 2, retryable_count: 3, queue_version: 2 })
+  await render()
+  assert.match(container.textContent, /Could not load your queue/)
+  assert.doesNotMatch(container.textContent, /Retry all my failed jobs/)
+  state.account = () => ({ queued_count: 0, failed_count: 2, retryable_count: 1, queue_version: 3 })
+  await click('Refresh queue')
+  state.respond = () => {
+    state.account = () => ({ queued_count: 1, failed_count: 2, retryable_count: 0, queue_version: 4 })
+    return { retried_count: 1, skipped_count: 1, failed_count: 0, queue_version: 4, retries: { old: 'fresh' } }
+  }
+  await click('Retry all my failed jobs')
+  assert.deepEqual(state.posts, [[retryFailedPath, { queue_version: 3 }]])
+  assert.deepEqual(state.streams, [])
+  assert.match(container.textContent, /Queued 1 · Skipped 1 · Failed to queue 0/)
+  assert.match(container.textContent, /All failed previews already have a newer attempt/)
+  assert.match(container.textContent, /No saved generations for this song yet/)
+  assert.doesNotMatch(container.textContent, /Retry all my failed jobs|Check your available credits/)
+})
+
+test('batch retry preserves unrelated streams on invalid receipts, lost replies and insufficient credits', async t => {
+  const { render, state, container, click } = setup(t, [job('current', 'running'), job('old', 'failed')])
+  state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 8 })
+  await render()
+  const stream = state.streams.at(-1)
+  for (const reply of [() => ({ retried_count: 1, failed_count: 0, skipped_count: 0,
+    queue_version: 8, retries: { old: 'wrong-version' } }), () => { throw new TypeError() }]) {
+    state.respond = reply
+    const reads = [state.historyReads, state.accountReads]
+    await click('Retry all my failed jobs')
+    assert.match(container.textContent, /Could not confirm retries/)
+    assert.doesNotMatch(container.textContent, /Skipped|Failed to queue/)
+    assert.ok(state.historyReads > reads[0] && state.accountReads > reads[1])
+  }
+  state.respond = () => ({ retried_count: 0, failed_count: 1, skipped_count: 0, queue_version: 8, retries: {} })
+  await click('Retry all my failed jobs')
+  assert.match(container.textContent, /Queued 0 · Skipped 0 · Failed to queue 1/)
+  assert.doesNotMatch(container.textContent, /Could not confirm retries/)
+  assert.equal(stream.signal.aborted, false)
+  assert.equal(state.streams.at(-1), stream)
+  assert.equal(state.posts.length, 3)
+})
+
+test('batch retry waits for confirmed history after a read failure without replaying the POST', async t => {
+  const { render, state, container, click } = setup(t, [job('current', 'failed')])
+  state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 1 })
+  await render()
+  state.respond = () => {
+    state.historyError = true
+    state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 0, queue_version: 3 })
+    return { retried_count: 1, failed_count: 0, skipped_count: 0, queue_version: 2, retries: { current: 'next' } }
+  }
+  await click('Retry all my failed jobs')
+  assert.match(container.textContent, /Waiting for the new preview/)
+  assert.match(container.textContent, /Queued 1 · Skipped 0 · Failed to queue 0/)
+  assert.match(container.textContent, /Retry history/)
+  assert.deepEqual(state.streams, [])
+  state.historyError = false
+  state.rows.unshift({ ...job('next', 'succeeded'), queue_version: 3, version_number: 7, cost_credits: 5 })
+  await click('Retry history')
+  assert.match(container.textContent, /V7 saved/)
+  assert.doesNotMatch(container.textContent, /Waiting for the new preview/)
+  assert.deepEqual(state.versions, [7])
+  assert.equal(state.posts.length, 1)
+})
+
+test('batch retry updates the version tree for an immediate success without replacing an unrelated preview', async t => {
+  const { render, state, click, container } = setup(t, [job('current', 'running'), job('old', 'failed', 1)])
+  state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 3 })
+  await render()
+  const stream = state.streams.at(-1)
+  state.respond = () => {
+    state.rows.unshift({ ...job('fresh', 'succeeded', 1), queue_version: 5, version_number: 8 })
+    state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 0, queue_version: 5 })
+    return { retried_count: 1, failed_count: 0, skipped_count: 0, queue_version: 4, retries: { old: 'fresh' } }
+  }
+  await click('Retry all my failed jobs')
+  await click('Refresh queue')
+  assert.doesNotMatch(container.textContent, /Retry history/)
+  assert.deepEqual(state.versions, [8])
+  assert.equal(state.streams.at(-1), stream)
+  assert.equal(stream.signal.aborted, false)
+})
+
+test('batch retry rejects an existing success even when its revision and refreshed queue version match', async t => {
+  const unrelated = { ...job('unrelated', 'succeeded'), version_number: 9 }
+  const { render, state, click, container } = setup(t, [job('current', 'failed'), unrelated])
+  state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 1 })
+  await render()
+  state.respond = () => {
+    state.rows = state.rows.map(row => ({ ...row, queue_version: 2 }))
+    state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 0, queue_version: 2 })
+    return { retried_count: 1, failed_count: 0, skipped_count: 0, queue_version: 2,
+      retries: { current: 'unrelated' } }
+  }
+  await click('Retry all my failed jobs')
+  assert.deepEqual(state.versions, [])
+  assert.match(container.textContent, /Could not confirm retries/)
+  assert.doesNotMatch(container.textContent, /V9 saved|Waiting for the new preview|Queued 1 · Skipped/)
+  assert.deepEqual(state.streams, [])
+  assert.deepEqual(state.posts, [[retryFailedPath, { queue_version: 1 }]])
+})
+
+test('batch retry requires the open failed source in refreshed history before switching streams', async t => {
+  const { render, state, click, container } = setup(t, [job('current', 'failed')])
+  state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 1 })
+  await render()
+  state.respond = () => {
+    state.rows = [{ ...job('next', 'queued'), queue_version: 2 }]
+    state.account = () => ({ queued_count: 1, failed_count: 1, retryable_count: 0, queue_version: 2 })
+    return { retried_count: 1, failed_count: 0, skipped_count: 0, queue_version: 2, retries: { current: 'next' } }
+  }
+  await click('Retry all my failed jobs')
+  assert.deepEqual(state.streams, [])
+  assert.match(container.textContent, /Retry history/)
+  assert.doesNotMatch(container.textContent, /Queue position/)
+  state.rows.push({ ...job('current', 'failed'), queue_version: 2 })
+  await click('Retry history')
+  assert.doesNotMatch(container.textContent, /Retry history|Waiting for the new preview/)
+  assert.deepEqual(state.streams.map(stream => stream.path), ['/api/jobs/next/events'])
+  assert.deepEqual(state.versions, [])
+  assert.equal(state.posts.length, 1)
+})
+
+test('batch retry rejects a new success without a matching failed source in this song', async t => {
+  const { render, state, click, container } = setup(t, [job('current', 'running')])
+  state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 1 })
+  await render()
+  const original = state.streams.at(-1)
+  state.respond = () => {
+    state.rows.unshift({ ...job('fresh', 'succeeded'), queue_version: 2, version_number: 10 })
+    state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 0, queue_version: 2 })
+    return { retried_count: 1, failed_count: 0, skipped_count: 0, queue_version: 2, retries: { missing: 'fresh' } }
+  }
+  await click('Retry all my failed jobs')
+  assert.deepEqual(state.versions, [])
+  assert.match(container.textContent, /Retry history/)
+  assert.equal(state.streams.at(-1), original)
+  assert.equal(original.signal.aborted, false)
+  assert.equal(state.posts.length, 1)
+})
+
+test('batch retry waits for every known local pair before applying a mixed receipt', async t => {
+  const { render, state, click, container } = setup(t, [job('current', 'failed'), job('older', 'failed', 1)])
+  state.account = () => ({ queued_count: 0, failed_count: 2, retryable_count: 2, queue_version: 1 })
+  await render()
+  state.respond = () => {
+    state.rows = [
+      { ...job('fresh', 'succeeded'), queue_version: 2, version_number: 11 },
+      { ...job('current', 'failed'), queue_version: 2 },
+    ]
+    state.account = () => ({ queued_count: 1, failed_count: 2, retryable_count: 0, queue_version: 2 })
+    return { retried_count: 2, failed_count: 0, skipped_count: 0, queue_version: 2,
+      retries: { current: 'fresh', older: 'older-next' } }
+  }
+  await click('Retry all my failed jobs')
+  assert.deepEqual(state.versions, [])
+  assert.match(container.textContent, /Retry history/)
+  assert.doesNotMatch(container.textContent, /V11 saved/)
+  state.rows.push(
+    { ...job('older-next', 'queued', 1), queue_version: 2 },
+    { ...job('older', 'failed', 1), queue_version: 2 },
+  )
+  await click('Retry history')
+  assert.deepEqual(state.versions, [11])
+  assert.doesNotMatch(container.textContent, /Retry history/)
+  assert.equal(state.posts.length, 1)
+})
+
+test('batch retry rejects a stale replacement row and pauses explicit replay until history catches up', async t => {
+  const { render, state, click, button, container } = setup(t, [job('current', 'failed')])
+  state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 3 })
+  await render()
+  state.respond = () => {
+    state.rows.unshift({ ...job('next', 'queued'), queue_version: 3 })
+    state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 0, queue_version: 5 })
+    return { retried_count: 1, failed_count: 0, skipped_count: 0, queue_version: 4, retries: { current: 'next' } }
+  }
+  await click('Retry all my failed jobs')
+  assert.match(container.textContent, /Waiting for the new preview/)
+  assert.doesNotMatch(container.textContent, /Queue position/)
+  assert.notEqual(button('Retry generation').getAttribute('disabled'), null)
+  assert.deepEqual(state.streams, [])
+  state.rows[0] = { ...job('next', 'running'), queue_version: 5 }
+  await click('Retry history')
+  assert.doesNotMatch(container.textContent, /Waiting for the new preview/)
+  assert.equal(state.streams.at(-1).path, '/api/jobs/next/events')
+  assert.equal(state.posts.length, 1)
+})
+
+test('batch retry follows a failure observed by the account before the open stream', async t => {
+  const { render, state, click, container } = setup(t, [job('current', 'running')])
+  state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 5 })
+  await render()
+  const original = state.streams.at(-1)
+  state.respond = () => {
+    state.rows = [job('replacement', 'queued'), job('current', 'failed')].map(row => ({ ...row, queue_version: 6 }))
+    state.account = () => ({ queued_count: 1, failed_count: 1, retryable_count: 0, queue_version: 6 })
+    return { retried_count: 1, failed_count: 0, skipped_count: 0, queue_version: 6,
+      retries: { current: 'replacement' } }
+  }
+  await click('Retry all my failed jobs')
+  assert.ok(original.signal.aborted)
+  assert.equal(state.streams.at(-1).path, '/api/jobs/replacement/events')
+  assert.doesNotMatch(container.textContent, /could not be loaded|Waiting for the new preview/)
+  assert.equal(state.posts.length, 1)
+})
+
+test('batch retry on a stale version refreshes both views and never resends automatically', async t => {
+  const { render, container, click } = mount(t)
+  const posts = []
+  let queue = { queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 4 }
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === historyPath) return Response.json(posts.length ? [job('new-failure', 'failed')] : [])
+    if (path === queuePath) return Response.json(queue)
+    assert.equal(path, retryFailedPath)
+    assert.equal(options.method, 'POST')
+    assert.equal(options.headers['content-type'], 'application/json')
+    posts.push(JSON.parse(options.body))
+    queue = { ...queue, failed_count: 2, retryable_count: 2, queue_version: 5 }
+    return Response.json({ error: { code: 'generation_queue_conflict' } }, { status: 409 })
+  })
+  function Workspace() {
+    const api = useWorkspaceApi({ session: {}, setSession: () => {} })
+    return h(GenerationPanel, { api, draft: { ...draft, generation_id: null }, dirty: false, onVersion: assert.fail })
+  }
+  await render(h(Workspace))
+  await click('Retry all my failed jobs')
+  assert.deepEqual(posts, [{ queue_version: 4 }])
+  assert.match(container.textContent, /The queue changed/)
+  assert.match(container.textContent, /2 failed · 2 to retry/)
+  assert.equal(container.findAll('ARTICLE').length, 1)
+  assert.doesNotMatch(container.textContent, /Skipped|Failed to queue|Could not confirm retries/)
+})
 
 test('cancel all uses the account version once, reconciles the preview and localizes actual ledger totals', async t => {
   const current = job('current', 'queued')

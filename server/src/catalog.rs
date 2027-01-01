@@ -24,7 +24,7 @@ use quya_server::{
     },
     generations::{
         CancelQueuedGenerations, Generation, GenerationHistory, GenerationQueue, QueueCancellation,
-        QueueMove, ReorderGeneration, SubmitGeneration,
+        QueueMove, QueueRetry, ReorderGeneration, RetryFailedGenerations, SubmitGeneration,
     },
     repository::Workspace,
 };
@@ -546,7 +546,7 @@ impl Modify for BearerAuth {
         version_tree, search_versions, set_tags, set_favorite, set_release, set_rating,
         blind_results, record_blind_result, clear_blind_results,
         drafts::list, drafts::detail, drafts::save, drafts::reuse, drafts::release_sheet, drafts::lyric_pair,
-        generations::submit, generations::queue, generations::cancel_all, generations::cancel,
+        generations::submit, generations::queue, generations::cancel_all, generations::retry_failed, generations::cancel,
         generations::reorder, generations::replay, generations::history,
         generations::detail, generations::audio,
         credit_balance, credit_ledger, job_events, inspirations::list, inspirations::create,
@@ -555,7 +555,7 @@ impl Modify for BearerAuth {
     components(schemas(CreateProject, CreateSong, NewVersion, Project, Song, SongVersion,
         VersionNode, VersionSearch, SetVersionTags, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,
         CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, Generation, GenerationHistory, ReorderGeneration, QueueMove, SubmitGeneration,
-        GenerationQueue, CancelQueuedGenerations, QueueCancellation)),
+        GenerationQueue, CancelQueuedGenerations, QueueCancellation, RetryFailedGenerations, QueueRetry)),
     modifiers(&BearerAuth, &InspirationPatchSchema)
 )]
 pub(super) struct CatalogDoc;
