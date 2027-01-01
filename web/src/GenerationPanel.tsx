@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import { ProfileAccount, ProfilePicker, useProviderProfiles } from './ProviderProfiles'
 import { AudioPreview } from './AudioPreview'
 import { Load, useAction } from './WorkspaceApi'
@@ -864,36 +864,78 @@ function QueueHint({ job, lang, paused, ready, showLast }: {
 
 const historyFilters = ['all', ...generationStatuses] as const
 
+function historySearchText(text: string) {
+  // Lowercase ẞ to ß first, then uppercase both forms to SS and both σ and ς to Σ.
+  return text.toLowerCase().toUpperCase()
+}
+
+// The preview prompt contains the musical direction. History omits lyrics.
+// Search individual text fields so metadata and JSON keys cannot match.
+function historyMatch({ title, prompt, direction }: GenerationHistory['params'], keyword: string) {
+  const matches = (value: unknown): value is string => typeof value === 'string' && historySearchText(value).includes(keyword)
+  const direct = [title, prompt].find(matches)
+  if (direct || !direction || typeof direction !== 'object' || Array.isArray(direction)) return direct
+  const music = direction as Record<string, unknown>
+  return [music.title, music.prompt, music.genre, music.mood, music.vocals, music.perspective].find(matches)
+    ?? (Array.isArray(music.instruments) ? music.instruments.find(matches) : undefined)
+}
+
 function HistoryItems({ history, current, lang, receipt, queueVersion, paused, busy, pending, execute }: {
   history: GenerationHistory[], current?: Generation, lang: GenerationHistoryLanguage, receipt?: QueueRetry,
   queueVersion: number, paused: boolean, busy: boolean, pending?: Command, execute: (action: Command) => void
 }) {
   const copy = generationHistoryCopy[lang]
+  const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<typeof historyFilters[number]>('all')
-  const counts = { all: history.length, queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 }
-  const visible: GenerationHistory[] = []
+  const search = useRef<HTMLInputElement>(null)
+  const resultsId = useId()
+  const keyword = historySearchText(query.trim())
+  const counts = { all: 0, queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 }
+  const visible: { item: GenerationHistory, match?: string }[] = []
   for (const row of history) {
+    const match = keyword ? historyMatch(row.params, keyword) : undefined
+    if (keyword && !match) continue
     // Live progress can be ahead of the song snapshot. Count the same status we display.
-    const item = current?.id === row.id ? { ...row, ...current } : row
+    const item = current?.id === row.id ? { ...row, ...current, params: row.params } : row
+    counts.all++
     counts[item.status]++
-    if (filter === 'all' || filter === item.status) visible.push(item)
+    if (filter === 'all' || filter === item.status) visible.push({ item, match })
   }
+  const emptyMessage = !history.length ? copy.empty : !keyword ? copy.noMatches
+    : counts.all ? copy.noMatchesInStatus : copy.noHistoryMatches
   return (
     <section className="generation-history" aria-label={copy.title}>
       <h3>{copy.title}</h3>
+      <div className="history-search" role="search" aria-label={copy.searchHistory}>
+        <label>{copy.searchHistory}
+          <input type="search" ref={search} value={query} autoComplete="off" aria-describedby={resultsId}
+            onChange={event => setQuery(event.currentTarget.value)}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.preventDefault()
+            }} />
+        </label>
+        <button type="button" className="secondary-button" disabled={!query}
+          onClick={() => {
+            setQuery('')
+            search.current?.focus()
+          }}>{copy.clearHistorySearch}</button>
+      </div>
       <fieldset className="generation-history-filters">
         <legend>{copy.filterStatus}</legend>
         <div>
           {historyFilters.map(status => (
             <button key={status} type="button" className="secondary-button"
-              aria-pressed={filter === status} onClick={() => setFilter(status)}>
+              aria-pressed={filter === status} aria-describedby={resultsId} onClick={() => setFilter(status)}>
               {status === 'all' ? copy.allStatuses : generationHistoryStatus(status, lang)} ({counts[status]})
             </button>
           ))}
         </div>
       </fieldset>
-      {!visible.length && <p role="status">{history.length ? copy.noMatches : copy.empty}</p>}
-      {visible.map(item => {
+      <p id={resultsId} className="history-results" role="status">
+        {copy.matchingJobs} · {visible.length} / {history.length}
+        {!visible.length && ' · ' + emptyMessage}
+      </p>
+      {visible.map(({ item, match }) => {
         const ready = positionReady(item, queueVersion)
         const kind = item.status === 'queued' ? 'cancel' : item.status === 'failed' ? 'retry' : 'replay'
         const working = pending?.id === item.id && pending.kind === kind
@@ -908,6 +950,7 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
               <strong>{copy.revision} {item.revision}</strong>
               <span>{paused && item.status === 'queued' ? copy.pausedJob : generationHistoryStatus(item.status, lang)}</span>
             </div>
+            {match && <p>{match}</p>}
             <QueueHint job={item} lang={lang} paused={paused} ready={ready} />
             <p>{copy[item.mock ? 'simulation' : 'unavailable']}
               {item.mock && ` · ${profileName(item, lang)}`} · {new Date(item.created_at).toLocaleString(lang)}

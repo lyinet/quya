@@ -113,6 +113,260 @@ function changeLanguage(container, value) {
   })
 }
 
+function historySearch(container) {
+  const input = container.findAll('INPUT').find(node => node.type === 'search' &&
+    node.closest('SECTION')?.getAttribute('class') === 'generation-history')
+  assert.ok(input, 'Missing generation history search')
+  return input
+}
+
+function searchHistory(container, value) {
+  return act(async () => {
+    const input = historySearch(container)
+    input.value = value
+    input.emit('input')
+  })
+}
+
+function historyResults(container) {
+  const id = historySearch(container).getAttribute('aria-describedby')
+  const status = container.findAll('P').find(node => node.getAttribute('id') === id)
+  assert.equal(status?.getAttribute('role'), 'status')
+  return status.textContent
+}
+
+test('history search matches title and prompt substrings once per job, excluding unrelated metadata', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const rows = [
+    { ...job('new', 'failed', 5), params: { direction: {
+      title: 'Blue Moon', genre: 'Jazz', mood: 'Moonlit', instruments: ['銅管'], vocals: 'Alto', perspective: 'First person',
+    } } },
+    { ...job('done', 'succeeded', 4), params: { prompt: 'A mOOn over [雪]', title: 'Orbit' } },
+    { ...job('old', 'failed', 3), params: { direction: { title: '雨夜', prompt: 'Moon rise' } } },
+    { ...job('moon', 'failed', 2), params: { provider_profile_name: 'Moon', direction: { extra: 'Moon' } } },
+    { ...job('bad', 'cancelled', 1), params: { title: 123, prompt: ['Moon'], direction: null } },
+  ]
+  const { render, container, state, click, button } = setup(t, rows, { noPreview: true })
+  state.account = () => ({ queued_count: 3, failed_count: 3, retryable_count: 2, queue_version: 1 })
+  await render()
+  const reads = [state.historyReads, state.accountReads]
+  const input = historySearch(container)
+  assert.equal(input.closest('LABEL').textContent, 'Search history by title or prompt')
+  assert.equal(input.value, '')
+  assert.notEqual(button('Clear history search').getAttribute('disabled'), null)
+  assert.equal(input.emit('keydown', { key: 'Enter' }).defaultPrevented, true)
+  assert.ok(!input.emit('keydown', { key: 'Enter', isComposing: true }).defaultPrevented)
+  await searchCopies(container, 'independent')
+  await searchHistory(container, '  oON  ')
+  assert.equal(historyResults(container), 'Matching jobs · 3 / 5')
+  assert.deepEqual(container.findAll('ARTICLE').map(row => row.findAll('P')[0].textContent),
+    ['Blue Moon', 'A mOOn over [雪]', 'Moon rise'])
+  assert.equal(button('All (3)').getAttribute('aria-pressed'), 'true')
+  await click('Failed (2)')
+  assert.equal(historyResults(container), 'Matching jobs · 2 / 5')
+  assert.deepEqual(container.findAll('ARTICLE').map(row => row.findAll('STRONG')[0].textContent),
+    ['Revision 5', 'Revision 3'])
+  assert.equal(button('Completed (1)').getAttribute('aria-pressed'), 'false')
+  assert.equal(button('Cancel all my queued jobs').getAttribute('disabled'), null)
+  assert.equal(button('Retry all my failed jobs').getAttribute('disabled'), null)
+  await click('Clear history search')
+  assert.equal(input.ownerDocument.activeElement, input)
+  assert.equal(input.value, '')
+  assert.equal(copySearch(container).value, 'independent')
+  assert.equal(button('Failed (3)').getAttribute('aria-pressed'), 'true')
+  assert.equal(historyResults(container), 'Matching jobs · 3 / 5')
+  await click('All (5)')
+  for (const [term, count] of [
+    ['雨', 1], ['[雪]', 1], ['銅', 1], ['orbit', 1], ['nLiT', 1], ['jazz', 1], ['ALTO', 1], ['person', 1],
+    ['.*', 0], ['123', 0], ['[object Object]', 0], ['moonlit 銅', 0], ['   ', 5],
+  ]) {
+    await searchHistory(container, term)
+    assert.equal(container.findAll('ARTICLE').length, count, term)
+  }
+  assert.deepEqual([state.historyReads, state.accountReads], reads)
+  assert.deepEqual(state.posts, [])
+})
+
+test('history search matches a final sigma and expanded uppercase letters in literal substrings', async t => {
+  const rows = [
+    { ...job('title', 'failed', 2), params: { direction: { title: 'Straße · ΦΩΣ' } } },
+    { ...job('prompt', 'cancelled', 1), params: { prompt: 'STRAẞE · ήχος της πόλης' } },
+  ]
+  const { render, container, click, state } = setup(t, rows, { noPreview: true })
+  await render()
+  for (const term of ['Σ', 'σ', 'ς', 'STRASSE', 'rasse', 'Straße', 'Straẞe']) {
+    await searchHistory(container, term)
+    assert.equal(historyResults(container), 'Matching jobs · 2 / 2', term)
+  }
+  await click('Failed (1)')
+  await searchHistory(container, 'ωσ')
+  assert.equal(historyResults(container), 'Matching jobs · 1 / 2')
+  assert.equal(container.findAll('ARTICLE')[0].findAll('P')[0].textContent, 'Straße · ΦΩΣ')
+  await searchHistory(container, 'Σ ΤΗΣ')
+  assert.equal(container.findAll('ARTICLE').length, 0)
+  await click('Cancelled (1)')
+  assert.equal(container.findAll('ARTICLE')[0].findAll('P')[0].textContent, 'STRAẞE · ήχος της πόλης')
+  assert.deepEqual(state.posts, [])
+})
+
+test('history search distinguishes empty history, no keyword hits and no hits in the selected status in all languages', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, click, container, language, button } = setup(t, [], { noPreview: true })
+  state.account = () => ({ queued_count: 2, queue_version: 1 })
+  await render()
+  await searchHistory(container, 'Echo')
+  await click('Failed (0)')
+  const languages = [
+    ['en', 'Search history by title or prompt', 'Clear history search', 'Matching jobs', 'Failed',
+      'No saved generations for this song yet.', 'No jobs match your search.', 'No matching jobs have this status.'],
+    ['zh', '按标题或提示词搜索历史', '清空历史搜索', '匹配任务', '失败',
+      '这首歌还没有保存的生成任务。', '没有匹配搜索词的任务。', '此状态下没有匹配的任务。'],
+    ['zh-TW', '依標題或提示詞搜尋歷史', '清除歷史搜尋', '符合的任務', '失敗',
+      '這首歌還沒有保存的生成任務。', '沒有符合搜尋詞的任務。', '此狀態下沒有符合的任務。'],
+  ]
+  for (const [lang, label, clear, count, , empty] of languages) {
+    await language(lang)
+    assert.equal(historySearch(container).closest('LABEL').textContent, label)
+    assert.equal(historySearch(container).value, 'Echo')
+    assert.equal(historyResults(container), count + ' · 0 / 0 · ' + empty)
+    assert.equal(button(clear).getAttribute('disabled'), null)
+  }
+  state.rows = [{ ...job('other', 'queued'), params: { direction: { title: 'Echo' } } }, job('older', 'failed', 1)]
+  await act(async () => t.mock.timers.tick(2000))
+  for (const [lang, , clear, count, failed, , noHits, wrongStatus] of languages) {
+    await language(lang)
+    assert.equal(button(failed + ' (0)').getAttribute('aria-pressed'), 'true')
+    assert.ok(historyResults(container).startsWith(count + ' · 0 / 2 · ' + wrongStatus))
+    await searchHistory(container, 'missing')
+    assert.equal(historyResults(container), count + ' · 0 / 2 · ' + noHits)
+    await click(clear)
+    assert.equal(button(failed + ' (1)').getAttribute('aria-pressed'), 'true')
+    assert.equal(historyResults(container), count + ' · 1 / 2')
+    await searchHistory(container, 'Echo')
+  }
+  assert.deepEqual(state.posts, [])
+})
+
+test('history search keeps the latest query and confirmed rows through superseded and failed polls', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const old = { ...job('old', 'queued', 1), params: { title: 'Morning' } }
+  const { render, state, container, click, button } = setup(t, [old], { noPreview: true })
+  await render()
+  await searchHistory(container, 'morning')
+  await click('Queued (1)')
+  const delayed = Promise.withResolvers()
+  let oldSignal
+  state.history = signal => { oldSignal = signal; return delayed.promise }
+  await act(async () => t.mock.timers.tick(2000))
+  await searchHistory(container, 'night')
+  state.history = undefined
+  state.rows = [{ ...job('new', 'queued'), params: { prompt: 'Midnight' } }, old]
+  await act(async () => globalThis.document.emit('visibilitychange'))
+  assert.equal(oldSignal.aborted, true)
+  assert.equal(historyResults(container), 'Matching jobs · 1 / 2')
+  await act(async () => delayed.resolve([old]))
+  state.historyError = true
+  await act(async () => t.mock.timers.tick(2000))
+  assert.ok(button('Retry history'))
+  assert.equal(historySearch(container).value, 'night')
+  assert.equal(historyResults(container), 'Matching jobs · 1 / 2')
+  assert.equal(button('Queued (1)').getAttribute('aria-pressed'), 'true')
+  assert.match(container.findAll('ARTICLE')[0].textContent, /Midnight/)
+  state.historyError = false
+  await click('Clear history search')
+  await click('Retry history')
+  assert.equal(historyResults(container), 'Matching jobs · 2 / 2')
+  assert.deepEqual(state.posts, [])
+})
+
+test('history search leaves no-key simulated submissions and live progress independent of hidden rows', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, container, click, button } = setup(t, [], { tree: true })
+  state.nodes = []
+  const row = { ...job('new', 'queued'), mock_reason: 'missing_key', params: { direction: { title: 'Dawn' } } }
+  state.respond = () => { state.rows = [row]; return row }
+  await render()
+  await searchHistory(container, 'night')
+  const input = historySearch(container)
+  assert.ok(input.closest('FORM'))
+  assert.equal(input.emit('keydown', { key: 'Enter' }).defaultPrevented, true)
+  assert.equal(button('Clear history search').getAttribute('type'), 'button')
+  await click('Queued (0)')
+  assert.deepEqual(state.posts, [])
+  await click('Generate preview')
+  assert.match(container.textContent, /Simulated provider · No provider key is configured/)
+  assert.equal(container.findAll('ARTICLE').length, 0)
+  assert.equal(button('All (0)').getAttribute('aria-pressed'), 'false')
+  const stream = state.streams.at(-1)
+  assert.equal(stream.path, '/api/jobs/new/events')
+  await searchHistory(container, 'DAW')
+  assert.equal(historyResults(container), 'Matching jobs · 1 / 1')
+  const pending = Promise.withResolvers()
+  state.history = () => pending.promise
+  await act(async () => stream.send({ job_id: 'new', status: 'running', attempts: 1 }))
+  assert.equal(button('Queued (0)').getAttribute('aria-pressed'), 'true')
+  assert.equal(container.findAll('ARTICLE').length, 0)
+  await click('Generating (1)')
+  await searchHistory(container, 'night')
+  await act(async () => pending.resolve([{ ...row, status: 'running', attempts: 1 }]))
+  assert.equal(historySearch(container).value, 'night')
+  assert.equal(button('Generating (0)').getAttribute('aria-pressed'), 'true')
+  await click('Clear history search')
+  assert.equal(button('Generating (1)').getAttribute('aria-pressed'), 'true')
+  assert.equal(stream.signal.aborted, false)
+  const reads = state.treeReads
+  await searchHistory(container, 'night')
+  state.history = undefined
+  state.rows = [{ ...row, status: 'succeeded', attempts: 1, version_number: 2, version_id: 'child',
+    queue_position: null, estimated_wait_seconds: null, queue_version: 2, cost_credits: 5 }]
+  await act(async () => stream.send({ job_id: 'new', status: 'succeeded', attempts: 1 }))
+  assert.match(container.textContent, /V2 saved · 5 credits charged/)
+  assert.equal(state.treeReads, reads + 1)
+  assert.equal(historySearch(container).value, 'night')
+  assert.equal(container.findAll('ARTICLE').length, 0)
+  await click('Clear history search')
+  assert.equal(button('Generating (0)').getAttribute('aria-pressed'), 'true')
+  await click('Completed (1)')
+  assert.equal(container.findAll('ARTICLE').length, 1)
+  assert.deepEqual(state.posts, [[base, { draft_id: draft.id, revision: 2, provider_profile: 'balanced' }]])
+})
+
+test('history search resets on reopening the same preview across accounts and ignores a late detail', async t => {
+  const options = { accountId: 'a' }
+  const initial = { ...job('current', 'failed'), params: { direction: { title: 'Before' } } }
+  const { render, state, container, button, click } = setup(t, [initial], options)
+  await render()
+  await searchHistory(container, 'before')
+  await click('Failed (1)')
+  const pending = Promise.withResolvers()
+  let oldSignal
+  options.accountId = 'b'
+  state.detail = (_, signal) => { oldSignal = signal; return pending.promise }
+  await render()
+  assert.match(container.textContent, /Loading preview/)
+  assert.doesNotMatch(container.textContent, /Before|Matching jobs/)
+  options.accountId = 'a'
+  state.rows = [{ ...job('current', 'cancelled'), params: { direction: { title: 'After' } } }]
+  state.detail = () => job('current', 'cancelled')
+  await render()
+  assert.equal(oldSignal.aborted, true)
+  assert.equal(historySearch(container).value, '')
+  assert.equal(button('All (1)').getAttribute('aria-pressed'), 'true')
+  await searchHistory(container, 'aft')
+  await click('Cancelled (1)')
+  const reads = state.historyReads
+  await act(async () => pending.resolve(initial))
+  assert.equal(state.historyReads, reads)
+  assert.equal(historySearch(container).value, 'aft')
+  assert.equal(historyResults(container), 'Matching jobs · 1 / 1')
+  assert.equal(button('Cancelled (1)').getAttribute('aria-pressed'), 'true')
+  const article = container.findAll('ARTICLE')[0]
+  assert.equal(article.findAll('P')[0].textContent, 'After')
+  assert.match(article.findAll('PRE')[0].textContent, /After/)
+  assert.doesNotMatch(container.textContent, /Before/)
+  assert.deepEqual(state.posts, [])
+})
+
 test('history filters count all five statuses for this song and only change the visible rows', async t => {
   const rows = [
     job('newest', 'failed', 6), job('waiting', 'queued', 5), job('active', 'running', 4),
@@ -288,12 +542,13 @@ test('history filters handle repeated clicks and rapid changes without refetchin
   assert.deepEqual(state.posts, [])
 })
 
-test('history filters discard previous account rows, counts and selection while loading the next account', async t => {
+test('history filters and history search discard previous account rows, counts and selection on switch', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const options = { accountId: 'account-a', noPreview: true }
-  const rows = [job('first', 'failed', 9), job('active', 'running', 8)]
+  const rows = [{ ...job('first', 'failed', 9), params: { title: 'Previous' } }, job('active', 'running', 8)]
   const { render, state, container, click, button } = setup(t, rows, options)
   await render()
+  await searchHistory(container, 'previous')
   await click('Failed (1)')
   const stale = Promise.withResolvers()
   let oldSignal
@@ -307,8 +562,14 @@ test('history filters discard previous account rows, counts and selection while 
   assert.equal(oldSignal.aborted, true)
   assert.match(container.textContent, /Loading generation history/)
   assert.doesNotMatch(container.textContent, /Revision 9|Failed \(1\)|All \(0\)|No jobs match/)
-  await act(async () => pending.resolve([job('second', 'cancelled', 3)]))
+  assert.doesNotMatch(container.textContent, /Previous|Matching jobs/)
+  await act(async () => pending.resolve([{ ...job('first', 'cancelled', 3), params: { title: 'Current' } }]))
+  assert.equal(historySearch(container).value, '')
+  assert.equal(historyResults(container), 'Matching jobs · 1 / 1')
+  await searchHistory(container, 'current')
   await act(async () => stale.resolve(rows))
+  assert.equal(historySearch(container).value, 'current')
+  assert.equal(historyResults(container), 'Matching jobs · 1 / 1')
   assert.equal(button('All (1)').getAttribute('aria-pressed'), 'true')
   assert.equal(button('Failed (0)').getAttribute('aria-pressed'), 'false')
   assert.match(container.findAll('ARTICLE')[0].textContent, /Revision 3/)

@@ -178,6 +178,9 @@ export function generationLanguage(value: string): GenerationHistoryLanguage {
 const historyTranslations = {
   en: {
     language: 'Queue and history language', name: 'English', title: 'Generation history',
+    searchHistory: 'Search history by title or prompt', clearHistorySearch: 'Clear history search',
+    matchingJobs: 'Matching jobs', noHistoryMatches: 'No jobs match your search.',
+    noMatchesInStatus: 'No matching jobs have this status. Choose “All” to see the search results.',
     filterStatus: 'Filter this song’s jobs by status', allStatuses: 'All',
     noMatches: 'No jobs match this status. Choose “All” to see every job for this song.',
     empty: 'No saved generations for this song yet.',
@@ -275,6 +278,9 @@ const historyTranslations = {
   },
   zh: {
     language: '队列与生成历史语言', name: '简体中文', title: '生成历史',
+    searchHistory: '按标题或提示词搜索历史', clearHistorySearch: '清空历史搜索',
+    matchingJobs: '匹配任务', noHistoryMatches: '没有匹配搜索词的任务。',
+    noMatchesInStatus: '此状态下没有匹配的任务。选择「全部」可查看所有搜索结果。',
     filterStatus: '按状态筛选这首歌的任务', allStatuses: '全部',
     noMatches: '没有符合此状态的任务。选择「全部」可查看这首歌的所有任务。',
     empty: '这首歌还没有保存的生成任务。',
@@ -370,6 +376,9 @@ const historyTranslations = {
   },
   'zh-Hant': {
     language: '佇列與生成歷史語言', name: '繁體中文', title: '生成歷史',
+    searchHistory: '依標題或提示詞搜尋歷史', clearHistorySearch: '清除歷史搜尋',
+    matchingJobs: '符合的任務', noHistoryMatches: '沒有符合搜尋詞的任務。',
+    noMatchesInStatus: '此狀態下沒有符合的任務。選取「全部」可查看所有搜尋結果。',
     filterStatus: '依狀態篩選這首歌的任務', allStatuses: '全部',
     noMatches: '沒有符合此狀態的任務。選取「全部」可查看這首歌的所有任務。',
     empty: '這首歌還沒有保存的生成任務。',

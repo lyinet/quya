@@ -1420,11 +1420,11 @@ Migration `0022_provider_profile_defaults.sql` starts existing accounts without 
 
 ### S41 · Generation history filters / 生成历史筛选 / 生成歷史篩選
 
-**Generation history** opens with **All** selected. Each status shows a count for your current song, including zero. Select a status to see matching jobs in their original order. Jobs waiting in a paused queue still count as **Queued**. If no jobs match, choose **All** to return to the full list.
+**Generation history** opens with **All** selected. Each status shows a count for your current song, including zero. Select a status to see matching jobs in their original order. Jobs waiting in a paused queue still count as **Queued**. Choosing **All** removes the status filter and keeps any [search](#s45).
 
-「生成历史」默认选中「全部」。每种状态都显示你在这首歌中的任务数，包括零。选择状态后，符合条件的任务按原顺序显示。队列暂停时，等待中的任务仍计入「排队中」。没有匹配任务时，选择「全部」可恢复完整列表。
+「生成历史」默认选中「全部」。每种状态都显示你在这首歌中的任务数，包括零。选择状态后，符合条件的任务按原顺序显示。队列暂停时，等待中的任务仍计入「排队中」。选择「全部」会解除状态筛选并保留[搜索词](#s45)。
 
-「生成歷史」預設選取「全部」。每種狀態都會顯示你在這首歌中的任務數，包含零。選取狀態後，符合條件的任務會依原順序顯示。佇列暫停時，等待中的任務仍計入「排隊中」。沒有符合條件的任務時，選取「全部」可回到完整清單。
+「生成歷史」預設選取「全部」。每種狀態都會顯示你在這首歌中的任務數，包含零。選取狀態後，符合條件的任務會依原順序顯示。佇列暫停時，等待中的任務仍計入「排隊中」。選取「全部」會解除狀態篩選並保留[搜尋詞](#s45)。
 
 The browser uses the signed-in account’s `GET /api/songs/{song_id}/generations` response and applies live progress to the matching job before counting and filtering. Only a complete HTTP 200 response can replace the list. A job waiting to retry returns to **Generating** when a new attempt starts. Switching filters sends no request. Bulk cancellation and retry still cover eligible jobs across all your songs.
 
@@ -1485,3 +1485,19 @@ The picker sorts matches and copies outside the results separately. You can swit
 匹配结果与结果外保留的副本分别排序。账号还没有副本或没有匹配项时也能切换排序。排序不发送请求，不改变计数、内置档位、默认标记、当前选择或提交档位。清空搜索或筛选会保留排序，切换账号会重置排序。
 
 符合條件的副本與結果外保留的副本分別排序。帳號尚無副本或沒有符合項目時也能切換排序。排序不會傳送請求，也不會變更計數、內建檔位、預設標記、目前選擇或送出的檔位。清除搜尋或篩選會保留排序，切換帳號會重設排序。
+
+<a id="s45"></a>
+
+### S45 · Search generation history / 生成历史搜索 / 生成歷史搜尋
+
+In **Generation history**, type part of a title or music prompt. The browser trims surrounding spaces and compares literal text without regard to case. It searches the saved musical direction (title, genre, mood, instruments, vocals and perspective) and any explicit title or prompt text. Each job appears once in its original order, with the first matching field visible. Lyrics and provider metadata are excluded.
+
+在「生成历史」输入标题或音乐提示词的一部分。浏览器忽略首尾空白和大小写，按字面匹配子串。搜索范围包括保存的音乐方向（标题、曲风、情绪、乐器、演唱和视角）以及单独保存的标题或提示词。每个任务按原顺序显示一次，并展示首个命中的字段内容。歌词和供应商元数据不参与搜索。
+
+在「生成歷史」輸入標題或音樂提示詞的一部分。瀏覽器忽略首尾空白和大小寫，依字面比對子字串。搜尋範圍包含儲存的音樂方向（標題、曲風、情緒、樂器、演唱和視角）以及單獨儲存的標題或提示詞。每個任務依原順序顯示一次，並顯示首個符合的欄位內容。歌詞和供應商中繼資料不列入搜尋。
+
+Each status counts keyword matches. **Matching jobs** shows visible jobs after both filters divided by this song’s total for the current account. Messages distinguish an empty history, no keyword matches and matches in other statuses only. **Clear history search** keeps the selected status. Switching languages keeps both controls. Switching accounts resets both. Search runs locally on the latest confirmed history and live progress. It sends no requests and leaves simulation, polling and bulk actions unchanged.
+
+各状态统计匹配关键词的任务。「匹配任务」按「叠加状态筛选后的可见数 / 当前账号在这首歌中的总数」显示。历史为空、关键词无匹配、仅其他状态有匹配时分别提示。「清空历史搜索」保留所选状态，切换语言保留两项条件，切换账号重置两项条件。搜索在本地使用最近确认的历史和实时进度，不发送请求，不影响模拟生成、轮询或批量操作。
+
+各狀態統計符合搜尋詞的任務。「符合的任務」依「套用狀態篩選後的可見數 / 目前帳號在這首歌中的總數」顯示。歷史為空、搜尋詞沒有符合項目、僅其他狀態有符合項目時分別提示。「清除歷史搜尋」保留所選狀態，切換語言保留兩項條件，切換帳號重設兩項條件。搜尋在本機使用最近確認的歷史和即時進度，不會傳送請求，也不會影響模擬生成、輪詢或批次操作。
