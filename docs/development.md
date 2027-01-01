@@ -1557,3 +1557,19 @@ Each count applies the search and the other two filters. For example, choose **F
 每项计数都考虑搜索词和另外两项筛选。例如，选择「失败」和 `mock` 可查看各模型的模拟失败任务数。计数随进度更新，已选值即使变为零条也会保留。选择「全部供应商」或「全部模型」可单独解除该项筛选。「清除历史筛选」会清空搜索并重置状态、供应商和模型，保留排序。切换语言保留选择，切换账号全部重置。筛选在本地完成，不影响轮询和批量操作。
 
 每項計數都會考慮搜尋詞和另外兩項篩選。例如，選取「失敗」和 `mock` 可查看各模型的模擬失敗任務數。計數隨進度更新，已選值即使變為零筆也會保留。選取「全部供應商」或「全部模型」可單獨解除該項篩選。「清除歷史篩選」會清空搜尋並重設狀態、供應商和模型，保留排序。切換語言保留選擇，切換帳號全部重設。篩選在本機完成，不影響輪詢和批次操作。
+
+<a id="s49"></a>
+
+### S49 · Copy visible generation history as Markdown / 将可见生成历史复制为 Markdown / 將可見生成歷史複製為 Markdown
+
+**Copy Markdown** uses the same visible projection as [Copy JSON](#s47). It copies only rows that match the current status, search, provider and model filters, in the current sort order. Each top-level Markdown list item contains `title`, `status`, `provider` when available, `model` when available, and the original `created_at` timestamp. `status` comes from the live row displayed at click time. Prompts, lyrics and other captured parameters are excluded.
+
+「复制 Markdown」沿用[复制 JSON](#s47)的可见字段投影，只复制当前状态、搜索、供应商和模型筛选及排序后的记录。每条 Markdown 顶层清单包含 `title`、`status`、可用时的 `provider` 和 `model`，以及原始 `created_at` 时间戳。`status` 取点击时页面显示的实时行状态，不包含提示词、歌词或其他已捕获参数。
+
+「複製 Markdown」沿用[複製 JSON](#s47)的可見欄位投影，只複製目前狀態、搜尋、供應商和模型篩選及排序後的紀錄。每筆 Markdown 頂層清單包含 `title`、`status`、可用時的 `provider` 和 `model`，以及原始 `created_at` 時間戳記。`status` 取點選當下頁面顯示的即時列狀態，不包含提示詞、歌詞或其他已擷取參數。
+
+Values escape Markdown punctuation and encode line breaks as the two characters `\\n`, so user text cannot create headings, links, nested rows or additional list items. Unavailable provider and model fields follow JSON omission rules. Empty history and zero matches show a localized no-content message and do not call the clipboard. Copying is local and never submits a job. Repeated clicks are serialized, and a late success or failure is discarded when the visible rows or account changes.
+
+值会转义 Markdown 标点，并把换行编码为两个字符 `\\n`，因此用户文本不会创建标题、链接、嵌套行或额外清单项。不可用的供应商和模型字段沿用 JSON 的省略规则。历史为空或零匹配时显示本地化的无内容提示，不调用剪贴板。复制在本地完成，不会提交任务。重复点击会串行处理，切换可见记录或账号后，迟到的成功或失败会丢弃。
+
+值會轉義 Markdown 標點，並把換行編碼為兩個字元 `\\n`，因此使用者文字不會建立標題、連結、巢狀列或額外清單項目。無法取得的供應商和模型欄位沿用 JSON 的省略規則。歷史為空或零符合時顯示本地化的無內容提示，不會呼叫剪貼簿。複製在本機完成，不會提交任務。重複點選會串行處理，切換可見紀錄或帳號後，遲到的成功或失敗會丟棄。

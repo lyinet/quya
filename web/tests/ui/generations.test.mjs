@@ -138,8 +138,10 @@ function historyResults(container) {
 function historyClipboard(t) {
   const previous = Object.getOwnPropertyDescriptor(globalThis.navigator, 'clipboard')
   const writes = []
+  const texts = []
   const clipboard = { writeText(text) {
-    writes.push(JSON.parse(text))
+    texts.push(text)
+    try { writes.push(JSON.parse(text)) } catch { /* Markdown writes are kept in texts. */ }
     return clipboard.pending?.promise ?? Promise.resolve()
   } }
   Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: clipboard })
@@ -147,7 +149,7 @@ function historyClipboard(t) {
     if (previous) Object.defineProperty(globalThis.navigator, 'clipboard', previous)
     else delete globalThis.navigator.clipboard
   })
-  return { clipboard, writes }
+  return { clipboard, writes, texts }
 }
 
 function assertHistorySort(container, active, labels = ['Sort history', 'Newest first', 'Oldest first', 'Title A–Z']) {
@@ -377,6 +379,91 @@ test('history JSON copies only visible fields in screen order after search, stat
   assert.equal(writes.length, 3)
   assert.deepEqual([state.historyReads, state.accountReads], reads)
   assert.deepEqual(state.posts, [])
+})
+
+test('history Markdown copies the live visible projection as an escaped list in sorted order', async t => {
+  const { texts } = historyClipboard(t)
+  const rows = [
+    { ...job('current', 'queued'), params: { title: '  *Blue* [Moon]\nnext  ', provider: 'ex|ample',
+      route_model: '`demo`', model: 'ignored', prompt: 'omit this' } },
+    { ...job('hidden', 'succeeded'), params: { title: 'Hidden Star' } },
+    { ...job('azure', 'failed'), params: { title: ' # Azure *Moon* 🎶 ', provider: 'example', model: 'demo' }, mock: false },
+  ].map((row, index) => ({ ...row, created_at: '2026-12-31T20:00:00.00000' + (index + 1) + '+02:00' }))
+  const { render, state, container, click, button } = setup(t, rows)
+  await render()
+  const stream = state.streams.at(-1)
+  assert.ok(stream, 'Missing synthetic generation stream')
+  await act(async () => stream.send({ job_id: 'current', status: 'running', attempts: 2 }))
+  await searchHistory(container, 'moon')
+  await click('All (2)')
+  await click('Oldest first')
+  assert.equal(button('Copy Markdown').getAttribute('type'), 'button')
+  await click('Copy Markdown')
+  assert.deepEqual(texts, [
+    '- title: \\*Blue\\* \\[Moon\\]\\nnext\n  - status: running\n  - provider: ex\\|ample\n  - model: \\`demo\\`\n  - created_at: 2026-12-31T20:00:00.000001+02:00\n\n' +
+    '- title: \\# Azure \\*Moon\\* 🎶\n  - status: failed\n  - provider: example\n  - model: demo\n  - created_at: 2026-12-31T20:00:00.000003+02:00',
+  ])
+  assert.match(container.textContent, /Markdown copied · 2/)
+})
+
+test('history Markdown keeps empty and zero-match clipboard feedback in all languages', async t => {
+  const { texts } = historyClipboard(t)
+  const { render, state, container, language, click } = setup(t, [], { noPreview: true })
+  await render()
+  for (const [lang, buttonLabel, message] of [
+    ['en', 'Copy Markdown', 'Nothing to copy. Clipboard unchanged.'],
+    ['zh', '复制 Markdown', '没有可复制的记录，剪贴板未更改。'],
+    ['zh-TW', '複製 Markdown', '沒有可複製的紀錄，剪貼簿未變更。'],
+  ]) {
+    await language(lang)
+    await click(buttonLabel)
+    assert.match(container.textContent, new RegExp(message.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')))
+  }
+  state.rows = [{ ...job('one', 'failed'), params: { title: 'Visible' } }]
+  await act(async () => globalThis.document.emit('visibilitychange'))
+  for (const [lang, buttonLabel, message] of [
+    ['en', 'Copy Markdown', 'Nothing to copy. Clipboard unchanged.'],
+    ['zh', '复制 Markdown', '没有可复制的记录，剪贴板未更改。'],
+    ['zh-TW', '複製 Markdown', '沒有可複製的紀錄，剪貼簿未變更。'],
+  ]) {
+    await language(lang)
+    await searchHistory(container, 'missing')
+    await click(buttonLabel)
+    assert.match(container.textContent, new RegExp(message.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')))
+    await searchHistory(container, '')
+  }
+  assert.deepEqual(texts, [])
+})
+
+test('history Markdown guards repeated clicks and ignores late callbacks after filters and account changes', async t => {
+  const { clipboard, texts } = historyClipboard(t)
+  const options = { noPreview: true, accountId: 'first' }
+  const rows = [{ ...job('same', 'failed'), params: { title: 'First' } }]
+  const { render, state, container, click, button } = setup(t, rows, options)
+  await render()
+  const stale = clipboard.pending = Promise.withResolvers()
+  await act(async () => {
+    button('Copy Markdown').emit('click')
+    button('Copy Markdown').emit('click')
+  })
+  assert.equal(texts.length, 1)
+  assert.notEqual(button('Copy Markdown').getAttribute('disabled'), null)
+  await click('Cancelled (0)')
+  await click('Copy Markdown')
+  assert.match(container.textContent, /Nothing to copy/)
+  await act(async () => stale.resolve())
+  assert.doesNotMatch(container.textContent, /Markdown copied|Copying…/)
+
+  const first = clipboard.pending = Promise.withResolvers()
+  await click('All (1)')
+  await click('Copy Markdown')
+  options.accountId = 'second'
+  state.rows = [{ ...rows[0], params: { title: 'Second' } }]
+  await render()
+  assert.doesNotMatch(container.textContent, /Markdown copied|Copying…/)
+  await act(async () => first.resolve())
+  assert.doesNotMatch(container.textContent, /Markdown copied|Could not copy Markdown/)
+  assert.deepEqual(texts.map(text => text.match(/title: (.*)/u)?.[1]), ['First', 'First'])
 })
 
 test('history JSON guards rapid clicks, reports clipboard errors locally and allows retry', async t => {

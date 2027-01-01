@@ -941,25 +941,53 @@ function historyJSON(rows: HistoryRow[]) {
   })), null, 2)
 }
 
-function CopyHistory({ rows, lang, resultsId }: {
-  rows: HistoryRow[], lang: GenerationHistoryLanguage, resultsId: string
+const markdownPunctuation = new Set(['\\', '`', '*', '_', '[', ']', '{', '}', '(', ')', '#', '!', '|', '>', '~'])
+
+function historyMarkdownText(value: string) {
+  return Array.from(value, character => markdownPunctuation.has(character) ? '\\' + character : character).join('')
+    .replace(/\r\n?|\n/gu, () => '\\n')
+}
+
+function historyMarkdown(rows: HistoryRow[]) {
+  return rows.map(({ item: { status, created_at }, title, provider, model }) => {
+    const fields: [string, string | undefined][] = [
+      ['title', title], ['status', status], ['provider', provider], ['model', model], ['created_at', created_at],
+    ]
+    return fields.filter(([, value]) => value !== undefined).map(([name, value], index) => {
+      const rendered = value ? ` ${historyMarkdownText(value)}` : ''
+      return `${index ? '  -' : '-'} ${name}:${rendered}`
+    }).join('\n')
+  }).join('\n\n')
+}
+
+function CopyHistory({ rows, lang, resultsId, format }: {
+  rows: HistoryRow[], lang: GenerationHistoryLanguage, resultsId: string, format: 'json' | 'markdown'
 }) {
   const copy = generationHistoryCopy[lang]
-  const { run, busy, error } = useAction()
+  const { run, busy, clearError, error } = useAction()
   const [copied, setCopied] = useState<number>()
+  const markdown = format === 'markdown'
+  const content = markdown ? historyMarkdown(rows) : historyJSON(rows)
+  const buttonLabel = markdown ? copy.copyMarkdown : copy.copyJSON
+  const copyingLabel = markdown ? copy.copyingMarkdown : copy.copyingJSON
+  const copiedLabel = markdown ? copy.markdownCopied : copy.jsonCopied
+  const failedLabel = markdown ? copy.copyMarkdownFailed : copy.copyJSONFailed
 
   function copyVisible() {
-    if (!rows.length) return setCopied(0)
-    void run(() => navigator.clipboard.writeText(historyJSON(rows)), () => setCopied(rows.length))
+    if (!rows.length) {
+      clearError()
+      return setCopied(0)
+    }
+    void run(() => navigator.clipboard.writeText(content), () => setCopied(rows.length))
   }
 
   return (
     <div className="history-copy">
       <button type="button" className="secondary-button" aria-describedby={resultsId}
-        disabled={busy} onClick={copyVisible}>{copy.copyJSON}</button>
-      {error ? <span role="alert" className="form-error">{copy.copyJSONFailed}</span>
-        : <span role="status">{busy ? copy.copyingJSON : copied === 0 ? copy.nothingToCopy
-          : copied && `${copy.jsonCopied} · ${copied}`}</span>}
+        disabled={busy} onClick={copyVisible}>{buttonLabel}</button>
+      {error ? <span role="alert" className="form-error">{failedLabel}</span>
+        : <span role="status">{busy ? copyingLabel : copied === 0 ? copy.nothingToCopy
+          : copied && `${copiedLabel} · ${copied}`}</span>}
     </div>
   )
 }
@@ -1071,7 +1099,8 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
           {copy.matchingJobs} · {visible.length} / {history.length}
           {!visible.length && ' · ' + emptyMessage}
         </p>
-        <CopyHistory key={copyKey} rows={visible} lang={lang} resultsId={resultsId} />
+        <CopyHistory key={copyKey + '-json'} rows={visible} lang={lang} resultsId={resultsId} format="json" />
+        <CopyHistory key={copyKey + '-markdown'} rows={visible} lang={lang} resultsId={resultsId} format="markdown" />
       </div>
       {visible.map(({ item, match }) => {
         const ready = positionReady(item, queueVersion)
