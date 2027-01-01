@@ -30,11 +30,13 @@ The generation history keeps status, timestamps, simulation state, and captured 
 
 **Generation history** opens with **All** selected. Choose **Queued**, **Generating**, **Completed**, **Failed**, or **Cancelled** to filter the list. Counts update as jobs progress and stay visible at zero. Filtering leaves jobs and the scope of bulk actions unchanged. See [S41 · Generation history filters](docs/development.md#s41).
 
-Type part of a title or music prompt to search your history for this song. Search ignores case. Each status counts jobs matching the keyword. **Matching jobs** shows the number visible after both filters and the total for this song. Separate messages distinguish an empty history from no matches. **Clear history search** keeps the selected status. Switching accounts resets both controls. See [S45 · Search generation history](docs/development.md#s45).
+Type part of a title or music prompt to search your history for this song. Search ignores case. **Matching jobs** shows how many jobs meet all conditions and the total for this song. Separate messages distinguish an empty history from no matches. **Clear history search** keeps the other filters. See [S45 · Search generation history](docs/development.md#s45).
+
+Use **Provider** and **Model** to narrow this song’s history. Simulations without a key appear under `mock`. Each status, provider and model shows how many jobs you would see with the other filters and search still applied. **Clear history filters** resets the search and all three filters while keeping the sort order. Switching accounts resets the filters, search and sort order. See [S48 · Provider and model filters](docs/development.md#s48).
 
 Under **Sort history**, choose **Newest first** (default), **Oldest first**, or **Title A–Z**. Sorting changes only the order of visible jobs. Counts and queue positions stay the same. Clearing the search keeps your sort choice. Switching accounts restores **Newest first**. See [S46 · Sort generation history](docs/development.md#s46).
 
-Select **Copy JSON** beside **Matching jobs** to copy the visible jobs in their current order. The JSON array includes each job’s title, status, original creation time, and provider and model when available. Search and status filters apply. If the history is empty or nothing matches, a message appears and the clipboard stays unchanged. See [S47 · Copy visible generation history as JSON](docs/development.md#s47).
+Select **Copy JSON** beside **Matching jobs** to copy the visible jobs in their current order. The JSON array includes each job’s title, status, original creation time, and provider and model when available. The search, status, provider and model filters all apply. If the history is empty or nothing matches, a message appears and the clipboard stays unchanged. See [S47 · Copy visible generation history as JSON](docs/development.md#s47).
 
 ### 5. Compare, refine, and choose a release
 
@@ -116,7 +118,7 @@ Useful source checks are `make lint` and `QUYA_RUN_DB_TESTS=1 make test`. The da
 
 ## Status and scope
 
-The working tree includes **S47 copying visible generation history as JSON**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
+The working tree includes **S48 provider and model filters for generation history**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
 
 This is a source repository for a personal open-source project. There is no claim here that the planned multi-device studio, external provider generation, production audio pipeline, hosted storage, or other product-vision items are available in the current slice.
 

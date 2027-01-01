@@ -166,6 +166,180 @@ function historyRevisions(container) {
   return container.findAll('ARTICLE').map(row => Number(row.findAll('STRONG')[0].textContent.split(' ').at(-1)))
 }
 
+function historySelect(container, label) {
+  const control = historySearch(container).closest('SECTION').findAll('SELECT')
+    .find(select => select.closest('LABEL').textContent === label + select.textContent)
+  assert.ok(control, 'Missing history filter ' + label)
+  assert.equal(control.getAttribute('aria-describedby'), historySearch(container).getAttribute('aria-describedby'))
+  return control
+}
+
+function historyOptions(container, label) {
+  return historySelect(container, label).findAll('OPTION').map(option => option.textContent)
+}
+
+function chooseHistory(container, label, value) {
+  return act(async () => {
+    const select = historySelect(container, label)
+    assert.equal(select.getAttribute('disabled'), null)
+    assert.ok(select.options.some(option => option.getAttribute('value') === value), 'Missing option ' + value)
+    select.value = value
+    select.emit('change')
+  })
+}
+
+test('history provider and model counts combine with search, status, sorting and visible JSON', async t => {
+  const { writes } = historyClipboard(t)
+  const rows = [
+    { title: 'Z Moon', provider: ' alpha ', route_model: ' Slate ', model: 'ignored' },
+    { title: 'C Moon', provider: 'beta', model: 'Slate' },
+    { title: 'D Moon', provider: 'alpha', model: 'Lake' },
+    { title: 'A Moon', provider: 'alpha', route_model: ' ', model: ' Slate ' },
+    { title: 'Echo Moon', provider: 'alpha', model: 'Slate' },
+    { title: 'Sun', provider: 'beta', model: 'Lake' },
+    { title: 'Moon', provider: {}, route_model: ['ignored'], model: ' ' },
+  ].map((params, i) => ({ ...job('g' + i, i === 4 ? 'succeeded' : 'failed', 9 - i), mock: false, params }))
+  const { render, state, container, click, button } = setup(t, rows, { noPreview: true })
+  await render()
+  const reads = [state.historyReads, state.accountReads]
+  assert.deepEqual(historyOptions(container, 'Provider'), ['All providers (7)', 'alpha (4)', 'beta (2)'])
+  assert.deepEqual(historyOptions(container, 'Model'), ['All models (7)', 'Lake (2)', 'Slate (4)'])
+  assert.notEqual(button('Clear history filters').getAttribute('disabled'), null)
+  await searchHistory(container, ' MOON ')
+  await click('Failed (5)')
+  await click('Title A–Z')
+  assert.deepEqual(historyOptions(container, 'Provider'), ['All providers (5)', 'alpha (3)', 'beta (1)'])
+  await chooseHistory(container, 'Provider', 'alpha')
+  assert.deepEqual(historyOptions(container, 'Model'), ['All models (3)', 'Lake (1)', 'Slate (2)'])
+  await chooseHistory(container, 'Model', 'Slate')
+  assert.deepEqual(historyOptions(container, 'Provider'), ['All providers (3)', 'alpha (2)', 'beta (1)'])
+  assert.equal(button('All (3)').getAttribute('aria-pressed'), 'false')
+  assert.equal(button('Completed (1)').getAttribute('aria-pressed'), 'false')
+  assert.equal(button('Failed (2)').getAttribute('aria-pressed'), 'true')
+  assert.equal(historyResults(container), 'Matching jobs · 2 / 7')
+  assert.deepEqual(historyRevisions(container), [6, 9])
+  await click('Copy JSON')
+  assert.deepEqual(writes, [['A Moon', 'Z Moon'].map(title => ({
+    title, status: 'failed', provider: 'alpha', model: 'Slate', created_at: rows[0].created_at,
+  }))])
+  await chooseHistory(container, 'Provider', 'beta')
+  assert.deepEqual(historyRevisions(container), [8])
+  assert.deepEqual(historyOptions(container, 'Model'), ['All models (1)', 'Slate (1)'])
+  await chooseHistory(container, 'Provider', '')
+  assert.deepEqual(historyRevisions(container), [6, 8, 9])
+  await chooseHistory(container, 'Model', '')
+  assert.equal(historyResults(container), 'Matching jobs · 5 / 7')
+  assertHistorySort(container, 2)
+  assert.deepEqual([state.historyReads, state.accountReads], reads)
+  assert.deepEqual(state.posts, [])
+})
+
+test('history provider and model filters allow model-first selection with partial and case-sensitive names', async t => {
+  const { writes } = historyClipboard(t)
+  const rows = [
+    { provider: 'Echo', model: 'Mix' },
+    { provider: 'echo', route_model: 'Mix' },
+    { provider: ' ', route_model: false, model: 'Mix' },
+    { provider: 'Echo', model: 'mix' },
+    { provider: 'Echo', model: null },
+  ].map((params, i) => ({ ...job('take' + i, 'succeeded', i + 1), mock: false, params }))
+  const { container, render, click } = setup(t, rows, { noPreview: true })
+  await render()
+  assert.deepEqual(historyOptions(container, 'Model'), ['All models (5)', 'Mix (3)', 'mix (1)'])
+  await chooseHistory(container, 'Model', 'Mix')
+  assert.deepEqual(historyRevisions(container), [1, 2, 3])
+  assert.deepEqual(historyOptions(container, 'Provider'), ['All providers (3)', 'Echo (1)', 'echo (1)'])
+  await click('Copy JSON')
+  assert.equal(Object.hasOwn(writes[0][2], 'provider'), false)
+  assert.equal(writes[0][2].model, 'Mix')
+  await chooseHistory(container, 'Provider', 'Echo')
+  assert.deepEqual(historyRevisions(container), [1])
+  assert.deepEqual(historyOptions(container, 'Model'), ['All models (3)', 'Mix (1)', 'mix (1)'])
+  await chooseHistory(container, 'Model', '')
+  assert.deepEqual(historyRevisions(container), [1, 4, 5])
+  await click('Copy JSON')
+  assert.equal(Object.hasOwn(writes[1][2], 'model'), false)
+  assert.equal(writes[1][2].provider, 'Echo')
+})
+
+test('history provider and model filters distinguish empty history and zero matches and clear in all languages', async t => {
+  const { writes } = historyClipboard(t)
+  const { render, state, container, language, click, button } = setup(t, [], { noPreview: true })
+  const labels = [
+    ['en', 'Provider', 'Model', 'All providers', 'All models', 'Clear history filters', 'Copy JSON',
+      'No saved generations for this song yet.', 'No jobs match these filters.'],
+    ['zh', '供应商', '模型', '全部供应商', '全部模型', '清除历史筛选', '复制 JSON',
+      '这首歌还没有保存的生成任务。', '没有符合这些筛选条件的任务。'],
+    ['zh-TW', '供應商', '模型', '全部供應商', '全部模型', '清除歷史篩選', '複製 JSON',
+      '這首歌還沒有保存的生成任務。', '沒有符合這些篩選條件的任務。'],
+  ]
+  await render()
+  for (const [lang, provider, model, allProviders, allModels, clear, , empty] of labels) {
+    await language(lang)
+    assert.deepEqual(historyOptions(container, provider), [allProviders + ' (0)'])
+    assert.deepEqual(historyOptions(container, model), [allModels + ' (0)'])
+    assert.notEqual(historySelect(container, provider).getAttribute('disabled'), null)
+    assert.notEqual(historySelect(container, model).getAttribute('disabled'), null)
+    assert.equal(button(clear).getAttribute('type'), 'button')
+    assert.ok(historyResults(container).endsWith('0 / 0 · ' + empty))
+  }
+  state.rows = [
+    { ...job('one', 'failed', 2), params: { title: 'Z', model: 'Demo' } },
+    { ...job('two', 'succeeded', 1), mock: false, params: { title: 'A', provider: 'other', model: 'Live' } },
+  ]
+  await act(async () => globalThis.document.emit('visibilitychange'))
+  await language('en')
+  await click('Title A–Z')
+  for (const [lang, provider, model, allProviders, allModels, clear, copy, , none] of labels) {
+    await chooseHistory(container, 'Provider', 'mock')
+    await chooseHistory(container, 'Model', 'Demo')
+    await click('Completed (0)')
+    await searchHistory(container, 'A')
+    await language(lang)
+    assert.deepEqual(historyOptions(container, provider), [allProviders + ' (0)', 'mock (0)'])
+    assert.deepEqual(historyOptions(container, model), [allModels + ' (0)', 'Demo (0)'])
+    assert.ok(historyResults(container).endsWith('0 / 2 · ' + none))
+    await click(copy)
+    await click(clear)
+    assert.deepEqual(historyRevisions(container), [1, 2])
+    assert.equal(historySearch(container).value, '')
+    assert.equal(globalThis.document.activeElement, historySearch(container))
+    assert.notEqual(button(clear).getAttribute('disabled'), null)
+    await language('en')
+    assertHistorySort(container, 2)
+    assert.equal(button('All (2)').getAttribute('aria-pressed'), 'true')
+  }
+  assert.deepEqual(writes, [])
+  assert.deepEqual(state.posts, [])
+})
+
+test('history provider and model selections isolate pending JSON even with identical exports and survive refresh', async t => {
+  const { clipboard, writes } = historyClipboard(t)
+  const row = { ...job('same', 'failed'), mock_reason: 'missing_key',
+    params: { title: 'Offline', provider: 'unused', route_model: 'all' } }
+  const { render, state, container, click } = setup(t, [row], { noPreview: true })
+  await render()
+  assert.deepEqual(historyOptions(container, 'Provider'), ['All providers (1)', 'mock (1)'])
+  for (const [label, value] of [['Provider', 'mock'], ['Model', 'all']]) {
+    clipboard.pending = Promise.withResolvers()
+    await click('Copy JSON')
+    assert.match(container.textContent, /Copying…/)
+    await chooseHistory(container, label, value)
+    assert.doesNotMatch(container.textContent, /Copying…/)
+    await act(async () => clipboard.pending.resolve())
+    assert.doesNotMatch(container.textContent, /JSON copied/)
+  }
+  assert.equal(writes[0][0].provider, 'mock')
+  assert.equal(writes[0][0].model, 'all')
+  state.rows = [{ ...row, params: { model: '__proto__' } }]
+  await act(async () => globalThis.document.emit('visibilitychange'))
+  assert.deepEqual(historyOptions(container, 'Model'), ['All models (1)', '__proto__ (1)', 'all (0)'])
+  assert.deepEqual(historyRevisions(container), [])
+  await chooseHistory(container, 'Model', '__proto__')
+  assert.equal(historyResults(container), 'Matching jobs · 1 / 1')
+  assert.deepEqual(state.posts, [])
+})
+
 test('history JSON copies only visible fields in screen order after search, status filtering and sorting', async t => {
   const { writes } = historyClipboard(t)
   const rows = [
@@ -554,12 +728,13 @@ test('history search and history sorting keep the latest choices through superse
   assert.deepEqual(state.posts, [])
 })
 
-test('history JSON, history search and history sorting follow no-key simulated submissions and live progress', async t => {
+test('history provider and model filters, history JSON, history search and history sorting follow no-key simulated submissions and live progress', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { clipboard, writes } = historyClipboard(t)
   const { render, state, container, click, button } = setup(t, [], { tree: true })
   state.nodes = []
-  const row = { ...job('new', 'queued'), mock_reason: 'missing_key', params: { direction: { title: 'Dawn' } } }
+  const row = { ...job('new', 'queued'), mock_reason: 'missing_key',
+    params: { direction: { title: 'Dawn' }, route_model: 'Demo' } }
   state.respond = () => { state.rows = [row]; return row }
   await render()
   await searchHistory(container, 'night')
@@ -581,16 +756,24 @@ test('history JSON, history search and history sorting follow no-key simulated s
   const stream = state.streams.at(-1)
   assert.equal(stream.path, '/api/jobs/new/events')
   await searchHistory(container, 'DAW')
+  assert.deepEqual(historyOptions(container, 'Provider'), ['All providers (1)', 'mock (1)'])
+  await chooseHistory(container, 'Provider', 'mock')
+  await chooseHistory(container, 'Model', 'Demo')
   assert.equal(historyResults(container), 'Matching jobs · 1 / 1')
   clipboard.pending = Promise.withResolvers()
   await click('Copy JSON')
   assert.equal(writes[0][0].status, 'queued')
+  assert.equal(writes[0][0].provider, 'mock')
+  assert.equal(writes[0][0].model, 'Demo')
   const pending = Promise.withResolvers()
   state.history = () => pending.promise
   await act(async () => stream.send({ job_id: 'new', status: 'running', attempts: 1 }))
   assert.equal(button('Queued (0)').getAttribute('aria-pressed'), 'true')
+  assert.deepEqual(historyOptions(container, 'Provider'), ['All providers (0)', 'mock (0)'])
+  assert.deepEqual(historyOptions(container, 'Model'), ['All models (0)', 'Demo (0)'])
   assert.equal(container.findAll('ARTICLE').length, 0)
   await click('Generating (1)')
+  assert.deepEqual(historyOptions(container, 'Model'), ['All models (1)', 'Demo (1)'])
   await click('Oldest first')
   await act(async () => clipboard.pending.resolve())
   assert.doesNotMatch(container.textContent, /JSON copied/)
@@ -624,11 +807,14 @@ test('history JSON, history search and history sorting follow no-key simulated s
   assert.deepEqual(state.posts, [[base, { draft_id: draft.id, revision: 2, provider_profile: 'balanced' }]])
 })
 
-test('history search and history sorting reset on reopening the same preview across accounts and ignore a late detail', async t => {
+test('history provider and model filters, history search and history sorting reset on reopening the same preview across accounts and ignore a late detail', async t => {
   const options = { accountId: 'a' }
-  const initial = { ...job('current', 'failed'), params: { direction: { title: 'Before' } } }
+  const initial = { ...job('current', 'failed'), mock: false,
+    params: { direction: { title: 'Before' }, provider: 'OldProvider', route_model: 'OldModel' } }
   const { render, state, container, button, click } = setup(t, [initial], options)
   await render()
+  await chooseHistory(container, 'Model', 'OldModel')
+  await chooseHistory(container, 'Provider', 'OldProvider')
   await searchHistory(container, 'before')
   await click('Failed (1)')
   await click('Title A–Z')
@@ -638,13 +824,16 @@ test('history search and history sorting reset on reopening the same preview acr
   state.detail = (_, signal) => { oldSignal = signal; return pending.promise }
   await render()
   assert.match(container.textContent, /Loading preview/)
-  assert.doesNotMatch(container.textContent, /Before|Matching jobs/)
+  assert.doesNotMatch(container.textContent, /Before|Matching jobs|OldProvider|OldModel/)
   options.accountId = 'a'
   state.rows = [{ ...job('current', 'cancelled'), params: { direction: { title: 'After' } } }]
   state.detail = () => job('current', 'cancelled')
   await render()
   assert.equal(oldSignal.aborted, true)
   assert.equal(historySearch(container).value, '')
+  assert.deepEqual(historyOptions(container, 'Provider'), ['All providers (1)', 'mock (1)'])
+  assert.deepEqual(historyOptions(container, 'Model'), ['All models (1)'])
+  assert.notEqual(button('Clear history filters').getAttribute('disabled'), null)
   assert.equal(button('All (1)').getAttribute('aria-pressed'), 'true')
   assertHistorySort(container, 0)
   await searchHistory(container, 'aft')
@@ -660,7 +849,7 @@ test('history search and history sorting reset on reopening the same preview acr
   const article = container.findAll('ARTICLE')[0]
   assert.equal(article.findAll('P')[0].textContent, 'After')
   assert.match(article.findAll('PRE')[0].textContent, /After/)
-  assert.doesNotMatch(container.textContent, /Before/)
+  assert.doesNotMatch(container.textContent, /Before|OldProvider|OldModel/)
   assert.deepEqual(state.posts, [])
 })
 
@@ -839,14 +1028,17 @@ test('history filters handle repeated clicks and rapid changes without refetchin
   assert.deepEqual(state.posts, [])
 })
 
-test('history filters, history search and history sorting discard previous account state on switch', async t => {
+test('history provider and model, history filters, history search and history sorting discard previous account state on switch', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const options = { accountId: 'account-a', noPreview: true }
-  const rows = [{ ...job('first', 'failed', 9), params: { title: 'Previous' } }, job('active', 'running', 8)]
+  const rows = [{ ...job('first', 'failed', 9), mock: false,
+    params: { title: 'Previous', provider: 'OldProvider', model: 'OldModel' } }, job('active', 'running', 8)]
   const { render, state, container, click, button } = setup(t, rows, options)
   await render()
   await searchHistory(container, 'previous')
   await click('Failed (1)')
+  await chooseHistory(container, 'Provider', 'OldProvider')
+  await chooseHistory(container, 'Model', 'OldModel')
   await click('Oldest first')
   const stale = Promise.withResolvers()
   let oldSignal
@@ -860,7 +1052,7 @@ test('history filters, history search and history sorting discard previous accou
   assert.equal(oldSignal.aborted, true)
   assert.match(container.textContent, /Loading generation history/)
   assert.doesNotMatch(container.textContent, /Revision 9|Failed \(1\)|All \(0\)|No jobs match/)
-  assert.doesNotMatch(container.textContent, /Previous|Matching jobs/)
+  assert.doesNotMatch(container.textContent, /Previous|Matching jobs|OldProvider|OldModel/)
   await act(async () => pending.resolve([
     { ...job('first', 'cancelled', 3), params: { title: 'Current Z' } },
     { ...job('second', 'cancelled', 2), params: { title: 'Current A' } },
@@ -869,6 +1061,9 @@ test('history filters, history search and history sorting discard previous accou
   assertHistorySort(container, 0)
   assert.deepEqual(historyRevisions(container), [3, 2])
   assert.equal(historyResults(container), 'Matching jobs · 2 / 2')
+  assert.deepEqual(historyOptions(container, 'Provider'), ['All providers (2)', 'mock (2)'])
+  assert.deepEqual(historyOptions(container, 'Model'), ['All models (2)'])
+  assert.notEqual(button('Clear history filters').getAttribute('disabled'), null)
   await searchHistory(container, 'current')
   await click('Title A–Z')
   await act(async () => stale.resolve(rows))
@@ -878,7 +1073,7 @@ test('history filters, history search and history sorting discard previous accou
   assert.equal(button('All (2)').getAttribute('aria-pressed'), 'true')
   assert.equal(button('Failed (0)').getAttribute('aria-pressed'), 'false')
   assert.deepEqual(historyRevisions(container), [2, 3])
-  assert.doesNotMatch(container.textContent, /Revision 9|Previous/)
+  assert.doesNotMatch(container.textContent, /Revision 9|Previous|OldProvider|OldModel/)
   assert.deepEqual(state.posts, [])
 })
 
@@ -888,7 +1083,8 @@ test('pause an empty account, submit while paused and resume in all three langua
   state.account = () => snapshot
   await render()
   assert.match(container.textContent, /My queue is active/)
-  assert.equal(container.findAll('SELECT').length, 1) // S29 only offers the language selector.
+  const queueControls = container.findAll('SELECT').filter(el => el.closest('SECTION')?.getAttribute('class') !== 'generation-history')
+  assert.equal(queueControls.length, 1) // Only the language selector before pausing.
   assert.equal(button('Pause my queue').getAttribute('role'), 'switch')
   assert.equal(button('Queue pause').getAttribute('aria-checked'), 'false')
   state.respond = () => (snapshot = { ...snapshot, paused: true, queue_version: 1 })
@@ -4897,7 +5093,7 @@ test('duplicate an existing profile, select the copy, duplicate again, restore a
     [duplicatePath, { provider_profile: 'fast', provider_profile_copy: 1 }],
   ])
   assert.equal(storage.get('quya.providerProfile'), 'fast:2')
-  assert.deepEqual(first.container.findAll('OPTION').map(option => option.getAttribute('value')), ['en', 'zh', 'zh-TW'])
+  assert.deepEqual(first.container.findAll('SELECT')[0].options.map(option => option.getAttribute('value')), ['en', 'zh', 'zh-TW'])
   await first.language('zh-TW')
   assert.equal(first.button('快速（副本 2）').getAttribute('aria-pressed'), 'true')
   assert.match(first.container.textContent, /已建立「快速（副本 2）」。/)

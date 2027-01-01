@@ -900,16 +900,44 @@ function historyMatch({ title, prompt, direction }: GenerationHistory['params'],
     ?? (Array.isArray(music.instruments) ? music.instruments.find(matches) : undefined)
 }
 
-type HistoryRow = { item: GenerationHistory, match?: string, title: string }
+type HistoryRow = { item: GenerationHistory, match?: string, title: string, provider?: string, model?: string }
+
+function historySource({ params, mock, mock_reason }: GenerationHistory) {
+  const text = (value: unknown) => typeof value === 'string' && value.trim() || undefined
+  const provider = mock && mock_reason === 'missing_key' ? 'mock' : text(params.provider)
+  return {
+    provider: provider ?? (mock ? 'mock' : undefined),
+    model: text(params.route_model) ?? text(params.model),
+  }
+}
+
+function HistorySelect({ label, all, choices, value, onChange, resultsId }: {
+  label: string, all: string, choices: (string | undefined)[], value: string,
+  onChange: (value: string) => void, resultsId: string
+}) {
+  const counts = new Map<string, number>()
+  // Keep an active choice available at zero, even when a refresh removes its last row.
+  if (value) counts.set(value, 0)
+  for (const choice of choices) {
+    if (choice) counts.set(choice, (counts.get(choice) ?? 0) + 1)
+  }
+  return (
+    <label>{label}
+      <select value={value} disabled={!counts.size} aria-describedby={resultsId}
+        onChange={event => onChange(event.currentTarget.value)}>
+        <option value="">{all} ({choices.length})</option>
+        {[...counts.keys()].sort().map(key => (
+          <option key={key} value={key}>{key} ({counts.get(key)})</option>
+        ))}
+      </select>
+    </label>
+  )
+}
 
 function historyJSON(rows: HistoryRow[]) {
-  const text = (value: unknown) => typeof value === 'string' && value.trim() || undefined
   // Never copy whole snapshots. Prompts and other parameters stay on the page.
-  return JSON.stringify(rows.map(({ item: { status, params, mock, created_at }, title }) => ({
-    title, status,
-    provider: text(params.provider) ?? (mock ? 'mock' : undefined),
-    model: text(params.route_model) ?? text(params.model),
-    created_at,
+  return JSON.stringify(rows.map(({ item: { status, created_at }, title, provider, model }) => ({
+    title, status, provider, model, created_at,
   })), null, 2)
 }
 
@@ -943,21 +971,32 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
   const copy = generationHistoryCopy[lang]
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<typeof historyFilters[number]>('all')
+  const [provider, setProvider] = useState('')
+  const [model, setModel] = useState('')
   const [order, setOrder] = useState<typeof historyOrders[number]>('newestFirst')
   const search = useRef<HTMLInputElement>(null)
   const resultsId = useId()
   const keyword = historySearchText(query.trim())
   const counts = { all: 0, queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 }
+  const providers: (string | undefined)[] = []
+  const models: (string | undefined)[] = []
   const visible: HistoryRow[] = []
   for (const row of history) {
     const match = keyword ? historyMatch(row.params, keyword) : undefined
     if (keyword && !match) continue
     // Live progress can be ahead of the song snapshot. Count the same status we display.
     const item = current?.id === row.id ? { ...row, ...current, params: row.params } : row
+    const source = historySource(item)
+    const matchesStatus = filter === 'all' || filter === item.status
+    const matchesProvider = !provider || provider === source.provider
+    const matchesModel = !model || model === source.model
+    // Each control counts rows matching the other controls, so alternatives stay selectable.
+    if (matchesStatus && matchesModel) providers.push(source.provider)
+    if (matchesStatus && matchesProvider) models.push(source.model)
+    if (!matchesProvider || !matchesModel) continue
     counts.all++
     counts[item.status]++
-    if (filter !== 'all' && filter !== item.status) continue
-    visible.push({ item, match, title: historyTitle(row.params) })
+    if (matchesStatus) visible.push({ item, match, title: historyTitle(row.params), ...source })
   }
   // The API already returns newest first. Sort only this render's rows, keeping ties in API order.
   if (order === 'oldestFirst') {
@@ -968,11 +1007,11 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
       ? titles.compare(a.title, b.title)
       : Number(!a.title) - Number(!b.title))
   }
-  const emptyMessage = !history.length ? copy.empty : !keyword ? copy.noMatches
-    : counts.all ? copy.noMatchesInStatus : copy.noHistoryMatches
+  const emptyMessage = !history.length ? copy.empty : provider || model ? copy.noFilterMatches
+    : !keyword ? copy.noMatches : counts.all ? copy.noMatchesInStatus : copy.noHistoryMatches
   // Drop pending feedback when the visible export changes, but keep it through
   // polls that return the same rows and export fields.
-  const copyKey = JSON.stringify([query, filter, order, !history.length, historyJSON(visible)])
+  const copyKey = JSON.stringify([query, filter, provider, model, order, !history.length, historyJSON(visible)])
   return (
     <section className="generation-history" aria-label={copy.title}>
       <h3>{copy.title}</h3>
@@ -1001,6 +1040,21 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
           ))}
         </div>
       </fieldset>
+      <div className="history-sources">
+        <HistorySelect label={copy.filterProvider} all={copy.allProviders} choices={providers}
+          value={provider} onChange={setProvider} resultsId={resultsId} />
+        <HistorySelect label={copy.filterModel} all={copy.allModels} choices={models}
+          value={model} onChange={setModel} resultsId={resultsId} />
+        <button type="button" className="secondary-button" aria-describedby={resultsId}
+          disabled={!query && filter === 'all' && !provider && !model}
+          onClick={() => {
+            setQuery('')
+            setFilter('all')
+            setProvider('')
+            setModel('')
+            search.current?.focus()
+          }}>{copy.clearHistoryFilters}</button>
+      </div>
       <fieldset className="generation-history-sort">
         <legend>{copy.sortHistory}</legend>
         <div>
