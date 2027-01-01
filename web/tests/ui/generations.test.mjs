@@ -135,6 +135,21 @@ function historyResults(container) {
   return status.textContent
 }
 
+function historyClipboard(t) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis.navigator, 'clipboard')
+  const writes = []
+  const clipboard = { writeText(text) {
+    writes.push(JSON.parse(text))
+    return clipboard.pending?.promise ?? Promise.resolve()
+  } }
+  Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: clipboard })
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis.navigator, 'clipboard', previous)
+    else delete globalThis.navigator.clipboard
+  })
+  return { clipboard, writes }
+}
+
 function assertHistorySort(container, active, labels = ['Sort history', 'Newest first', 'Oldest first', 'Title A–Z']) {
   const legend = container.findAll('LEGEND').find(el => el.textContent === labels[0])
   assert.ok(legend, 'Missing ' + labels[0])
@@ -150,6 +165,110 @@ function assertHistorySort(container, active, labels = ['Sort history', 'Newest 
 function historyRevisions(container) {
   return container.findAll('ARTICLE').map(row => Number(row.findAll('STRONG')[0].textContent.split(' ').at(-1)))
 }
+
+test('history JSON copies only visible fields in screen order after search, status filtering and sorting', async t => {
+  const { writes } = historyClipboard(t)
+  const rows = [
+    { ...job('one', 'failed'), params: { title: '  Blue "Moon"  ', direction: { title: 'Ignored' },
+      provider: 'mock', route_model: 'offline-demo', model: 'other', notes: 'omit this' } },
+    { ...job('two', 'succeeded'), params: { title: 'Hidden Moon' } },
+    { ...job('three', 'failed'), params: { title: 'Hidden Star' } },
+    { ...job('four', 'failed'), params: { title: '  ', direction: { title: ' Azure 🎶 ', mood: 'Moonlit' },
+      provider: 'example', model: 'demo' }, mock: false },
+    { ...job('five', 'failed'), params: { prompt: 'Moon glow', title: 12, provider: {}, route_model: ['x'],
+      model: '   ' }, mock: false },
+  ].map((row, index) => ({ ...row, created_at: '2026-12-31T20:00:00.00000' + (5 - index) + '+02:00' }))
+  const { render, state, container, click, button } = setup(t, rows, { noPreview: true })
+  await render()
+  const reads = [state.historyReads, state.accountReads]
+  assert.equal(button('Copy JSON').getAttribute('type'), 'button')
+  assert.equal(button('Copy JSON').getAttribute('aria-describedby'), historySearch(container).getAttribute('aria-describedby'))
+  await searchHistory(container, ' mOoN ')
+  await click('Failed (3)')
+  const blue = { title: 'Blue "Moon"', status: 'failed', provider: 'mock', model: 'offline-demo', created_at: rows[0].created_at }
+  const azure = { title: 'Azure 🎶', status: 'failed', provider: 'example', model: 'demo', created_at: rows[3].created_at }
+  const untitled = { title: '', status: 'failed', created_at: rows[4].created_at }
+  for (const [order, expected] of [
+    ['Newest first', [blue, azure, untitled]],
+    ['Oldest first', [untitled, azure, blue]],
+    ['Title A–Z', [azure, blue, untitled]],
+  ]) {
+    await click(order)
+    assert.doesNotMatch(container.textContent, /JSON copied/)
+    await click('Copy JSON')
+    assert.deepEqual(writes.at(-1), expected)
+    assert.match(container.textContent, /JSON copied · 3/)
+    assert.equal(historyResults(container), 'Matching jobs · 3 / 5')
+  }
+  assert.equal(writes.length, 3)
+  assert.deepEqual([state.historyReads, state.accountReads], reads)
+  assert.deepEqual(state.posts, [])
+})
+
+test('history JSON guards rapid clicks, reports clipboard errors locally and allows retry', async t => {
+  const { clipboard, writes } = historyClipboard(t)
+  const { render, container, button, click, language } = setup(t, [job('one', 'cancelled')], { noPreview: true })
+  await render()
+  clipboard.pending = Promise.withResolvers()
+  await act(async () => {
+    button('Copy JSON').emit('click')
+    button('Copy JSON').emit('click')
+  })
+  assert.equal(writes.length, 1)
+  assert.notEqual(button('Copy JSON').getAttribute('disabled'), null)
+  assert.match(container.textContent, /Copying…/)
+  assert.doesNotMatch(container.textContent, /JSON copied/)
+  await act(async () => clipboard.pending.reject(new Error('Synthetic denial')))
+  assert.match(container.textContent, /Could not copy JSON/)
+  assert.doesNotMatch(container.textContent, /Synthetic denial|JSON copied/)
+  clipboard.pending = undefined
+  await click('Copy JSON')
+  assert.match(container.textContent, /JSON copied · 1/)
+  assert.doesNotMatch(container.textContent, /Could not copy JSON/)
+  delete globalThis.navigator.clipboard
+  await language('zh')
+  await click('复制 JSON')
+  assert.match(container.textContent, /无法复制 JSON/)
+  assert.doesNotMatch(container.textContent, /已复制 JSON/)
+  await language('zh-TW')
+  await click('複製 JSON')
+  assert.match(container.textContent, /無法複製 JSON/)
+  assert.equal(writes.length, 2)
+})
+
+test('history JSON ignores late success and failure across filters, repeated views and account changes', async t => {
+  const { clipboard, writes } = historyClipboard(t)
+  const options = { noPreview: true, accountId: 'first' }
+  const rows = [{ ...job('same', 'failed'), params: { title: 'First' } }]
+  const { render, container, state, click, button } = setup(t, rows, options)
+  await render()
+  const stale = clipboard.pending = Promise.withResolvers()
+  await click('Copy JSON')
+  await click('Cancelled (0)')
+  await click('Copy JSON')
+  assert.match(container.textContent, /Nothing to copy/)
+  assert.equal(writes.length, 1)
+  await click('All (1)')
+  await act(async () => stale.resolve())
+  assert.doesNotMatch(container.textContent, /Nothing to copy|JSON copied|Copying…/)
+  const first = clipboard.pending = Promise.withResolvers()
+  await click('Copy JSON')
+  options.accountId = 'second'
+  state.rows = [{ ...rows[0], params: { title: 'Second' } }]
+  await render()
+  const second = clipboard.pending = Promise.withResolvers()
+  await click('Copy JSON')
+  await act(async () => first.reject(new Error('Previous account')))
+  assert.doesNotMatch(container.textContent, /Could not copy JSON|JSON copied/)
+  assert.notEqual(button('Copy JSON').getAttribute('disabled'), null)
+  options.accountId = 'first'
+  state.rows = rows
+  await render()
+  await act(async () => second.resolve())
+  assert.doesNotMatch(container.textContent, /Could not copy JSON|JSON copied|Copying…/)
+  assert.deepEqual(writes.map(items => items[0].title), ['First', 'First', 'Second'])
+  assert.deepEqual(state.posts, [])
+})
 
 test('history sorting preserves server ties, handles untitled jobs and restores the original order without requests', async t => {
   const rows = [
@@ -306,8 +425,26 @@ test('history search matches a final sigma and expanded uppercase letters in lit
   assert.deepEqual(state.posts, [])
 })
 
-test('history search and history sorting preserve empty and zero-match messages in all languages', async t => {
+test('history JSON clears feedback when a same-status row changes export fields', async t => {
+  const { clipboard, writes } = historyClipboard(t)
+  const initial = { ...job('same', 'failed'), params: { title: 'Before', provider: 'mock', route_model: 'one' } }
+  const { render, state, container, click, button } = setup(t, [initial], { noPreview: true })
+  await render()
+  clipboard.pending = Promise.withResolvers()
+  await click('Copy JSON')
+  assert.equal(writes[0][0].title, 'Before')
+  state.rows = [{ ...initial, params: { title: 'After', provider: 'example', route_model: 'two' } }]
+  await act(async () => globalThis.document.emit('visibilitychange'))
+  assert.doesNotMatch(container.textContent, /JSON copied|Copying…/)
+  assert.equal(button('Copy JSON').getAttribute('disabled'), null)
+  await act(async () => clipboard.pending.resolve())
+  assert.doesNotMatch(container.textContent, /JSON copied|Could not copy JSON/)
+  assert.equal(writes.length, 1)
+})
+
+test('history JSON, history search and history sorting preserve empty and zero-match messages in all languages', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { writes } = historyClipboard(t)
   const { render, state, click, container, language, button } = setup(t, [], { noPreview: true })
   state.account = () => ({ queued_count: 2, queue_version: 1 })
   await render()
@@ -318,6 +455,17 @@ test('history search and history sorting preserve empty and zero-match messages 
     en: ['Sort history', 'Newest first', 'Oldest first', 'Title A–Z'],
     zh: ['历史排序', '最新优先', '最早优先', '标题 A–Z'],
     'zh-TW': ['歷史排序', '最新優先', '最早優先', '標題 A–Z'],
+  }
+  const actions = {
+    en: ['Copy JSON', 'Nothing to copy. Clipboard unchanged.', 'JSON copied · 1'],
+    zh: ['复制 JSON', '没有可复制的记录，剪贴板未更改。', '已复制 JSON · 1'],
+    'zh-TW': ['複製 JSON', '沒有可複製的紀錄，剪貼簿未變更。', '已複製 JSON · 1'],
+  }
+  async function assertNoCopy(lang) {
+    const count = writes.length
+    await click(actions[lang][0])
+    assert.ok(container.textContent.includes(actions[lang][1]))
+    assert.equal(writes.length, count)
   }
   const languages = [
     ['en', 'Search history by title or prompt', 'Clear history search', 'Matching jobs', 'Failed',
@@ -333,6 +481,7 @@ test('history search and history sorting preserve empty and zero-match messages 
     assert.equal(historySearch(container).closest('LABEL').textContent, label)
     assert.equal(historySearch(container).value, 'Echo')
     assert.equal(historyResults(container), count + ' · 0 / 0 · ' + empty)
+    await assertNoCopy(lang)
     assert.equal(button(clear).getAttribute('disabled'), null)
   }
   state.rows = [{ ...job('other', 'queued'), params: { direction: { title: 'Echo' } } }, job('older', 'failed', 1)]
@@ -343,15 +492,22 @@ test('history search and history sorting preserve empty and zero-match messages 
     assertHistorySort(container, 2, sorts[lang])
     assert.equal(button(failed + ' (0)').getAttribute('aria-pressed'), 'true')
     assert.ok(historyResults(container).startsWith(count + ' · 0 / 2 · ' + wrongStatus))
+    await assertNoCopy(lang)
     await searchHistory(container, 'missing')
     await click(sorts[lang][2])
     assert.equal(historyResults(container), count + ' · 0 / 2 · ' + noHits)
+    await assertNoCopy(lang)
     await click(clear)
     assertHistorySort(container, 1, sorts[lang])
     assert.equal(button(failed + ' (1)').getAttribute('aria-pressed'), 'true')
     assert.equal(historyResults(container), count + ' · 1 / 2')
+    await click(actions[lang][0])
+    assert.ok(container.textContent.includes(actions[lang][2]))
+    assert.equal(container.textContent.includes(actions[lang][1]), false)
     await searchHistory(container, 'Echo')
+    assert.equal(container.textContent.includes(actions[lang][2]), false)
   }
+  assert.deepEqual(writes.map(items => items.map(item => item.status)), [['failed'], ['failed'], ['failed']])
   assert.deepEqual(state.posts, [])
 })
 
@@ -398,8 +554,9 @@ test('history search and history sorting keep the latest choices through superse
   assert.deepEqual(state.posts, [])
 })
 
-test('history search and history sorting leave no-key simulated submissions and live progress independent of hidden rows', async t => {
+test('history JSON, history search and history sorting follow no-key simulated submissions and live progress', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { clipboard, writes } = historyClipboard(t)
   const { render, state, container, click, button } = setup(t, [], { tree: true })
   state.nodes = []
   const row = { ...job('new', 'queued'), mock_reason: 'missing_key', params: { direction: { title: 'Dawn' } } }
@@ -408,6 +565,9 @@ test('history search and history sorting leave no-key simulated submissions and 
   await searchHistory(container, 'night')
   const input = historySearch(container)
   assert.ok(input.closest('FORM'))
+  assert.equal(button('Copy JSON').getAttribute('type'), 'button')
+  await click('Copy JSON')
+  assert.deepEqual(writes, [])
   assert.equal(input.emit('keydown', { key: 'Enter' }).defaultPrevented, true)
   assert.equal(button('Clear history search').getAttribute('type'), 'button')
   await click('Queued (0)')
@@ -422,6 +582,9 @@ test('history search and history sorting leave no-key simulated submissions and 
   assert.equal(stream.path, '/api/jobs/new/events')
   await searchHistory(container, 'DAW')
   assert.equal(historyResults(container), 'Matching jobs · 1 / 1')
+  clipboard.pending = Promise.withResolvers()
+  await click('Copy JSON')
+  assert.equal(writes[0][0].status, 'queued')
   const pending = Promise.withResolvers()
   state.history = () => pending.promise
   await act(async () => stream.send({ job_id: 'new', status: 'running', attempts: 1 }))
@@ -429,6 +592,11 @@ test('history search and history sorting leave no-key simulated submissions and 
   assert.equal(container.findAll('ARTICLE').length, 0)
   await click('Generating (1)')
   await click('Oldest first')
+  await act(async () => clipboard.pending.resolve())
+  assert.doesNotMatch(container.textContent, /JSON copied/)
+  await click('Copy JSON')
+  assert.equal(writes[1][0].status, 'running')
+  assert.equal(writes[1][0].title, 'Dawn')
   await searchHistory(container, 'night')
   await act(async () => pending.resolve([{ ...row, status: 'running', attempts: 1 }]))
   assert.equal(historySearch(container).value, 'night')
@@ -451,6 +619,8 @@ test('history search and history sorting leave no-key simulated submissions and 
   await click('Completed (1)')
   assertHistorySort(container, 1)
   assert.equal(container.findAll('ARTICLE').length, 1)
+  await click('Copy JSON')
+  assert.equal(writes[2][0].status, 'succeeded')
   assert.deepEqual(state.posts, [[base, { draft_id: draft.id, revision: 2, provider_profile: 'balanced' }]])
 })
 

@@ -34,6 +34,8 @@ Type part of a title or music prompt to search your history for this song. Searc
 
 Under **Sort history**, choose **Newest first** (default), **Oldest first**, or **Title A–Z**. Sorting changes only the order of visible jobs. Counts and queue positions stay the same. Clearing the search keeps your sort choice. Switching accounts restores **Newest first**. See [S46 · Sort generation history](docs/development.md#s46).
 
+Select **Copy JSON** beside **Matching jobs** to copy the visible jobs in their current order. The JSON array includes each job’s title, status, original creation time, and provider and model when available. Search and status filters apply. If the history is empty or nothing matches, a message appears and the clipboard stays unchanged. See [S47 · Copy visible generation history as JSON](docs/development.md#s47).
+
 ### 5. Compare, refine, and choose a release
 
 The **Version tree** keeps parent and child versions for a song. It supports the following review workflow.
@@ -114,7 +116,7 @@ Useful source checks are `make lint` and `QUYA_RUN_DB_TESTS=1 make test`. The da
 
 ## Status and scope
 
-The working tree includes **S46 generation history sorting**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
+The working tree includes **S47 copying visible generation history as JSON**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
 
 This is a source repository for a personal open-source project. There is no claim here that the planned multi-device studio, external provider generation, production audio pipeline, hosted storage, or other product-vision items are available in the current slice.
 

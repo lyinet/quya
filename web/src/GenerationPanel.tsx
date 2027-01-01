@@ -900,6 +900,42 @@ function historyMatch({ title, prompt, direction }: GenerationHistory['params'],
     ?? (Array.isArray(music.instruments) ? music.instruments.find(matches) : undefined)
 }
 
+type HistoryRow = { item: GenerationHistory, match?: string, title: string }
+
+function historyJSON(rows: HistoryRow[]) {
+  const text = (value: unknown) => typeof value === 'string' && value.trim() || undefined
+  // Never copy whole snapshots. Prompts and other parameters stay on the page.
+  return JSON.stringify(rows.map(({ item: { status, params, mock, created_at }, title }) => ({
+    title, status,
+    provider: text(params.provider) ?? (mock ? 'mock' : undefined),
+    model: text(params.route_model) ?? text(params.model),
+    created_at,
+  })), null, 2)
+}
+
+function CopyHistory({ rows, lang, resultsId }: {
+  rows: HistoryRow[], lang: GenerationHistoryLanguage, resultsId: string
+}) {
+  const copy = generationHistoryCopy[lang]
+  const { run, busy, error } = useAction()
+  const [copied, setCopied] = useState<number>()
+
+  function copyVisible() {
+    if (!rows.length) return setCopied(0)
+    void run(() => navigator.clipboard.writeText(historyJSON(rows)), () => setCopied(rows.length))
+  }
+
+  return (
+    <div className="history-copy">
+      <button type="button" className="secondary-button" aria-describedby={resultsId}
+        disabled={busy} onClick={copyVisible}>{copy.copyJSON}</button>
+      {error ? <span role="alert" className="form-error">{copy.copyJSONFailed}</span>
+        : <span role="status">{busy ? copy.copyingJSON : copied === 0 ? copy.nothingToCopy
+          : copied && `${copy.jsonCopied} · ${copied}`}</span>}
+    </div>
+  )
+}
+
 function HistoryItems({ history, current, lang, receipt, queueVersion, paused, busy, pending, execute }: {
   history: GenerationHistory[], current?: Generation, lang: GenerationHistoryLanguage, receipt?: QueueRetry,
   queueVersion: number, paused: boolean, busy: boolean, pending?: Command, execute: (action: Command) => void
@@ -912,7 +948,7 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
   const resultsId = useId()
   const keyword = historySearchText(query.trim())
   const counts = { all: 0, queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 }
-  const visible: { item: GenerationHistory, match?: string, title: string }[] = []
+  const visible: HistoryRow[] = []
   for (const row of history) {
     const match = keyword ? historyMatch(row.params, keyword) : undefined
     if (keyword && !match) continue
@@ -921,7 +957,7 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
     counts.all++
     counts[item.status]++
     if (filter !== 'all' && filter !== item.status) continue
-    visible.push({ item, match, title: order === 'titleAZ' ? historyTitle(row.params) : '' })
+    visible.push({ item, match, title: historyTitle(row.params) })
   }
   // The API already returns newest first. Sort only this render's rows, keeping ties in API order.
   if (order === 'oldestFirst') {
@@ -934,6 +970,9 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
   }
   const emptyMessage = !history.length ? copy.empty : !keyword ? copy.noMatches
     : counts.all ? copy.noMatchesInStatus : copy.noHistoryMatches
+  // Drop pending feedback when the visible export changes, but keep it through
+  // polls that return the same rows and export fields.
+  const copyKey = JSON.stringify([query, filter, order, !history.length, historyJSON(visible)])
   return (
     <section className="generation-history" aria-label={copy.title}>
       <h3>{copy.title}</h3>
@@ -973,10 +1012,13 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
           ))}
         </div>
       </fieldset>
-      <p id={resultsId} className="history-results" role="status">
-        {copy.matchingJobs} · {visible.length} / {history.length}
-        {!visible.length && ' · ' + emptyMessage}
-      </p>
+      <div className="history-summary">
+        <p id={resultsId} className="history-results" role="status">
+          {copy.matchingJobs} · {visible.length} / {history.length}
+          {!visible.length && ' · ' + emptyMessage}
+        </p>
+        <CopyHistory key={copyKey} rows={visible} lang={lang} resultsId={resultsId} />
+      </div>
       {visible.map(({ item, match }) => {
         const ready = positionReady(item, queueVersion)
         const kind = item.status === 'queued' ? 'cancel' : item.status === 'failed' ? 'retry' : 'replay'

@@ -1517,3 +1517,27 @@ Sorting applies only to jobs visible after [status filtering](#s41) and [search]
 排序只影响[状态筛选](#s41)和[搜索](#s45)后可见的任务。各项计数、历史为空或无匹配时的提示、队列位置和批量操作范围均不变。更改筛选、清空搜索、切换语言或更新进度时保留排序。切换账号后恢复「最新优先」。排序在浏览器本地完成，不增加请求，也不影响轮询或无密钥模拟生成。
 
 排序只影響[狀態篩選](#s41)和[搜尋](#s45)後可見的任務。各項計數、歷史為空或沒有符合項目時的提示、佇列位置和批次操作範圍均不變。變更篩選、清除搜尋、切換語言或更新進度時保留排序。切換帳號後恢復「最新優先」。排序在瀏覽器本機完成，不會增加請求，也不影響輪詢或無金鑰模擬生成。
+
+<a id="s47"></a>
+
+### S47 · Copy visible generation history as JSON / 将可见生成历史复制为 JSON / 將可見生成歷史複製為 JSON
+
+In **Generation history**, choose a [status](#s41), enter a [search term](#s45) or change the [sort order](#s46). **Copy JSON** copies only the rows visible when you click, in the order shown. The browser reports the count after the write succeeds. An empty history or a search or filter with no matches leaves the clipboard unchanged. If copying fails, check clipboard permissions and try again.
+
+在「生成历史」中选择[状态](#s41)、输入[搜索词](#s45)或调整[排序](#s46)。「复制 JSON」只按点击时的显示顺序复制可见记录，写入成功后显示复制条数。历史为空、搜索或筛选无匹配时会提示，剪贴板内容保持不变。复制失败时，请检查剪贴板权限后重试。
+
+在「生成歷史」中選擇[狀態](#s41)、輸入[搜尋詞](#s45)或調整[排序](#s46)。「複製 JSON」只依點選當下的顯示順序複製可見紀錄，寫入成功後顯示複製筆數。歷史為空、搜尋或篩選沒有符合項目時會顯示提示，剪貼簿內容維持不變。複製失敗時，請檢查剪貼簿權限後重試。
+
+| JSON field / 字段 / 欄位 | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `title` | Same title as title sorting, or `""` if missing | 沿用标题排序取值，缺失时为 `""` | 沿用標題排序取值，缺少時為 `""` |
+| `status` | Current status code, including live progress | 当前状态码，包含实时进度更新 | 目前狀態碼，包含即時進度更新 |
+| `provider` | `params.provider`, falling back to `mock` for simulated jobs | 优先取 `params.provider`，模拟任务缺失时用 `mock` | 優先取 `params.provider`，模擬任務缺少時用 `mock` |
+| `model` | `params.route_model`, then `params.model` | 依次取 `params.route_model`、`params.model` | 依序取 `params.route_model`、`params.model` |
+| `created_at` | Original timestamp with its offset and precision | 保留原始时间戳的时区偏移和精度 | 保留原始時間戳記的時區偏移和精度 |
+
+The JSON array omits unavailable provider and model fields, prompts and lyrics. Copying runs locally without submitting jobs or contacting a provider. Changing accounts or the visible results clears feedback from the previous view.
+
+JSON 数组省略不可用的供应商和模型字段，也不包含提示词或歌词。复制在本地完成，不会提交任务或请求供应商。切换账号或改变可见结果后，旧视图的复制提示会清除。
+
+JSON 陣列省略無法取得的供應商和模型欄位，也不包含提示詞或歌詞。複製在本機完成，不會送出任務或連線到供應商。切換帳號或變更可見結果後，舊畫面的複製提示會清除。
