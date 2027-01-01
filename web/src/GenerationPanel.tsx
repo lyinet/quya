@@ -863,7 +863,30 @@ function QueueHint({ job, lang, paused, ready, showLast }: {
 }
 
 const historyFilters = ['all', ...generationStatuses] as const
+const historyDates = ['allDates', 'today', 'last7Days', 'last30Days', 'older'] as const
 const historyOrders = ['newestFirst', 'oldestFirst', 'titleAZ'] as const
+
+function historyDateBounds() {
+  const now = new Date()
+  // Count calendar days including today. A local day can be shorter or longer than 24 hours.
+  const midnight = (offset: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset).getTime()
+  return { tomorrow: midnight(1), today: midnight(0), last7Days: midnight(-6), last30Days: midnight(-29) }
+}
+
+function useHistoryDateBounds() {
+  const [bounds, setBounds] = useState(historyDateBounds)
+  useEffect(() => {
+    // An idle history can stay open past midnight without a queue poll.
+    const refresh = () => setBounds(historyDateBounds())
+    const timer = setTimeout(refresh, bounds.tomorrow - new Date().getTime())
+    window.addEventListener('focus', refresh)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [bounds])
+  return bounds
+}
 
 function historySearchText(text: string) {
   // Lowercase ẞ to ß first, then uppercase both forms to SS and both σ and ς to Σ.
@@ -1009,6 +1032,8 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
   const copy = generationHistoryCopy[lang]
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<typeof historyFilters[number]>('all')
+  const [date, setDate] = useState<typeof historyDates[number]>('allDates')
+  const bounds = useHistoryDateBounds()
   const [provider, setProvider] = useState('')
   const [model, setModel] = useState('')
   const [order, setOrder] = useState<typeof historyOrders[number]>('newestFirst')
@@ -1016,6 +1041,7 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
   const resultsId = useId()
   const keyword = historySearchText(query.trim())
   const counts = { all: 0, queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 }
+  const dateCounts = { allDates: 0, today: 0, last7Days: 0, last30Days: 0, older: 0 }
   const providers: (string | undefined)[] = []
   const models: (string | undefined)[] = []
   const visible: HistoryRow[] = []
@@ -1023,12 +1049,24 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
     const match = keyword ? historyMatch(row.params, keyword) : undefined
     if (keyword && !match) continue
     // Live progress can be ahead of the song snapshot. Count the same status we display.
-    const item = current?.id === row.id ? { ...row, ...current, params: row.params } : row
+    const item = current?.id === row.id ? { ...row, ...current, params: row.params, created_at: row.created_at } : row
     const source = historySource(item)
     const matchesStatus = filter === 'all' || filter === item.status
     const matchesProvider = !provider || provider === source.provider
     const matchesModel = !model || model === source.model
+    const created = Date.parse(row.created_at)
+    const matchesDate = {
+      allDates: true,
+      today: created >= bounds.today && created < bounds.tomorrow,
+      last7Days: created >= bounds.last7Days && created < bounds.tomorrow,
+      last30Days: created >= bounds.last30Days && created < bounds.tomorrow,
+      older: created < bounds.last30Days,
+    }
     // Each control counts rows matching the other controls, so alternatives stay selectable.
+    if (matchesStatus && matchesProvider && matchesModel) {
+      for (const key of historyDates) if (matchesDate[key]) dateCounts[key]++
+    }
+    if (!matchesDate[date]) continue
     if (matchesStatus && matchesModel) providers.push(source.provider)
     if (matchesStatus && matchesProvider) models.push(source.model)
     if (!matchesProvider || !matchesModel) continue
@@ -1045,12 +1083,13 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
       ? titles.compare(a.title, b.title)
       : Number(!a.title) - Number(!b.title))
   }
-  const emptyMessage = !history.length ? copy.empty : provider || model ? copy.noFilterMatches
+  const emptyMessage = !history.length ? copy.empty : date !== 'allDates' ? copy.noDateMatches
+    : provider || model ? copy.noFilterMatches
     : !keyword ? copy.noMatches : counts.all ? copy.noMatchesInStatus : copy.noHistoryMatches
   // Drop pending feedback when the visible export changes, but keep it through
   // polls that return the same rows and export fields.
   const exportRows = visible.map(historyExportRow)
-  const copyKey = JSON.stringify([query, filter, provider, model, order, !history.length, exportRows])
+  const copyKey = JSON.stringify([query, filter, date, provider, model, order, !history.length, exportRows])
   return (
     <section className="generation-history" aria-label={copy.title}>
       <h3>{copy.title}</h3>
@@ -1079,16 +1118,28 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
           ))}
         </div>
       </fieldset>
+      <fieldset className="generation-history-filters">
+        <legend>{copy.filterDate}</legend>
+        <div>
+          {historyDates.map(key => (
+            <button key={key} type="button" className="secondary-button"
+              aria-pressed={date === key} aria-describedby={resultsId} onClick={() => setDate(key)}>
+              {copy[key]} ({dateCounts[key]})
+            </button>
+          ))}
+        </div>
+      </fieldset>
       <div className="history-sources">
         <HistorySelect label={copy.filterProvider} all={copy.allProviders} choices={providers}
           value={provider} onChange={setProvider} resultsId={resultsId} />
         <HistorySelect label={copy.filterModel} all={copy.allModels} choices={models}
           value={model} onChange={setModel} resultsId={resultsId} />
         <button type="button" className="secondary-button" aria-describedby={resultsId}
-          disabled={!query && filter === 'all' && !provider && !model}
+          disabled={!query && filter === 'all' && date === 'allDates' && !provider && !model}
           onClick={() => {
             setQuery('')
             setFilter('all')
+            setDate('allDates')
             setProvider('')
             setModel('')
             search.current?.focus()

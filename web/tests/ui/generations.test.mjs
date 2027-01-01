@@ -190,6 +190,202 @@ function chooseHistory(container, label, value) {
   })
 }
 
+function assertHistoryDates(container, counts, selected = 0,
+  labels = ['Creation date (local time)', 'All dates', 'Today', 'Last 7 days', 'Last 30 days', 'Older']) {
+  const legend = container.findAll('LEGEND').find(el => el.textContent === labels[0])
+  assert.ok(legend, 'Missing ' + labels[0])
+  const buttons = legend.closest('FIELDSET').findAll('BUTTON')
+  assert.deepEqual(buttons.map(el => el.textContent), labels.slice(1).map((label, i) => label + ' (' + counts[i] + ')'))
+  for (const [index, button] of buttons.entries()) {
+    assert.equal(button.getAttribute('type'), 'button')
+    assert.equal(button.getAttribute('aria-pressed'), String(selected === index))
+    assert.equal(button.getAttribute('aria-describedby'), historySearch(container).getAttribute('aria-describedby'))
+  }
+}
+
+for (const [scenario, year, month, day] of [
+  ['spring transition and leap day', 2028, 2, 14], ['fall transition', 2027, 10, 9], ['new year', 2027, 0, 2],
+]) {
+  test('history date boundaries use local calendar days across ' + scenario, async t => {
+    const midnight = days => new Date(year, month, day + days).getTime()
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: midnight(0) })
+    const iso = ms => new Date(ms).toISOString()
+    // The written day can differ from the local day. Keep sub-millisecond precision at midnight.
+    const offset = ms => iso(ms - 12 * 3600_000).replace('Z', '999-12:00')
+    const rows = [
+      iso(midnight(1)), iso(midnight(1) - 1), offset(midnight(0)), offset(midnight(0) - 1),
+      iso(midnight(-6)), iso(midnight(-6) - 1), iso(midnight(-29)), iso(midnight(-29) - 1),
+    ].map((created_at, index) => ({ ...job('day' + index, 'succeeded', 8 - index), created_at }))
+    const { render, container, click } = setup(t, rows, { noPreview: true })
+    await render()
+    const counts = [8, 2, 4, 6, 1]
+    assertHistoryDates(container, counts)
+    for (const [name, selected, revisions] of [
+      ['Today (2)', 1, [7, 6]], ['Last 7 days (4)', 2, [7, 6, 5, 4]],
+      ['Last 30 days (6)', 3, [7, 6, 5, 4, 3, 2]], ['Older (1)', 4, [1]],
+      ['All dates (8)', 0, [8, 7, 6, 5, 4, 3, 2, 1]],
+    ]) {
+      await click(name)
+      assertHistoryDates(container, counts, selected)
+      assert.deepEqual(historyRevisions(container), revisions)
+    }
+  })
+}
+
+test('history date rejects malformed timestamps without classifying them or replacing confirmed history', async t => {
+  const valid = { ...job('valid', 'failed', 1), created_at: '2028-02-29T23:30:00.123456-08:00' }
+  const { render, state, container } = setup(t, [valid], { noPreview: true })
+  await render()
+  for (const created_at of ['not-a-date', '2027-02-29T12:00:00Z', '2028-04-31T10:00:00-06:00', '0', '2028-05-01T24:00:00Z', null]) {
+    state.rows = [valid, { ...job('bad', 'failed', 2), created_at }]
+    await act(async () => globalThis.document.emit('visibilitychange'))
+    assert.match(container.textContent, /Generation history could not be loaded/)
+    assert.deepEqual(historyRevisions(container), [1])
+  }
+})
+
+test('history date rolls over at local midnight without polling or keeping stale copy feedback', async t => {
+  const midnight = new Date(2027, 10, 8).getTime()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: midnight - 10 })
+  const { clipboard } = historyClipboard(t)
+  const { render, state, container, click, button } = setup(t, [
+    { ...job('only', 'succeeded'), created_at: new Date(midnight - 100).toISOString() },
+  ], { noPreview: true })
+  await render()
+  const reads = [state.historyReads, state.accountReads]
+  await click('Today (1)')
+  const pending = clipboard.pending = Promise.withResolvers()
+  await click('Copy TSV')
+  await click('Last 7 days (1)')
+  await act(async () => pending.resolve())
+  assert.doesNotMatch(container.textContent, /TSV copied|Copying TSV/)
+  await click('Today (1)')
+  await click('Copy JSON')
+  assert.match(container.textContent, /JSON copied/)
+  await act(async () => t.mock.timers.tick(9))
+  assertHistoryDates(container, [1, 1, 1, 1, 0], 1)
+  await act(async () => t.mock.timers.tick(1))
+  assertHistoryDates(container, [1, 0, 1, 1, 0], 1)
+  assert.deepEqual(historyRevisions(container), [])
+  assert.doesNotMatch(container.textContent, /JSON copied/)
+  assert.equal(button('Clear history filters').getAttribute('disabled'), null)
+  await click('Clear history filters')
+  assert.deepEqual(historyRevisions(container), [2])
+  assert.deepEqual([state.historyReads, state.accountReads], reads)
+})
+
+test('history date counts combine with live status, search, provider and model for all three sorted copies', async t => {
+  const { writes, texts } = historyClipboard(t)
+  const stamp = days => new Date(2027, 0, 3 - days, 12).toISOString()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse(stamp(0)) })
+  const rows = [
+    ['current', 'queued', 'Z Moon', 0], ['status', 'failed', 'Moon', 0],
+    ['search', 'running', 'Sun', 0], ['provider', 'running', 'Moon', 0, 'beta'],
+    ['model', 'running', 'Moon', 0, 'alpha', 'Lake'], ['other', 'running', 'A Moon', 3],
+    ['month', 'running', 'Moon', 10], ['older', 'running', 'Moon', 30],
+  ].map(([id, status, title, days, provider = 'alpha', route_model = 'Slate'], i) => ({
+    ...job(id, status, i + 2), created_at: stamp(days), params: { title, provider, route_model, model: 'unused' },
+  }))
+  const { render, state, container, click, button } = setup(t, rows)
+  await render()
+  await click('Last 7 days (6)')
+  await searchHistory(container, ' mOoN ')
+  await chooseHistory(container, 'Provider', 'alpha')
+  await chooseHistory(container, 'Model', 'Slate')
+  await click('Generating (1)')
+  assertHistoryDates(container, [3, 0, 1, 2, 1], 2)
+  await act(async () => state.streams.at(-1).send({ job_id: 'current', status: 'running', attempts: 2 }))
+  const reads = [state.historyReads, state.accountReads]
+  assertHistoryDates(container, [4, 1, 2, 3, 1], 2)
+  assert.equal(historyResults(container), 'Matching jobs · 2 / 8')
+  assert.equal(button('Generating (2)').getAttribute('aria-pressed'), 'true')
+  assert.ok(button('All (3)'))
+  assert.ok(button('Failed (1)'))
+  assert.deepEqual(historyOptions(container, 'Provider'), ['All providers (3)', 'alpha (2)', 'beta (1)'])
+  assert.deepEqual(historyOptions(container, 'Model'), ['All models (3)', 'Lake (1)', 'Slate (2)'])
+  const z = { title: 'Z Moon', status: 'running', provider: 'alpha', model: 'Slate', created_at: stamp(0) }
+  const a = { ...z, title: 'A Moon', created_at: stamp(3) }
+  assert.deepEqual(historyRevisions(container), [2, 7])
+  await click('Copy JSON')
+  assert.deepEqual(writes, [[z, a]])
+  await click('Oldest first')
+  assert.deepEqual(historyRevisions(container), [7, 2])
+  await click('Copy Markdown')
+  assert.equal(texts[1], [a, z].map(row => '- title: ' + row.title +
+    '\n  - status: running\n  - provider: alpha\n  - model: Slate\n  - created_at: ' + row.created_at).join('\n\n'))
+  await click('Title A–Z')
+  await click('Copy TSV')
+  assert.equal(texts[2], [historyTSVHeader, ...[a, z].map(row => Object.values(row).join('\t'))].join('\n'))
+  await click('Older (1)')
+  assert.deepEqual(historyRevisions(container), [9])
+  assert.deepEqual(historyOptions(container, 'Model'), ['All models (1)', 'Slate (1)'])
+  await click('All dates (4)')
+  assert.equal(historyResults(container), 'Matching jobs · 4 / 8')
+  assert.deepEqual([state.historyReads, state.accountReads], reads)
+  assert.deepEqual(state.posts, [])
+})
+
+test('history date zero matches, empty history, clearing and account reset in all languages', async t => {
+  const { texts } = historyClipboard(t)
+  const options = { noPreview: true, accountId: 'first' }
+  const { render, state, container, click, language, button } = setup(t, [], options)
+  const labels = [
+    ['en', ['Creation date (local time)', 'All dates', 'Today', 'Last 7 days', 'Last 30 days', 'Older'],
+      'No saved generations for this song yet.', 'No jobs match this date range and the other filters. Choose “All dates” or clear the history filters.',
+      'Copy JSON', 'Copy Markdown', 'Copy TSV', 'Nothing to copy. Clipboard unchanged.'],
+    ['zh', ['创建时间（本地日期）', '全部日期', '今天', '近 7 天', '近 30 天', '更早'],
+      '这首歌还没有保存的生成任务。', '没有同时符合此日期范围和其他条件的任务。请选择「全部日期」或清除历史筛选。',
+      '复制 JSON', '复制 Markdown', '复制 TSV', '没有可复制的记录，剪贴板未更改。'],
+    ['zh-TW', ['建立時間（本機日期）', '全部日期', '今天', '近 7 天', '近 30 天', '更早'],
+      '這首歌還沒有保存的生成任務。', '沒有同時符合此日期範圍和其他條件的任務。請選取「全部日期」或清除歷史篩選。',
+      '複製 JSON', '複製 Markdown', '複製 TSV', '沒有可複製的紀錄，剪貼簿未變更。'],
+  ]
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2027, 0, 2).getTime() })
+  await render()
+  await click('Today (0)')
+  for (const [lang, dates, empty] of labels) {
+    await language(lang)
+    assertHistoryDates(container, [0, 0, 0, 0, 0], 1, dates)
+    assert.ok(historyResults(container).endsWith('0 / 0 · ' + empty))
+  }
+  state.rows = [
+    { ...job('one', 'failed', 1), params: { title: 'Z Moon', provider: 'alpha', model: 'Mix' } },
+    { ...job('two', 'succeeded', 2), params: { title: 'A Moon' } },
+  ]
+  await act(async () => globalThis.document.emit('visibilitychange'))
+  await language('en')
+  await click('Last 7 days (2)')
+  await click('Title A–Z')
+  await searchHistory(container, 'Z')
+  await click('Failed (1)')
+  await chooseHistory(container, 'Provider', 'alpha')
+  await chooseHistory(container, 'Model', 'Mix')
+  await click('Today (0)')
+  for (const [lang, dates, , message, json, md, tsv, nothing] of labels) {
+    await language(lang)
+    assertHistoryDates(container, [1, 0, 1, 1, 0], 1, dates)
+    assert.ok(historyResults(container).endsWith('0 / 2 · ' + message))
+    for (const copy of [json, md, tsv]) await click(copy)
+    assert.ok(container.textContent.includes(nothing))
+  }
+  assert.deepEqual(texts, [])
+  await language('en')
+  await click('Clear history search')
+  assertHistoryDates(container, [1, 0, 1, 1, 0], 1)
+  await click('Clear history filters')
+  assert.deepEqual(historyRevisions(container), [2, 1])
+  assertHistorySort(container, 2)
+  assertHistoryDates(container, [2, 0, 2, 2, 0])
+  assert.equal(button('Clear history filters').getAttribute('disabled'), '')
+  assert.equal(globalThis.document.activeElement, historySearch(container))
+  await click('Older (0)')
+  options.accountId = 'second'
+  await render()
+  assertHistoryDates(container, [2, 0, 2, 2, 0])
+  assertHistorySort(container, 0)
+  assert.deepEqual(historyRevisions(container), [1, 2])
+})
+
 test('history provider and model counts combine with search, status, sorting and visible JSON', async t => {
   const { writes } = historyClipboard(t)
   const rows = [

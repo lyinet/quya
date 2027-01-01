@@ -1420,11 +1420,11 @@ Migration `0022_provider_profile_defaults.sql` starts existing accounts without 
 
 ### S41 · Generation history filters / 生成历史筛选 / 生成歷史篩選
 
-**Generation history** opens with **All** selected. Each status shows a count for your current song, including zero. Select a status to see matching jobs in the [selected order](#s46). Jobs waiting in a paused queue still count as **Queued**. Choosing **All** removes the status filter and keeps the [search](#s45) and [provider and model filters](#s48).
+**Generation history** opens with **All** selected. Each status shows a count for your current song, including zero. Select a status to see matching jobs in the [selected order](#s46). Jobs waiting in a paused queue still count as **Queued**. Choosing **All** removes the status filter and keeps the [search](#s45), [date range](#s51) and [provider and model filters](#s48).
 
-「生成历史」默认选中「全部」。每种状态都显示你在这首歌中的任务数，包括零。选择状态后，符合条件的任务按[所选顺序](#s46)显示。队列暂停时，等待中的任务仍计入「排队中」。选择「全部」会解除状态筛选并保留[搜索词](#s45)和[供应商、模型筛选](#s48)。
+「生成历史」默认选中「全部」。每种状态都显示你在这首歌中的任务数，包括零。选择状态后，符合条件的任务按[所选顺序](#s46)显示。队列暂停时，等待中的任务仍计入「排队中」。选择「全部」会解除状态筛选并保留[搜索词](#s45)、[日期范围](#s51)和[供应商、模型筛选](#s48)。
 
-「生成歷史」預設選取「全部」。每種狀態都會顯示你在這首歌中的任務數，包含零。選取狀態後，符合條件的任務會依[所選順序](#s46)顯示。佇列暫停時，等待中的任務仍計入「排隊中」。選取「全部」會解除狀態篩選並保留[搜尋詞](#s45)和[供應商、模型篩選](#s48)。
+「生成歷史」預設選取「全部」。每種狀態都會顯示你在這首歌中的任務數，包含零。選取狀態後，符合條件的任務會依[所選順序](#s46)顯示。佇列暫停時，等待中的任務仍計入「排隊中」。選取「全部」會解除狀態篩選並保留[搜尋詞](#s45)、[日期範圍](#s51)和[供應商、模型篩選](#s48)。
 
 The browser uses the signed-in account’s `GET /api/songs/{song_id}/generations` response and applies live progress to the matching job before counting and filtering. Only a complete HTTP 200 response can replace the list. A job waiting to retry returns to **Generating** when a new attempt starts. Switching filters sends no request. Bulk cancellation and retry still cover eligible jobs across all your songs.
 
@@ -1496,11 +1496,11 @@ In **Generation history**, type part of a title or music prompt. The browser tri
 
 在「生成歷史」輸入標題或音樂提示詞的一部分。瀏覽器忽略首尾空白和大小寫，依字面比對子字串。搜尋範圍包含儲存的音樂方向（標題、曲風、情緒、樂器、演唱和視角）以及單獨儲存的標題或提示詞。每個任務只顯示一次，並顯示首個符合的欄位內容。歌詞和供應商中繼資料不列入搜尋。
 
-Each status counts jobs matching the search and [provider and model filters](#s48). **Matching jobs** shows the visible count and this song’s total for the current account. Messages distinguish an empty history, no keyword matches and matches in other statuses only. **Clear history search** keeps the other filters. Switching languages preserves all choices. Switching accounts resets them. Search runs locally on the latest confirmed history and live progress. It sends no requests and leaves simulation, polling and bulk actions unchanged.
+Each status counts jobs matching the search, [date range](#s51) and [provider and model filters](#s48). **Matching jobs** shows the visible count and this song’s total for the current account. Messages distinguish an empty history, no keyword matches and matches in other statuses only. **Clear history search** keeps the other filters. Switching languages preserves all choices. Switching accounts resets them. Search runs locally on the latest confirmed history and live progress. It sends no requests and leaves simulation, polling and bulk actions unchanged.
 
-各状态统计符合关键词和[供应商、模型筛选](#s48)的任务。「匹配任务」显示可见数与当前账号在这首歌中的任务总数。历史为空、关键词无匹配、仅其他状态有匹配时分别提示。「清空历史搜索」保留其他筛选条件，切换语言保留所有条件，切换账号重置所有条件。搜索在本地使用最近确认的历史和实时进度，不发送请求，不影响模拟生成、轮询或批量操作。
+各状态统计符合关键词、[日期范围](#s51)和[供应商、模型筛选](#s48)的任务。「匹配任务」显示可见数与当前账号在这首歌中的任务总数。历史为空、关键词无匹配、仅其他状态有匹配时分别提示。「清空历史搜索」保留其他筛选条件，切换语言保留所有条件，切换账号重置所有条件。搜索在本地使用最近确认的历史和实时进度，不发送请求，不影响模拟生成、轮询或批量操作。
 
-各狀態統計符合搜尋詞和[供應商、模型篩選](#s48)的任務。「符合的任務」顯示可見數與目前帳號在這首歌中的任務總數。歷史為空、搜尋詞沒有符合項目、僅其他狀態有符合項目時分別提示。「清除歷史搜尋」保留其他篩選條件，切換語言保留所有條件，切換帳號重設所有條件。搜尋在本機使用最近確認的歷史和即時進度，不會傳送請求，也不會影響模擬生成、輪詢或批次操作。
+各狀態統計符合搜尋詞、[日期範圍](#s51)和[供應商、模型篩選](#s48)的任務。「符合的任務」顯示可見數與目前帳號在這首歌中的任務總數。歷史為空、搜尋詞沒有符合項目、僅其他狀態有符合項目時分別提示。「清除歷史搜尋」保留其他篩選條件，切換語言保留所有條件，切換帳號重設所有條件。搜尋在本機使用最近確認的歷史和即時進度，不會傳送請求，也不會影響模擬生成、輪詢或批次操作。
 
 <a id="s46"></a>
 
@@ -1512,21 +1512,21 @@ In **Sort history**, **Newest first** keeps the server’s order by default. **O
 
 「歷史排序」預設選取「最新優先」，沿用伺服器順序。「最早優先」依建立時間遞增排列。「標題 A–Z」依目前語言比較標題，忽略大小寫，「曲目 2」排在「曲目 10」前。瀏覽器依序從 `params.title` 和 `params.direction.title` 取第一個非空白文字標題。依標題排序時，沒有標題的任務排在最後。時間或標題相同時保留伺服器順序。
 
-Sorting applies only to jobs visible after [status filtering](#s41), [search](#s45) and [provider and model filtering](#s48). Counts, empty and no-match messages, queue positions and bulk actions stay the same. Changes to filters, language and live progress keep the selected sort. Switching accounts restores **Newest first**. The browser sorts locally without extra requests or changes to polling or no-key simulation.
+Sorting applies only to jobs visible after [status filtering](#s41), [search](#s45), [date filtering](#s51) and [provider and model filtering](#s48). Counts, empty and no-match messages, queue positions and bulk actions stay the same. Changes to filters, language and live progress keep the selected sort. Switching accounts restores **Newest first**. The browser sorts locally without extra requests or changes to polling or no-key simulation.
 
-排序只影响[状态筛选](#s41)、[搜索](#s45)和[供应商、模型筛选](#s48)后可见的任务。各项计数、历史为空或无匹配时的提示、队列位置和批量操作范围均不变。更改筛选、清空搜索、切换语言或更新进度时保留排序。切换账号后恢复「最新优先」。排序在浏览器本地完成，不增加请求，也不影响轮询或无密钥模拟生成。
+排序只影响[状态筛选](#s41)、[搜索](#s45)、[日期筛选](#s51)和[供应商、模型筛选](#s48)后可见的任务。各项计数、历史为空或无匹配时的提示、队列位置和批量操作范围均不变。更改筛选、清空搜索、切换语言或更新进度时保留排序。切换账号后恢复「最新优先」。排序在浏览器本地完成，不增加请求，也不影响轮询或无密钥模拟生成。
 
-排序只影響[狀態篩選](#s41)、[搜尋](#s45)和[供應商、模型篩選](#s48)後可見的任務。各項計數、歷史為空或沒有符合項目時的提示、佇列位置和批次操作範圍均不變。變更篩選、清除搜尋、切換語言或更新進度時保留排序。切換帳號後恢復「最新優先」。排序在瀏覽器本機完成，不會增加請求，也不影響輪詢或無金鑰模擬生成。
+排序只影響[狀態篩選](#s41)、[搜尋](#s45)、[日期篩選](#s51)和[供應商、模型篩選](#s48)後可見的任務。各項計數、歷史為空或沒有符合項目時的提示、佇列位置和批次操作範圍均不變。變更篩選、清除搜尋、切換語言或更新進度時保留排序。切換帳號後恢復「最新優先」。排序在瀏覽器本機完成，不會增加請求，也不影響輪詢或無金鑰模擬生成。
 
 <a id="s47"></a>
 
 ### S47 · Copy visible generation history as JSON / 将可见生成历史复制为 JSON / 將可見生成歷史複製為 JSON
 
-In **Generation history**, choose a [status](#s41), enter a [search term](#s45), filter by [provider or model](#s48) or change the [sort order](#s46). **Copy JSON** copies only the rows visible when you click, in the order shown. The browser reports the count after the write succeeds. An empty history or a search or filter with no matches leaves the clipboard unchanged. If copying fails, check clipboard permissions and try again.
+In **Generation history**, choose a [status](#s41), enter a [search term](#s45), filter by [date](#s51), [provider or model](#s48) or change the [sort order](#s46). **Copy JSON** copies only the rows visible when you click, in the order shown. The browser reports the count after the write succeeds. An empty history or a search or filter with no matches leaves the clipboard unchanged. If copying fails, check clipboard permissions and try again.
 
-在「生成历史」中选择[状态](#s41)、输入[搜索词](#s45)、按[供应商或模型](#s48)筛选或调整[排序](#s46)。「复制 JSON」只按点击时的显示顺序复制可见记录，写入成功后显示复制条数。历史为空、搜索或筛选无匹配时会提示，剪贴板内容保持不变。复制失败时，请检查剪贴板权限后重试。
+在「生成历史」中选择[状态](#s41)、输入[搜索词](#s45)、按[日期](#s51)、[供应商或模型](#s48)筛选或调整[排序](#s46)。「复制 JSON」只按点击时的显示顺序复制可见记录，写入成功后显示复制条数。历史为空、搜索或筛选无匹配时会提示，剪贴板内容保持不变。复制失败时，请检查剪贴板权限后重试。
 
-在「生成歷史」中選擇[狀態](#s41)、輸入[搜尋詞](#s45)、依[供應商或模型](#s48)篩選或調整[排序](#s46)。「複製 JSON」只依點選當下的顯示順序複製可見紀錄，寫入成功後顯示複製筆數。歷史為空、搜尋或篩選沒有符合項目時會顯示提示，剪貼簿內容維持不變。複製失敗時，請檢查剪貼簿權限後重試。
+在「生成歷史」中選擇[狀態](#s41)、輸入[搜尋詞](#s45)、依[日期](#s51)、[供應商或模型](#s48)篩選或調整[排序](#s46)。「複製 JSON」只依點選當下的顯示順序複製可見紀錄，寫入成功後顯示複製筆數。歷史為空、搜尋或篩選沒有符合項目時會顯示提示，剪貼簿內容維持不變。複製失敗時，請檢查剪貼簿權限後重試。
 
 | JSON field / 字段 / 欄位 | English | 简体中文 | 繁體中文 |
 | --- | --- | --- | --- |
@@ -1552,21 +1552,21 @@ JSON 陣列省略無法取得的供應商和模型欄位，也不包含提示詞
 
 「供應商」和「模型」取自目前帳號在這首歌中已確認的歷史紀錄，沿用[複製 JSON 的欄位規則](#s47)。瀏覽器移除首尾空白，忽略空值和非文字欄位，依名稱精確比對。無金鑰模擬任務歸入 `mock`。缺少某項值的任務仍計入對應的「全部供應商」或「全部模型」。
 
-Each count applies the search and the other two filters. For example, choose **Failed** and `mock` to see how many failed simulations used each model. Counts follow live progress. A selected value stays visible at zero. Choose **All providers** or **All models** to clear just that filter. **Clear history filters** clears the search, status, provider and model while keeping the sort order. Switching languages preserves these choices. Switching accounts resets them. Filtering runs locally and leaves polling and bulk actions unchanged.
+Each count keeps the search and all other filters, including the [date range](#s51). For example, choose **Failed** and `mock` to see how many failed simulations used each model. Counts follow live progress. A selected value stays visible at zero. Choose **All providers** or **All models** to clear just that filter. **Clear history filters** clears the search, status, date range, provider and model while keeping the sort order. Switching languages preserves these choices. Switching accounts resets them. Filtering runs locally and leaves polling and bulk actions unchanged.
 
-每项计数都考虑搜索词和另外两项筛选。例如，选择「失败」和 `mock` 可查看各模型的模拟失败任务数。计数随进度更新，已选值即使变为零条也会保留。选择「全部供应商」或「全部模型」可单独解除该项筛选。「清除历史筛选」会清空搜索并重置状态、供应商和模型，保留排序。切换语言保留选择，切换账号全部重置。筛选在本地完成，不影响轮询和批量操作。
+每项计数都考虑搜索词和其余筛选条件，包括[日期范围](#s51)。例如，选择「失败」和 `mock` 可查看各模型的模拟失败任务数。计数随进度更新，已选值即使变为零条也会保留。选择「全部供应商」或「全部模型」可单独解除该项筛选。「清除历史筛选」会清空搜索并重置状态、日期范围、供应商和模型，保留排序。切换语言保留选择，切换账号全部重置。筛选在本地完成，不影响轮询和批量操作。
 
-每項計數都會考慮搜尋詞和另外兩項篩選。例如，選取「失敗」和 `mock` 可查看各模型的模擬失敗任務數。計數隨進度更新，已選值即使變為零筆也會保留。選取「全部供應商」或「全部模型」可單獨解除該項篩選。「清除歷史篩選」會清空搜尋並重設狀態、供應商和模型，保留排序。切換語言保留選擇，切換帳號全部重設。篩選在本機完成，不影響輪詢和批次操作。
+每項計數都會考慮搜尋詞和其餘篩選條件，包括[日期範圍](#s51)。例如，選取「失敗」和 `mock` 可查看各模型的模擬失敗任務數。計數隨進度更新，已選值即使變為零筆也會保留。選取「全部供應商」或「全部模型」可單獨解除該項篩選。「清除歷史篩選」會清空搜尋並重設狀態、日期範圍、供應商和模型，保留排序。切換語言保留選擇，切換帳號全部重設。篩選在本機完成，不影響輪詢和批次操作。
 
 <a id="s49"></a>
 
 ### S49 · Copy visible generation history as Markdown / 将可见生成历史复制为 Markdown / 將可見生成歷史複製為 Markdown
 
-**Copy Markdown** uses the same visible projection as [Copy JSON](#s47). It copies only rows that match the current status, search, provider and model filters, in the current sort order. Each top-level Markdown list item contains `title`, `status`, `provider` when available, `model` when available, and the original `created_at` timestamp. `status` comes from the live row displayed at click time. Prompts, lyrics and other captured parameters are excluded.
+**Copy Markdown** uses the same visible projection as [Copy JSON](#s47). It copies only rows that match the current status, search, [date](#s51), provider and model filters, in the current sort order. Each top-level Markdown list item contains `title`, `status`, `provider` when available, `model` when available, and the original `created_at` timestamp. `status` comes from the live row displayed at click time. Prompts, lyrics and other captured parameters are excluded.
 
-「复制 Markdown」沿用[复制 JSON](#s47)的可见字段投影，只复制当前状态、搜索、供应商和模型筛选及排序后的记录。每条 Markdown 顶层清单包含 `title`、`status`、可用时的 `provider` 和 `model`，以及原始 `created_at` 时间戳。`status` 取点击时页面显示的实时行状态，不包含提示词、歌词或其他已捕获参数。
+「复制 Markdown」沿用[复制 JSON](#s47)的可见字段投影，只复制当前状态、搜索、[日期](#s51)、供应商和模型筛选及排序后的记录。每条 Markdown 顶层清单包含 `title`、`status`、可用时的 `provider` 和 `model`，以及原始 `created_at` 时间戳。`status` 取点击时页面显示的实时行状态，不包含提示词、歌词或其他已捕获参数。
 
-「複製 Markdown」沿用[複製 JSON](#s47)的可見欄位投影，只複製目前狀態、搜尋、供應商和模型篩選及排序後的紀錄。每筆 Markdown 頂層清單包含 `title`、`status`、可用時的 `provider` 和 `model`，以及原始 `created_at` 時間戳記。`status` 取點選當下頁面顯示的即時列狀態，不包含提示詞、歌詞或其他已擷取參數。
+「複製 Markdown」沿用[複製 JSON](#s47)的可見欄位投影，只複製目前狀態、搜尋、[日期](#s51)、供應商和模型篩選及排序後的紀錄。每筆 Markdown 頂層清單包含 `title`、`status`、可用時的 `provider` 和 `model`，以及原始 `created_at` 時間戳記。`status` 取點選當下頁面顯示的即時列狀態，不包含提示詞、歌詞或其他已擷取參數。
 
 Values escape Markdown punctuation and encode line breaks as the two characters `\\n`, so user text cannot create headings, links, nested rows or additional list items. Unavailable provider and model fields follow JSON omission rules. Empty history and zero matches show a localized no-content message and do not call the clipboard. Copying is local and never submits a job. Repeated clicks are serialized, and a late success or failure is discarded when the visible rows or account changes.
 
@@ -1578,14 +1578,44 @@ Values escape Markdown punctuation and encode line breaks as the two characters 
 
 ### S50 · Copy visible generation history as TSV / 将可见生成历史复制为 TSV / 將可見生成歷史複製為 TSV
 
-**Copy TSV** copies the same jobs as [Copy JSON](#s47) and [Copy Markdown](#s49). Status, search, provider and model filters all apply. The five tab-separated headers are `title`, `status`, `provider`, `model` and `created_at`, in that order. Each visible job follows on its own line in [display order](#s46). The status is the live value at click time, such as `running`. The original timestamp keeps its precision and time zone offset. Prompts, lyrics and other parameters stay out of the clipboard.
+**Copy TSV** copies the same jobs as [Copy JSON](#s47) and [Copy Markdown](#s49). Status, search, [date](#s51), provider and model filters all apply. The five tab-separated headers are `title`, `status`, `provider`, `model` and `created_at`, in that order. Each visible job follows on its own line in [display order](#s46). The status is the live value at click time, such as `running`. The original timestamp keeps its precision and time zone offset. Prompts, lyrics and other parameters stay out of the clipboard.
 
-「复制 TSV」与[复制 JSON](#s47) 和[复制 Markdown](#s49) 使用同一批可见任务，同时应用状态、关键词、供应商和模型筛选。首行表头依次为 `title`、`status`、`provider`、`model` 和 `created_at`，用制表符分隔。之后按[显示顺序](#s46)每条任务占一行。状态取点击时的实时值，如 `running`。原始创建时间保留精度和时区偏移。提示词、歌词及其他参数不会写入剪贴板。
+「复制 TSV」与[复制 JSON](#s47) 和[复制 Markdown](#s49) 使用同一批可见任务，同时应用状态、关键词、[日期](#s51)、供应商和模型筛选。首行表头依次为 `title`、`status`、`provider`、`model` 和 `created_at`，用制表符分隔。之后按[显示顺序](#s46)每条任务占一行。状态取点击时的实时值，如 `running`。原始创建时间保留精度和时区偏移。提示词、歌词及其他参数不会写入剪贴板。
 
-「複製 TSV」與[複製 JSON](#s47) 和[複製 Markdown](#s49) 使用同一批可見任務，同時套用狀態、關鍵字、供應商和模型篩選。首列表頭依序為 `title`、`status`、`provider`、`model` 和 `created_at`，以定位字元分隔。之後依[顯示順序](#s46)每筆任務占一列。狀態採用點選當下的即時值，例如 `running`。原始建立時間保留精度和時區偏移。提示詞、歌詞及其他參數不會寫入剪貼簿。
+「複製 TSV」與[複製 JSON](#s47) 和[複製 Markdown](#s49) 使用同一批可見任務，同時套用狀態、關鍵字、[日期](#s51)、供應商和模型篩選。首列表頭依序為 `title`、`status`、`provider`、`model` 和 `created_at`，以定位字元分隔。之後依[顯示順序](#s46)每筆任務占一列。狀態採用點選當下的即時值，例如 `running`。原始建立時間保留精度和時區偏移。提示詞、歌詞及其他參數不會寫入剪貼簿。
 
 Missing values leave cells blank. Each embedded tab or line break (CRLF, CR or LF) becomes one space. An empty history or zero matches shows “Nothing to copy. Clipboard unchanged.” and skips the entire write, including the header. The success count excludes the header. Repeated clicks during a write have no effect. Changing filters, sort order, exported values or accounts clears feedback and discards late success or failure messages.
 
 缺失值留空。字段内每个制表符或换行（CRLF、CR 或 LF）替换为一个空格。历史为空或没有匹配项时，页面提示「没有可复制的记录，剪贴板未更改。」此时连表头也不会写入。成功条数不含表头。写入期间重复点击无效。筛选条件、排序、导出值或账号变化后，旧反馈会清除，迟到的成功或失败消息不会显示。
 
 缺少的值留空。欄位內每個定位字元或換行（CRLF、CR 或 LF）替換為一個空格。歷史為空或沒有符合的任務時，頁面提示「沒有可複製的紀錄，剪貼簿未變更。」此時連表頭也不會寫入。成功筆數不含表頭。寫入期間重複點選無效。篩選條件、排序、匯出值或帳號變更後，會清除舊提示，遲到的成功或失敗訊息不會顯示。
+
+<a id="s51"></a>
+
+### S51 · Filter generation history by creation date / 按创建时间筛选生成历史 / 依建立時間篩選生成歷史
+
+**Creation date (local time)** uses the browser’s calendar. Both recent ranges include today. For example, on March 10, **Last 7 days** starts at local midnight on March 4. The dates update at midnight even when the queue is idle. Daylight saving changes do not shift the boundaries.
+
+「创建时间（本地日期）」按浏览器所在时区的自然日筛选。近 7 天和近 30 天都包含今天。例如，3 月 10 日查看「近 7 天」时，起点是本地时间 3 月 4 日零点。即使队列空闲，页面也会在午夜更新日期范围。夏令时切换不改变日期边界。
+
+「建立時間（本機日期）」依瀏覽器所在時區的日曆日期篩選。近 7 天和近 30 天都包含今天。例如，3 月 10 日查看「近 7 天」時，起點是本機時間 3 月 4 日零時。即使佇列閒置，頁面也會在午夜更新日期範圍。日光節約時間切換不會改變日期邊界。
+
+| English | 简体中文 | 繁體中文 |
+| --- | --- | --- |
+| **All dates** (default) removes only the date filter. | 「全部日期」（默认）只解除日期限制。 | 「全部日期」（預設）只解除日期限制。 |
+| **Today** covers today up to, but excluding, tomorrow’s midnight. | 「今天」从今天零点起，到明天零点前。 | 「今天」從今天零時起，到明天零時前。 |
+| **Last 7 days** includes today and the preceding 6 days. | 「近 7 天」包含今天及之前 6 天。 | 「近 7 天」包含今天及之前 6 天。 |
+| **Last 30 days** includes today and the preceding 29 days. | 「近 30 天」包含今天及之前 29 天。 | 「近 30 天」包含今天及之前 29 天。 |
+| **Older** covers jobs before the start of the last 30 days. | 「更早」只含近 30 天起点之前的任务。 | 「更早」只含近 30 天起點之前的任務。 |
+
+Each count shows how many jobs you would see by changing just that choice. For example, search for a title and select **Failed** and **Today** to see how many failures each provider had today. Date ranges overlap. If nothing matches, choose **All dates** or **Clear history filters**. Clearing all filters clears the search and keeps the sort order. Switching languages preserves the choices. Switching accounts resets them.
+
+每项数字表示只切换该项后可见的任务数。例如，搜索标题并选择「失败」和「今天」，即可看到每家供应商今天匹配的失败任务数。各日期范围有重叠。没有匹配任务时，可选「全部日期」或点击「清除历史筛选」。后者同时清空搜索并保留排序。切换语言保留选择，切换账号重置选择。
+
+每項數字表示只切換該項後可見的任務數。例如，搜尋標題並選取「失敗」和「今天」，即可看到每家供應商今天符合條件的失敗任務數。各日期範圍有重疊。沒有符合的任務時，可選取「全部日期」或點選「清除歷史篩選」。後者同時清除搜尋並保留排序。切換語言保留選擇，切換帳號重設選擇。
+
+The browser converts each RFC 3339 `created_at` to local time. Future dates appear only under **All dates**. An invalid timestamp triggers the history load error and leaves the last confirmed list intact. Filtering sends no requests and leaves polling and bulk actions unchanged. [JSON](#s47), [Markdown](#s49) and [TSV](#s50) copy the visible jobs in [display order](#s46), with the live status and original timestamp. With no visible jobs, the clipboard stays unchanged.
+
+浏览器将 RFC 3339 格式的 `created_at` 换算为本地时间。未来日期只在「全部日期」中显示。时间无效时，页面提示历史加载失败，保留上次确认的列表。筛选不发请求，不影响轮询和批量操作。[JSON](#s47)、[Markdown](#s49) 和 [TSV](#s50) 均按[显示顺序](#s46)复制可见任务，保留实时状态和原始时间戳。没有可见任务时，剪贴板保持不变。
+
+瀏覽器將 RFC 3339 格式的 `created_at` 換算為本機時間。未來日期只會出現在「全部日期」。時間無效時，頁面會提示歷史載入失敗，保留上次確認的清單。篩選不傳送請求，不影響輪詢和批次操作。[JSON](#s47)、[Markdown](#s49) 和 [TSV](#s50) 均依[顯示順序](#s46)複製可見任務，保留即時狀態和原始時間戳記。沒有可見任務時，剪貼簿維持不變。

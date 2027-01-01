@@ -190,6 +190,9 @@ const historyTranslations = {
     matchingJobs: 'Matching jobs', noHistoryMatches: 'No jobs match your search.',
     noMatchesInStatus: 'No matching jobs have this status. Choose “All” to see the search results.',
     filterStatus: 'Filter this song’s jobs by status', allStatuses: 'All',
+    filterDate: 'Creation date (local time)', allDates: 'All dates', today: 'Today',
+    last7Days: 'Last 7 days', last30Days: 'Last 30 days', older: 'Older',
+    noDateMatches: 'No jobs match this date range and the other filters. Choose “All dates” or clear the history filters.',
     filterProvider: 'Provider', allProviders: 'All providers', filterModel: 'Model', allModels: 'All models',
     clearHistoryFilters: 'Clear history filters', noFilterMatches: 'No jobs match these filters.',
     noMatches: 'No jobs match this status. Choose “All” to see every job for this song.',
@@ -300,6 +303,9 @@ const historyTranslations = {
     matchingJobs: '匹配任务', noHistoryMatches: '没有匹配搜索词的任务。',
     noMatchesInStatus: '此状态下没有匹配的任务。选择「全部」可查看所有搜索结果。',
     filterStatus: '按状态筛选这首歌的任务', allStatuses: '全部',
+    filterDate: '创建时间（本地日期）', allDates: '全部日期', today: '今天',
+    last7Days: '近 7 天', last30Days: '近 30 天', older: '更早',
+    noDateMatches: '没有同时符合此日期范围和其他条件的任务。请选择「全部日期」或清除历史筛选。',
     filterProvider: '供应商', allProviders: '全部供应商', filterModel: '模型', allModels: '全部模型',
     clearHistoryFilters: '清除历史筛选', noFilterMatches: '没有符合这些筛选条件的任务。',
     noMatches: '没有符合此状态的任务。选择「全部」可查看这首歌的所有任务。',
@@ -408,6 +414,9 @@ const historyTranslations = {
     matchingJobs: '符合的任務', noHistoryMatches: '沒有符合搜尋詞的任務。',
     noMatchesInStatus: '此狀態下沒有符合的任務。選取「全部」可查看所有搜尋結果。',
     filterStatus: '依狀態篩選這首歌的任務', allStatuses: '全部',
+    filterDate: '建立時間（本機日期）', allDates: '全部日期', today: '今天',
+    last7Days: '近 7 天', last30Days: '近 30 天', older: '更早',
+    noDateMatches: '沒有同時符合此日期範圍和其他條件的任務。請選取「全部日期」或清除歷史篩選。',
     filterProvider: '供應商', allProviders: '全部供應商', filterModel: '模型', allModels: '全部模型',
     clearHistoryFilters: '清除歷史篩選', noFilterMatches: '沒有符合這些篩選條件的任務。',
     noMatches: '沒有符合此狀態的任務。選取「全部」可查看這首歌的所有任務。',
@@ -708,9 +717,17 @@ export function isGenerationSnapshot(value: unknown): value is Generation {
     generationStatuses.some(status => status === item.status)
 }
 
+function isHistoryTimestamp(value: unknown) {
+  // The API sends RFC 3339. Date.parse alone accepts bare numbers, 24:00 and
+  // impossible days such as February 30. Check the written day before applying the offset.
+  if (typeof value !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) return false
+  return Number.isFinite(Date.parse(value)) && new Date(value.slice(0, 10)).getUTCDate() === Number(value.slice(8, 10))
+}
+
 export function isGenerationHistory(value: unknown): value is GenerationHistory[] {
   return Array.isArray(value) && value.every((item: GenerationHistory) => isGenerationSnapshot(item) &&
-    typeof item.created_at === 'string' && Number.isFinite(Date.parse(item.created_at)) &&
+    isHistoryTimestamp(item.created_at) &&
     item.params && typeof item.params === 'object' && !Array.isArray(item.params) &&
     !Object.hasOwn(item.params, 'sections')) &&
     new Set(value.map(item => item.id)).size === value.length
