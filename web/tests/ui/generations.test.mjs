@@ -141,7 +141,7 @@ function historyClipboard(t) {
   const texts = []
   const clipboard = { writeText(text) {
     texts.push(text)
-    try { writes.push(JSON.parse(text)) } catch { /* Markdown and TSV writes are kept in texts. */ }
+    try { writes.push(JSON.parse(text)) } catch { /* Non-JSON copies are kept in texts. */ }
     return clipboard.pending?.promise ?? Promise.resolve()
   } }
   Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: clipboard })
@@ -274,7 +274,7 @@ test('history date rolls over at local midnight without polling or keeping stale
   assert.deepEqual([state.historyReads, state.accountReads], reads)
 })
 
-test('history date counts combine with live status, search, provider and model for all three sorted copies', async t => {
+test('history date counts combine with live status, search, provider and model for all four copy formats', async t => {
   const { writes, texts } = historyClipboard(t)
   const stamp = days => new Date(2027, 0, 3 - days, 12).toISOString()
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse(stamp(0)) })
@@ -305,22 +305,37 @@ test('history date counts combine with live status, search, provider and model f
   assert.deepEqual(historyOptions(container, 'Model'), ['All models (3)', 'Lake (1)', 'Slate (2)'])
   const z = { title: 'Z Moon', status: 'running', provider: 'alpha', model: 'Slate', created_at: stamp(0) }
   const a = { ...z, title: 'A Moon', created_at: stamp(3) }
+  const older = { ...z, title: 'Moon', created_at: stamp(30) }
+  const csvFeedback = () => button('Copy CSV').closest('DIV').findAll('SPAN')[0].textContent
+  const checkCSV = async (...rows) => {
+    assert.equal(csvFeedback(), '')
+    await click('Copy CSV')
+    assert.equal(texts.at(-1), [historyCSVHeader, ...rows.map(row => Object.values(row).join(','))].join('\r\n'))
+    assert.equal(csvFeedback(), 'CSV copied · ' + rows.length)
+  }
   assert.deepEqual(historyRevisions(container), [2, 7])
   await click('Copy JSON')
   assert.deepEqual(writes, [[z, a]])
+  await checkCSV(z, a)
   await click('Oldest first')
   assert.deepEqual(historyRevisions(container), [7, 2])
   await click('Copy Markdown')
-  assert.equal(texts[1], [a, z].map(row => '- title: ' + row.title +
+  assert.equal(texts.at(-1), [a, z].map(row => '- title: ' + row.title +
     '\n  - status: running\n  - provider: alpha\n  - model: Slate\n  - created_at: ' + row.created_at).join('\n\n'))
+  await checkCSV(a, z)
   await click('Title A–Z')
   await click('Copy TSV')
-  assert.equal(texts[2], [historyTSVHeader, ...[a, z].map(row => Object.values(row).join('\t'))].join('\n'))
+  assert.equal(texts.at(-1), [historyTSVHeader, ...[a, z].map(row => Object.values(row).join('\t'))].join('\n'))
+  await checkCSV(a, z)
   await click('Older (1)')
   assert.deepEqual(historyRevisions(container), [9])
+  await checkCSV(older)
   assert.deepEqual(historyOptions(container, 'Model'), ['All models (1)', 'Slate (1)'])
   await click('All dates (4)')
   assert.equal(historyResults(container), 'Matching jobs · 4 / 8')
+  // Title order now differs from both time orders. Equal titles keep their API order.
+  assert.deepEqual(historyRevisions(container), [7, 8, 9, 2])
+  await checkCSV(a, { ...older, created_at: stamp(10) }, older, z)
   assert.deepEqual([state.historyReads, state.accountReads], reads)
   assert.deepEqual(state.posts, [])
 })
@@ -332,13 +347,13 @@ test('history date zero matches, empty history, clearing and account reset in al
   const labels = [
     ['en', ['Creation date (local time)', 'All dates', 'Today', 'Last 7 days', 'Last 30 days', 'Older'],
       'No saved generations for this song yet.', 'No jobs match this date range and the other filters. Choose “All dates” or clear the history filters.',
-      'Copy JSON', 'Copy Markdown', 'Copy TSV', 'Nothing to copy. Clipboard unchanged.'],
+      'Copy JSON', 'Copy Markdown', 'Copy TSV', 'Copy CSV', 'Nothing to copy. Clipboard unchanged.'],
     ['zh', ['创建时间（本地日期）', '全部日期', '今天', '近 7 天', '近 30 天', '更早'],
       '这首歌还没有保存的生成任务。', '没有同时符合此日期范围和其他条件的任务。请选择「全部日期」或清除历史筛选。',
-      '复制 JSON', '复制 Markdown', '复制 TSV', '没有可复制的记录，剪贴板未更改。'],
+      '复制 JSON', '复制 Markdown', '复制 TSV', '复制 CSV', '没有可复制的记录，剪贴板未更改。'],
     ['zh-TW', ['建立時間（本機日期）', '全部日期', '今天', '近 7 天', '近 30 天', '更早'],
       '這首歌還沒有保存的生成任務。', '沒有同時符合此日期範圍和其他條件的任務。請選取「全部日期」或清除歷史篩選。',
-      '複製 JSON', '複製 Markdown', '複製 TSV', '沒有可複製的紀錄，剪貼簿未變更。'],
+      '複製 JSON', '複製 Markdown', '複製 TSV', '複製 CSV', '沒有可複製的紀錄，剪貼簿未變更。'],
   ]
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2027, 0, 2).getTime() })
   await render()
@@ -361,11 +376,11 @@ test('history date zero matches, empty history, clearing and account reset in al
   await chooseHistory(container, 'Provider', 'alpha')
   await chooseHistory(container, 'Model', 'Mix')
   await click('Today (0)')
-  for (const [lang, dates, , message, json, md, tsv, nothing] of labels) {
+  for (const [lang, dates, , message, json, md, tsv, csv, nothing] of labels) {
     await language(lang)
     assertHistoryDates(container, [1, 0, 1, 1, 0], 1, dates)
     assert.ok(historyResults(container).endsWith('0 / 2 · ' + message))
-    for (const copy of [json, md, tsv]) await click(copy)
+    for (const copy of [json, md, tsv, csv]) await click(copy)
     assert.ok(container.textContent.includes(nothing))
   }
   assert.deepEqual(texts, [])
@@ -663,6 +678,55 @@ test('history Markdown guards repeated clicks and ignores late callbacks after f
 })
 
 const historyTSVHeader = 'title\tstatus\tprovider\tmodel\tcreated_at'
+const historyCSVHeader = 'title,status,provider,model,created_at'
+
+test('history CSV preserves commas, quotes, embedded line breaks, blank cells and exact timestamps', async t => {
+  const { texts } = historyClipboard(t)
+  const created_at = '2026-12-31T20:00:00.123456789+02:00'
+  const rows = [
+    { title: ' 星,月 🎶 ', provider: 'a"b', route_model: 'first\r\nsecond', model: 'unused' },
+    { direction: { title: 'a\rb' }, model: 'c\nd', prompt: 'omit me' },
+    { title: 'A "quote", then\n"another"', provider: 'left\tright', model: ' ' },
+    { title: ' ', lyrics: 'omit me' },
+  ].map((params, i) => ({ ...job('row' + i, 'failed'), mock: false, params, created_at }))
+  const { render, container, click, button } = setup(t, rows, { noPreview: true })
+  await render()
+  assert.equal(button('Copy CSV').getAttribute('type'), 'button')
+  assert.equal(button('Copy CSV').getAttribute('aria-describedby'), historySearch(container).getAttribute('aria-describedby'))
+  await click('Copy CSV')
+  assert.deepEqual(texts, [[
+    historyCSVHeader,
+    `"星,月 🎶",failed,"a""b","first\r\nsecond",${created_at}`,
+    `"a\rb",failed,,"c\nd",${created_at}`,
+    `"A ""quote"", then\n""another""",failed,left\tright,,${created_at}`,
+    `,failed,,,${created_at}`,
+  ].join('\r\n')])
+  assert.match(container.textContent, /CSV copied · 4/)
+})
+
+test('history CSV guards formula prefixes before quoting and leaves the other formats unchanged', async t => {
+  const { texts, writes } = historyClipboard(t)
+  const rows = [
+    { title: '  =SUM(1,2) ', provider: '+plus', route_model: '-minus' },
+    { direction: { title: '@name' }, provider: ' =say("hi")', model: '+one\ntwo' },
+    { title: 'already=plain', provider: "'@text", model: 'model-2' },
+  ].map((params, i) => ({ ...job('row' + i, 'failed'), params }))
+  const { render, click } = setup(t, rows, { noPreview: true })
+  await render()
+  await click('Copy CSV')
+  assert.equal(texts[0], [
+    historyCSVHeader,
+    `"'=SUM(1,2)",failed,'+plus,'-minus,2026-12-31T20:00:00Z`,
+    `'@name,failed,"'=say(""hi"")","'+one\ntwo",2026-12-31T20:00:00Z`,
+    `already=plain,failed,'@text,model-2,2026-12-31T20:00:00Z`,
+  ].join('\r\n'))
+  await click('Copy JSON')
+  assert.equal(writes[0][0].title, '=SUM(1,2)')
+  await click('Copy Markdown')
+  assert.ok(texts.at(-1).includes('  - provider: +plus'))
+  await click('Copy TSV')
+  assert.ok(texts.at(-1).includes('=SUM(1,2)\tfailed\t+plus\t-minus\t'))
+})
 
 test('history TSV follows live status, all four filters and the visible sort order', async t => {
   const { clipboard, texts } = historyClipboard(t)
@@ -725,23 +789,28 @@ test('history TSV keeps five columns with tabs, CRLF, CR, LF and missing fields'
   ].join('\n')])
 })
 
-test('history TSV reports empty history, no matches, denied access and retry in all three languages', async t => {
+for (const [format, header] of [['TSV', historyTSVHeader + '\n'], ['CSV', historyCSVHeader + '\r\n']]) {
+  test(`history ${format} reports empty history, no matches, denied access and retry in all three languages`,
+    t => checkHistoryCopyFeedback(t, format, header))
+}
+
+async function checkHistoryCopyFeedback(t, format, header) {
   const { clipboard, texts } = historyClipboard(t)
   const { render, state, container, language, button, click } = setup(t, [], { noPreview: true })
   const labels = [
-    ['en', 'Copy TSV', 'No saved generations for this song yet.', 'No jobs match your search.',
-      'Nothing to copy. Clipboard unchanged.', 'Copying TSV…', 'Could not copy TSV.', 'TSV copied · 1'],
-    ['zh', '复制 TSV', '这首歌还没有保存的生成任务。', '没有匹配搜索词的任务。',
-      '没有可复制的记录，剪贴板未更改。', '正在复制 TSV…', '无法复制 TSV', '已复制 TSV · 1'],
-    ['zh-TW', '複製 TSV', '這首歌還沒有保存的生成任務。', '沒有符合搜尋詞的任務。',
-      '沒有可複製的紀錄，剪貼簿未變更。', '正在複製 TSV…', '無法複製 TSV', '已複製 TSV · 1'],
+    ['en', `Copy ${format}`, 'No saved generations for this song yet.', 'No jobs match your search.',
+      'Nothing to copy. Clipboard unchanged.', `Copying ${format}…`, `Could not copy ${format}.`, `${format} copied · 1`],
+    ['zh', `复制 ${format}`, '这首歌还没有保存的生成任务。', '没有匹配搜索词的任务。',
+      '没有可复制的记录，剪贴板未更改。', `正在复制 ${format}…`, `无法复制 ${format}`, `已复制 ${format} · 1`],
+    ['zh-TW', `複製 ${format}`, '這首歌還沒有保存的生成任務。', '沒有符合搜尋詞的任務。',
+      '沒有可複製的紀錄，剪貼簿未變更。', `正在複製 ${format}…`, `無法複製 ${format}`, `已複製 ${format} · 1`],
   ]
   const feedback = label => button(label).closest('DIV').findAll('SPAN')[0].textContent
   await render()
   for (const [lang, label, empty, , unchanged] of labels) {
     await language(lang)
-    assert.ok(historyResults(container).endsWith(empty))
     await click(label)
+    assert.ok(historyResults(container).endsWith(empty))
     assert.equal(feedback(label), unchanged)
   }
   assert.deepEqual(texts, [])
@@ -750,14 +819,19 @@ test('history TSV reports empty history, no matches, denied access and retry in 
   for (const [lang, label, , noMatches, unchanged, pending, denied, success] of labels) {
     await language(lang)
     await searchHistory(container, 'missing')
-    assert.ok(historyResults(container).endsWith(noMatches))
     const count = texts.length
     await click(label)
+    assert.ok(historyResults(container).endsWith(noMatches))
     assert.equal(feedback(label), unchanged)
     assert.equal(texts.length, count)
     await searchHistory(container, '')
     clipboard.pending = Promise.withResolvers()
-    await click(label)
+    await act(async () => {
+      button(label).emit('click')
+      button(label).emit('click')
+    })
+    assert.equal(texts.length, count + 1)
+    assert.notEqual(button(label).getAttribute('disabled'), null)
     assert.equal(feedback(label), pending)
     await act(async () => clipboard.pending.reject(new Error('Synthetic denial')))
     assert.ok(feedback(label).startsWith(denied))
@@ -767,8 +841,8 @@ test('history TSV reports empty history, no matches, denied access and retry in 
     assert.equal(feedback(label), success)
   }
   assert.equal(texts.length, 6)
-  assert.ok(texts.every(text => text.startsWith(historyTSVHeader + '\n')))
-})
+  assert.ok(texts.every(text => text.startsWith(header)))
+}
 
 test('history TSV ignores repeated clicks and stale results across identical views and accounts', async t => {
   const { clipboard, texts } = historyClipboard(t)

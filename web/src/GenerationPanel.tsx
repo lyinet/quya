@@ -993,10 +993,22 @@ function historyTSV(rows: HistoryExportRow[]) {
   return [historyColumns.join('\t'), ...lines].join('\n')
 }
 
+function historyCSVCell(value: string) {
+  // CSV quotes alone do not prevent spreadsheets from interpreting formulas.
+  const text = /^[=+@-]/u.test(value) ? "'" + value : value
+  return /[",\r\n]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text
+}
+
+function historyCSV(rows: HistoryExportRow[]) {
+  const lines = rows.map(row => historyColumns.map(name => historyCSVCell(row[name] ?? '')).join(','))
+  return [historyColumns.join(','), ...lines].join('\r\n')
+}
+
 const historyCopyFormats = [
   { serialize: historyJSON, label: 'copyJSON', copying: 'copyingJSON', success: 'jsonCopied', failure: 'copyJSONFailed' },
   { serialize: historyMarkdown, label: 'copyMarkdown', copying: 'copyingMarkdown', success: 'markdownCopied', failure: 'copyMarkdownFailed' },
   { serialize: historyTSV, label: 'copyTSV', copying: 'copyingTSV', success: 'tsvCopied', failure: 'copyTSVFailed' },
+  { serialize: historyCSV, label: 'copyCSV', copying: 'copyingCSV', success: 'csvCopied', failure: 'copyCSVFailed' },
 ] as const
 
 function CopyHistory({ rows, lang, resultsId, format }: {

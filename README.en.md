@@ -34,7 +34,7 @@ Type part of a title or music prompt to search your history for this song. Searc
 
 Use **Provider** and **Model** to narrow this song’s history. Simulations without a key appear under `mock`. Each status, date range, provider and model shows how many jobs you would see with the other filters and search still applied. **Clear history filters** resets the search and all four filters while keeping the sort order. Switching accounts resets the filters, search and sort order. See [S48 · Provider and model filters](docs/development.md#s48).
 
-Under **Creation date (local time)**, choose **All dates** (default), **Today**, **Last 7 days**, **Last 30 days** or **Older**. Both recent ranges include today. **Older** covers jobs created before the last 30 calendar days. If nothing matches, choose **All dates** to remove just the date filter. JSON, Markdown and TSV copy only the visible jobs. See [S51 · Filter generation history by creation date](docs/development.md#s51).
+Under **Creation date (local time)**, choose **All dates** (default), **Today**, **Last 7 days**, **Last 30 days** or **Older**. Both recent ranges include today. **Older** covers jobs created before the last 30 calendar days. If nothing matches, choose **All dates** to remove just the date filter. JSON, Markdown, TSV and CSV copy only the visible jobs. See [S51 · Filter generation history by creation date](docs/development.md#s51).
 
 Under **Sort history**, choose **Newest first** (default), **Oldest first**, or **Title A–Z**. Sorting changes only the order of visible jobs. Counts and queue positions stay the same. Clearing the search keeps your sort choice. Switching accounts restores **Newest first**. See [S46 · Sort generation history](docs/development.md#s46).
 
@@ -43,6 +43,8 @@ Select **Copy JSON** beside **Matching jobs** to copy the visible jobs in their 
 Select **Copy Markdown** to copy the same visible jobs as a Markdown list. It uses the same fields as JSON and takes the live status at the moment you click. Markdown punctuation in titles, providers, and models is escaped, and line breaks are written as the literal `\\n` so values cannot change the list structure. An empty history or no matches leaves the clipboard unchanged. See [S49 · Copy visible generation history as Markdown](docs/development.md#s49).
 
 To paste generation history into a spreadsheet, select **Copy TSV**. A header row precedes the visible jobs in the current filter and sort order. Each row contains the title, live status, provider, model and original creation time. Missing values leave cells blank. Tabs and line breaks inside cells become spaces. An empty history or no matches leaves the clipboard unchanged. See [S50 · Copy visible generation history as TSV](docs/development.md#s50).
+
+Select **Copy CSV** to copy the jobs that match the current search, status, provider, model and creation date, in the order shown. The header is `title,status,provider,model,created_at`. Missing values leave cells blank. The copied count excludes the header. CSV quoting preserves commas, double quotes and line breaks within cells. Values starting with `=`, `+`, `-` or `@` get a leading apostrophe (`'`) to guard against spreadsheet formulas. An empty history and a search or filter with no matches show different messages. Neither writes to the clipboard. See [S52 · Copy visible generation history as CSV](docs/development.md#s52).
 
 ### 5. Compare, refine, and choose a release
 
@@ -124,7 +126,7 @@ Useful source checks are `make lint` and `QUYA_RUN_DB_TESTS=1 make test`. The da
 
 ## Status and scope
 
-The working tree includes **S51 creation date filtering for generation history**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
+The working tree includes **S52 · Copy visible generation history as CSV**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
 
 This is a source repository for a personal open-source project. There is no claim here that the planned multi-device studio, external provider generation, production audio pipeline, hosted storage, or other product-vision items are available in the current slice.
 

@@ -1614,8 +1614,29 @@ Each count shows how many jobs you would see by changing just that choice. For e
 
 每項數字表示只切換該項後可見的任務數。例如，搜尋標題並選取「失敗」和「今天」，即可看到每家供應商今天符合條件的失敗任務數。各日期範圍有重疊。沒有符合的任務時，可選取「全部日期」或點選「清除歷史篩選」。後者同時清除搜尋並保留排序。切換語言保留選擇，切換帳號重設選擇。
 
-The browser converts each RFC 3339 `created_at` to local time. Future dates appear only under **All dates**. An invalid timestamp triggers the history load error and leaves the last confirmed list intact. Filtering sends no requests and leaves polling and bulk actions unchanged. [JSON](#s47), [Markdown](#s49) and [TSV](#s50) copy the visible jobs in [display order](#s46), with the live status and original timestamp. With no visible jobs, the clipboard stays unchanged.
+The browser converts each RFC 3339 `created_at` to local time. Future dates appear only under **All dates**. An invalid timestamp triggers the history load error and leaves the last confirmed list intact. Filtering sends no requests and leaves polling and bulk actions unchanged. [JSON](#s47), [Markdown](#s49), [TSV](#s50) and [CSV](#s52) copy the visible jobs in [display order](#s46), with the live status and original timestamp. With no visible jobs, the clipboard stays unchanged.
 
-浏览器将 RFC 3339 格式的 `created_at` 换算为本地时间。未来日期只在「全部日期」中显示。时间无效时，页面提示历史加载失败，保留上次确认的列表。筛选不发请求，不影响轮询和批量操作。[JSON](#s47)、[Markdown](#s49) 和 [TSV](#s50) 均按[显示顺序](#s46)复制可见任务，保留实时状态和原始时间戳。没有可见任务时，剪贴板保持不变。
+浏览器将 RFC 3339 格式的 `created_at` 换算为本地时间。未来日期只在「全部日期」中显示。时间无效时，页面提示历史加载失败，保留上次确认的列表。筛选不发请求，不影响轮询和批量操作。[JSON](#s47)、[Markdown](#s49)、[TSV](#s50) 和 [CSV](#s52) 均按[显示顺序](#s46)复制可见任务，保留实时状态和原始时间戳。没有可见任务时，剪贴板保持不变。
 
-瀏覽器將 RFC 3339 格式的 `created_at` 換算為本機時間。未來日期只會出現在「全部日期」。時間無效時，頁面會提示歷史載入失敗，保留上次確認的清單。篩選不傳送請求，不影響輪詢和批次操作。[JSON](#s47)、[Markdown](#s49) 和 [TSV](#s50) 均依[顯示順序](#s46)複製可見任務，保留即時狀態和原始時間戳記。沒有可見任務時，剪貼簿維持不變。
+瀏覽器將 RFC 3339 格式的 `created_at` 換算為本機時間。未來日期只會出現在「全部日期」。時間無效時，頁面會提示歷史載入失敗，保留上次確認的清單。篩選不傳送請求，不影響輪詢和批次操作。[JSON](#s47)、[Markdown](#s49)、[TSV](#s50) 和 [CSV](#s52) 均依[顯示順序](#s46)複製可見任務，保留即時狀態和原始時間戳記。沒有可見任務時，剪貼簿維持不變。
+
+<a id="s52"></a>
+
+### S52 · Copy visible generation history as CSV / 将可见生成历史复制为 CSV / 將可見生成歷史複製為 CSV
+
+**Copy CSV** uses the same five fields as [JSON](#s47), [Markdown](#s49) and [TSV](#s50). It copies only jobs matching the search, status, provider, model and [creation date](#s51), in [display order](#s46). Each record includes the live status at click time and the original timestamp with its precision and offset. Missing values leave empty cells. Prompts and lyrics stay out of the copy.
+
+「复制 CSV」与 [JSON](#s47)、[Markdown](#s49) 和 [TSV](#s50) 共用五个字段。它按[显示顺序](#s46)复制符合搜索、状态、供应商、模型和[创建日期](#s51)条件的任务。状态取点击时的实时值，原始时间戳保留精度和时区偏移。缺失值留空，提示词和歌词不会复制。
+
+「複製 CSV」與 [JSON](#s47)、[Markdown](#s49) 和 [TSV](#s50) 共用五個欄位。它依[顯示順序](#s46)複製符合搜尋、狀態、供應商、模型和[建立日期](#s51)條件的任務。狀態採用點選當下的即時值，原始時間戳記保留精度和時區偏移。缺少的值留空，提示詞和歌詞不會複製。
+
+```csv
+title,status,provider,model,created_at
+"星,月 ""Live""",running,mock,'@mix,2026-12-31T20:00:00.123456+02:00
+```
+
+Records use CRLF separators. A leading `=`, `+`, `-` or `@` gets an apostrophe (`'`) before CSV escaping to guard against spreadsheet formulas. Fields containing a comma, double quote, CR or LF are enclosed in double quotes. Embedded quotes are doubled and line breaks are preserved. The success count excludes the header. The results message distinguishes an empty history from no matches. In both cases, the browser skips the entire clipboard write, including the header.
+
+记录之间用 CRLF 分隔。为防止表格软件将值当作公式，先给以 `=`、`+`、`-` 或 `@` 开头的值加上前导单引号（`'`），再按 CSV 规则转义。含逗号、双引号、CR 或 LF 的字段用双引号包裹，内部双引号写两次，保留原有换行。成功条数不含表头。结果区分别提示历史为空和没有匹配任务，两种情况下都不会写入剪贴板，连表头也不会复制。
+
+紀錄之間用 CRLF 分隔。為避免試算表將值當成公式，先在以 `=`、`+`、`-` 或 `@` 開頭的值前加上單引號（`'`），再依 CSV 規則轉義。含逗號、雙引號、CR 或 LF 的欄位用雙引號包住，內部雙引號寫兩次，保留原有換行。成功筆數不含表頭。結果區分別提示歷史為空和沒有符合的任務，兩種情況下都不會寫入剪貼簿，連表頭也不會複製。
