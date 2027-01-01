@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::{
     artifacts::{ArtifactStore, LocalArtifacts},
     domain::JobStatus,
-    generations::audio_url,
+    generations::{audio_url, bump_queue_version, lock_queue, next_queue_priority},
     providers::{
         Generated, ImageProvider, LlmProvider, Media, MusicAdapter, MusicProvider, ProviderError,
         preview_request,
@@ -129,6 +129,12 @@ impl QueueJob {
         let delay = self
             .advance(action)
             .ok_or_else(|| sqlx::Error::Protocol("invalid job transition".into()))?;
+        // A retry rejoins at the tail. Its old priority may already be in use.
+        let retry_priority = if self.status == JobStatus::Queued {
+            Some(next_queue_priority(conn).await?)
+        } else {
+            None
+        };
         // A plain UPDATE can evaluate its WHERE clause before waiting on a row
         // lock. Lock the matching attempt first, then check the actual deadline.
         let saved = sqlx::query(
@@ -138,6 +144,7 @@ impl QueueJob {
              )
              UPDATE generation_jobs AS j SET status=$4, attempts=$5, cost_credits=$6,
                 result=$7, error_code=$8, updated_at=clock_timestamp(),
+                queue_priority=COALESCE($11, j.queue_priority),
                 available_at=clock_timestamp() + make_interval(secs => $9::int)
              FROM locked WHERE j.id=locked.id
                 AND (NOT $10 OR locked.available_at > clock_timestamp())",
@@ -152,10 +159,13 @@ impl QueueJob {
         .bind(&self.error_code)
         .bind(delay)
         .bind(completing)
-        .execute(conn)
+        .bind(retry_priority)
+        .execute(&mut *conn)
         .await?;
         if saved.rows_affected() == 0 {
             tracing::debug!(job_id = %self.id, attempts, "任务已删除或租约已失效，丢弃迟到的结果");
+        } else if status == JobStatus::Queued || self.status == JobStatus::Queued {
+            bump_queue_version(conn).await?;
         }
         Ok(saved.rows_affected() == 1)
     }
@@ -287,6 +297,8 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
     /// Process one ready job or expired lease. Returns false only when idle.
     pub async fn run_once(&self) -> sqlx::Result<bool> {
         let mut tx = self.db.begin().await?;
+        // Serialize the short claim with reorders, never the provider call.
+        lock_queue(&mut tx).await?;
         // Decode only the string we use. Legacy JSONB can contain e.g. numeric
         // metadata outside serde_json::Value's range and must not stall polling.
         let job = sqlx::query_as::<_, QueueJob>(
@@ -297,7 +309,10 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
                     END AS prompt
              FROM generation_jobs
              WHERE status IN ('queued', 'running') AND available_at <= now()
-             ORDER BY available_at, created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED",
+             ORDER BY (status = 'running') DESC,
+                      CASE WHEN status = 'queued' THEN queue_priority ELSE 0 END,
+                      available_at, created_at, id
+             LIMIT 1 FOR UPDATE SKIP LOCKED",
         )
         .fetch_optional(&mut *tx)
         .await?;

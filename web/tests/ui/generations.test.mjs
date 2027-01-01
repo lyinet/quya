@@ -14,6 +14,7 @@ function job(id, status, revision = 2) {
     version_id: null, version_number: null, audio_url: null,
     queue_position: status === 'queued' ? 3 : null,
     estimated_wait_seconds: status === 'queued' ? 4 : null,
+    queue_version: 1,
   }
 }
 
@@ -85,6 +86,93 @@ test('queued preview cancels once, keeps Traditional Chinese, stops SSE and allo
   assert.equal(state.streams.at(-1).path, '/api/jobs/again/events')
   assert.match(container.textContent, /排隊位置 3/)
   assert.equal(container.findAll('ARTICLE').length, 2)
+})
+
+test('priority controls move a queued row with its latest version in all three languages', async t => {
+  const current = job('current', 'queued')
+  const older = { ...job('older', 'queued', 1), queue_position: 4, estimated_wait_seconds: 5 }
+  const { render, container, click, button, language, state } = setup(t, [current, older])
+  await render()
+  const stream = state.streams.at(-1)
+  for (const label of ['Move up', 'Move down', 'Move to top']) {
+    assert.equal(button(label + ' · Revision 2').getAttribute('disabled'), null)
+  }
+  function moved(position, version) {
+    state.rows = [
+      { ...current, queue_position: position, estimated_wait_seconds: position + 1, queue_version: version },
+      { ...older, queue_version: version },
+    ]
+    return state.rows[0]
+  }
+  const pending = Promise.withResolvers()
+  state.respond = () => pending.promise
+  await click('Move up')
+  assert.notEqual(button('Moving…').getAttribute('disabled'), null)
+  assert.notEqual(button('Move down').getAttribute('disabled'), null)
+  await act(async () => pending.resolve(moved(2, 2)))
+  assert.match(container.textContent, /Queue position 2 · Estimated wait 3 s/)
+  await language('zh')
+  for (const label of ['上移', '下移', '置顶']) assert.ok(button(label + ' · 修订 2'))
+  state.respond = () => moved(3, 3)
+  await click('下移')
+  assert.match(container.textContent, /排队位置 3 · 预计等待 4 秒/)
+  await language('zh-Hant')
+  state.respond = () => moved(1, 4)
+  await click('置頂')
+  assert.match(container.textContent, /排隊位置 1 · 預計等待 2 秒/)
+  assert.notEqual(button('置頂 · 修訂 2').getAttribute('disabled'), null)
+  assert.notEqual(button('上移 · 修訂 2').getAttribute('disabled'), null)
+  assert.equal(button('下移 · 修訂 2').getAttribute('disabled'), null)
+  assert.deepEqual(state.posts, [
+    [base + '/current/priority', { action: 'up', queue_version: 1 }],
+    [base + '/current/priority', { action: 'down', queue_version: 2 }],
+    [base + '/current/priority', { action: 'top', queue_version: 3 }],
+  ])
+  assert.equal(stream.signal.aborted, false)
+  assert.deepEqual(state.versions, [])
+})
+
+test('priority conflicts refresh the list without replaying a move or exposing terminal controls', async t => {
+  const { render, container, click } = mount(t)
+  const rows = [job('old', 'queued', 1), job('active', 'running'),
+    job('done', 'succeeded'), job('failed', 'failed'), job('cancelled', 'cancelled')]
+  const posts = []
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === historyPath) return Response.json(rows)
+    assert.equal(path, base + '/old/priority')
+    assert.equal(options.method, 'POST')
+    assert.equal(options.headers['content-type'], 'application/json')
+    posts.push(JSON.parse(options.body))
+    if (posts.length === 1) {
+      rows[0] = { ...rows[0], queue_version: 7, queue_position: 2 }
+      return Response.json({ error: { code: 'generation_queue_conflict' } }, { status: 409 })
+    }
+    rows[0] = job('old', 'running', 1)
+    return Response.json({ error: { code: 'generation_not_reorderable' } }, { status: 409 })
+  })
+  function Workspace() {
+    const api = useWorkspaceApi({ session: {}, setSession: () => {} })
+    return h(GenerationPanel, { api, draft: { ...draft, generation_id: null }, dirty: false, onVersion: assert.fail })
+  }
+  await render(h(Workspace))
+  for (const row of container.findAll('ARTICLE').slice(1)) {
+    assert.doesNotMatch(row.textContent, /Move up|Move down|Move to top|Cancel queued job/)
+  }
+  await click('Move to top · Revision 1')
+  assert.match(container.textContent, /The queue changed/)
+  assert.match(container.textContent, /Queue position 2/)
+  assert.deepEqual(posts, [{ action: 'top', queue_version: 1 }])
+  await act(async () => {
+    const select = container.findAll('SELECT')[0]
+    select.value = 'zh-Hant'
+    select.emit('change')
+  })
+  assert.match(container.textContent, /佇列已變更/)
+  await click('上移')
+  assert.deepEqual(posts[1], { action: 'up', queue_version: 7 })
+  assert.equal(posts.length, 2)
+  assert.match(container.textContent, /任務已離開佇列/)
+  assert.doesNotMatch(container.textContent, /佇列已變更|上移|下移|置頂|取消排隊/)
 })
 
 test('a failed earlier revision retries from its own snapshot even with unsaved edits', async t => {

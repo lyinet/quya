@@ -26,6 +26,22 @@ pub struct SubmitGeneration {
     retry_of: Option<Uuid>,
 }
 
+#[derive(Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum QueueMove {
+    Up,
+    Down,
+    Top,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReorderGeneration {
+    pub(crate) action: QueueMove,
+    #[schema(minimum = 0)]
+    pub(crate) queue_version: i64,
+}
+
 #[derive(FromRow, Serialize, ToSchema)]
 pub struct Generation {
     pub id: Uuid,
@@ -43,6 +59,8 @@ pub struct Generation {
     pub queue_position: Option<i64>,
     /// Approximate time to dispatch, including automatic retry delay.
     pub estimated_wait_seconds: Option<i64>,
+    /// Version of the shared queue order used for conditional reordering.
+    pub queue_version: i64,
 }
 
 #[derive(FromRow, Serialize, ToSchema)]
@@ -62,6 +80,8 @@ pub struct GenerationHistory {
     pub queue_position: Option<i64>,
     /// Approximate time to dispatch, including automatic retry delay.
     pub estimated_wait_seconds: Option<i64>,
+    /// Version of the shared queue order used for conditional reordering.
+    pub queue_version: i64,
     #[schema(value_type = Object)]
     pub params: Value,
     #[serde(with = "time::serde::rfc3339")]
@@ -82,6 +102,12 @@ pub enum GenerationError {
     Changed,
     #[error("Only queued generations can be cancelled")]
     NotQueued,
+    #[error("Invalid queue version")]
+    InvalidQueueVersion,
+    #[error("Only queued generations can be reprioritized")]
+    NotReorderable,
+    #[error("The generation queue changed")]
+    QueueConflict,
 }
 
 const DETAIL: &str =
@@ -89,9 +115,10 @@ const DETAIL: &str =
             j.error_code, v.id AS version_id, v.version_number, v.audio_url,
             COALESCE(j.params->>'provider', 'mock') = 'mock' AS mock,
             j.params->>'mock_reason' AS mock_reason,
-            q.queue_position, q.estimated_wait_seconds
+            q.queue_position, q.estimated_wait_seconds, qs.version AS queue_version
      FROM generation_jobs j LEFT JOIN song_versions v ON v.generation_job_id = j.id
      LEFT JOIN generation_queue_positions q ON q.id = j.id
+     CROSS JOIN generation_queue_state qs
      WHERE j.user_id = $1 AND j.id = $2 AND j.freeze_id IS NOT NULL";
 
 #[derive(FromRow)]
@@ -110,6 +137,40 @@ struct ReplaySource {
     params: Value,
 }
 
+#[derive(FromRow)]
+struct QueueRow {
+    id: Uuid,
+    status: JobStatus,
+    queue_priority: i64,
+    available_at: OffsetDateTime,
+    created_at: OffsetDateTime,
+}
+
+// All changes to the queued set take this lock before locking a job. Read
+// the tail in a separate statement so it includes the previous lock holder's commit.
+pub(crate) async fn lock_queue(conn: &mut PgConnection) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT version FROM generation_queue_state WHERE id=TRUE FOR UPDATE")
+        .fetch_one(conn)
+        .await
+}
+
+pub(crate) async fn next_queue_priority(conn: &mut PgConnection) -> sqlx::Result<i64> {
+    lock_queue(conn).await?;
+    sqlx::query_scalar(
+        "SELECT COALESCE(MAX(queue_priority), 0) + 1
+         FROM generation_jobs WHERE status='queued'",
+    )
+    .fetch_one(conn)
+    .await
+}
+
+pub(crate) async fn bump_queue_version(conn: &mut PgConnection) -> sqlx::Result<()> {
+    sqlx::query("UPDATE generation_queue_state SET version=version+1 WHERE id=TRUE")
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 impl Workspace {
     pub async fn generation(&self, id: Uuid) -> sqlx::Result<Generation> {
         sqlx::query_as(DETAIL)
@@ -126,11 +187,12 @@ impl Workspace {
                     v.version_number, v.audio_url,
                     COALESCE(j.params->>'provider', 'mock') = 'mock' AS mock,
                     j.params->>'mock_reason' AS mock_reason,
-                    q.queue_position, q.estimated_wait_seconds,
+                    q.queue_position, q.estimated_wait_seconds, qs.version AS queue_version,
                     j.params - 'sections' AS params, j.created_at
              FROM generation_jobs j
              LEFT JOIN song_versions v ON v.generation_job_id = j.id
              LEFT JOIN generation_queue_positions q ON q.id = j.id
+             CROSS JOIN generation_queue_state qs
              WHERE j.user_id = $1 AND j.song_id = $2
                AND j.source_draft_id IS NOT NULL
              ORDER BY j.created_at DESC, j.id DESC",
@@ -201,6 +263,7 @@ impl Workspace {
 
     pub async fn cancel_generation(&self, id: Uuid) -> Result<Generation, GenerationError> {
         let mut tx = self.db.begin().await?;
+        lock_queue(&mut tx).await?;
         // A worker claim locks this same row. Recheck the status after acquiring it.
         let (status, hold): (JobStatus, Uuid) = sqlx::query_as(
             "SELECT status, freeze_id FROM generation_jobs
@@ -221,10 +284,127 @@ impl Workspace {
                 .execute(&mut *tx)
                 .await?;
                 self.finish_generation(&mut tx, id, hold, 0, false).await?;
+                bump_queue_version(&mut tx).await?;
             }
             // A lost HTTP response may cause a repeat. Never close the hold twice.
             JobStatus::Cancelled => {}
             _ => return Err(GenerationError::NotQueued),
+        }
+        let result = sqlx::query_as(DETAIL)
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    pub async fn reorder_generation(
+        &self,
+        id: Uuid,
+        input: ReorderGeneration,
+    ) -> Result<Generation, GenerationError> {
+        if input.queue_version < 0 {
+            return Err(GenerationError::InvalidQueueVersion);
+        }
+        let mut tx = self.db.begin().await?;
+        let version = lock_queue(&mut tx).await?;
+        let current: QueueRow = sqlx::query_as(
+            "SELECT id, status, queue_priority, available_at, created_at
+             FROM generation_jobs
+             WHERE user_id=$1 AND id=$2 AND freeze_id IS NOT NULL
+             FOR UPDATE",
+        )
+        .bind(self.user_id)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if current.status != JobStatus::Queued {
+            return Err(GenerationError::NotReorderable);
+        }
+        if version != input.queue_version {
+            return Err(GenerationError::QueueConflict);
+        }
+
+        let neighbor: Option<QueueRow> = match input.action {
+            QueueMove::Top => {
+                sqlx::query_as(
+                    "SELECT id, status, queue_priority, available_at, created_at
+                     FROM generation_jobs WHERE status='queued'
+                     ORDER BY queue_priority, available_at, created_at, id
+                     LIMIT 1 FOR UPDATE",
+                )
+                .fetch_optional(&mut *tx)
+                .await?
+            }
+            QueueMove::Up => {
+                sqlx::query_as(
+                    "SELECT id, status, queue_priority, available_at, created_at
+                     FROM generation_jobs
+                     WHERE status='queued'
+                       AND (queue_priority, available_at, created_at, id)
+                           < ($1, $2, $3, $4)
+                     ORDER BY queue_priority DESC, available_at DESC, created_at DESC, id DESC
+                     LIMIT 1 FOR UPDATE",
+                )
+                .bind(current.queue_priority)
+                .bind(current.available_at)
+                .bind(current.created_at)
+                .bind(current.id)
+                .fetch_optional(&mut *tx)
+                .await?
+            }
+            QueueMove::Down => {
+                sqlx::query_as(
+                    "SELECT id, status, queue_priority, available_at, created_at
+                     FROM generation_jobs
+                     WHERE status='queued'
+                       AND (queue_priority, available_at, created_at, id)
+                           > ($1, $2, $3, $4)
+                     ORDER BY queue_priority, available_at, created_at, id
+                     LIMIT 1 FOR UPDATE",
+                )
+                .bind(current.queue_priority)
+                .bind(current.available_at)
+                .bind(current.created_at)
+                .bind(current.id)
+                .fetch_optional(&mut *tx)
+                .await?
+            }
+        };
+        let changed = match neighbor {
+            Some(neighbor) if neighbor.id != current.id => {
+                let new_priority = match input.action {
+                    QueueMove::Top => neighbor
+                        .queue_priority
+                        .checked_sub(1)
+                        .ok_or(GenerationError::QueueConflict)?,
+                    QueueMove::Up | QueueMove::Down => neighbor.queue_priority,
+                };
+                sqlx::query(
+                    "UPDATE generation_jobs
+                     SET queue_priority=$1, updated_at=clock_timestamp() WHERE id=$2",
+                )
+                .bind(new_priority)
+                .bind(current.id)
+                .execute(&mut *tx)
+                .await?;
+                if !matches!(input.action, QueueMove::Top) {
+                    sqlx::query(
+                        "UPDATE generation_jobs
+                         SET queue_priority=$1, updated_at=clock_timestamp() WHERE id=$2",
+                    )
+                    .bind(current.queue_priority)
+                    .bind(neighbor.id)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            bump_queue_version(&mut tx).await?;
         }
         let result = sqlx::query_as(DETAIL)
             .bind(self.user_id)
@@ -305,6 +485,7 @@ impl Workspace {
         params["route_model"] = json!(plan.route_model);
         params["source_revision"] = json!(revision);
         let id = Uuid::new_v4();
+        let queue_priority = next_queue_priority(conn).await?;
         let hold = credits::post_in(
             conn,
             self.user_id,
@@ -317,8 +498,8 @@ impl Workspace {
         sqlx::query(
             "INSERT INTO generation_jobs
                (id, user_id, song_id, kind, channel_id, params, source_draft_id,
-                source_revision, freeze_id, created_at)
-             VALUES ($1,$2,$3,'music',$4,$5,$6,$7,$8,clock_timestamp())",
+                source_revision, freeze_id, queue_priority, created_at)
+             VALUES ($1,$2,$3,'music',$4,$5,$6,$7,$8,$9,clock_timestamp())",
         )
         .bind(id)
         .bind(self.user_id)
@@ -328,8 +509,10 @@ impl Workspace {
         .bind(draft_id)
         .bind(revision)
         .bind(hold.id)
-        .execute(conn)
+        .bind(queue_priority)
+        .execute(&mut *conn)
         .await?;
+        bump_queue_version(conn).await?;
         Ok(id)
     }
 

@@ -133,6 +133,25 @@ If a save returns incomplete scores, the previous counts stay visible. **Retry s
 
 開啟已儲存的草稿，在「音樂試聽」和「生成歷史」查看排隊位置和預計等待時間。開始生成前點選「取消排隊」，即可退回 5 積分，保留歷史且不建立版本。點選失敗紀錄的「重試生成」，可用原參數和歌詞重新排隊。新任務預扣 5 積分。
 
+**S26 · [Generation queue priority / 生成队列优先级 / 生成佇列優先順序](docs/development.md#s26)** — In **Generation history**, choose **Move up**, **Move down** or **Move to top** on your own queued preview. Position and estimated wait reflect the shared queue. If the queue changes, the list refreshes. Check the new position before trying again. A job that has already left the queue cannot move.
+
+在「生成历史」对本人排队中的试听任务点击「上移」「下移」或「置顶」。排位和预计等待时间按共享队列更新。队列版本冲突时列表会刷新，请确认新位置后再试。已离队的任务无法调整。
+
+在「生成歷史」對本人排隊中的試聽任務點選「上移」「下移」或「置頂」。排位和預計等待時間會依共享佇列更新。佇列版本衝突時列表會重新整理，請確認新位置後再試。已離開佇列的任務無法調整。
+
+Apply `0015_generation_queue.sql` → `0016_generation_queue_priority.sql` before starting the server and worker. / 启动服务和 worker 前依次应用这两项迁移。 / 啟動服務和 worker 前請依序套用這兩項遷移。
+
+| HTTP 409 | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `generation_queue_conflict` | Check the refreshed position before retrying. | 刷新后确认位置再试。 | 重新整理後確認位置再試。 |
+| `generation_not_reorderable` | The job has left the queue. | 任务已离队，无法调整。 | 任務已離開佇列，無法調整。 |
+
+[Offline checks / 离线回归 / 離線回歸](docs/development.md#s26-checks) · Web
+
+```sh
+NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/generations.test.mjs web/tests/ui/generations.test.mjs
+```
+
 管理员可通过 [S5 渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理) 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。
 
 后端还提供账户认证、项目与歌曲版本管理、[积分余额和流水查询](docs/development.md#6-s4-积分系统)。管理员充值、冻结、结算和退回通过内部服务调用。后续创作界面与生成链路见 [V1 路线图](docs/roadmap-v1.md)。

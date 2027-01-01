@@ -129,6 +129,8 @@
 .generation-history-item p { color: var(--muted); margin: 0; }
 .generation-history-item pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .75rem; }
 .generation-history-item .secondary-button { justify-self: start; }
+.generation-priority-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+.generation-priority-actions .secondary-button { justify-self: auto; }
 .generation .generation-queue-hint {
   margin: .25rem 0;
   color: var(--focus-ink);

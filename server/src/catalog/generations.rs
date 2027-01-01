@@ -10,7 +10,9 @@ use quya_server::{
     artifacts::ArtifactStore,
     credits::CreditError,
     domain::JobStatus,
-    generations::{Generation, GenerationError, GenerationHistory, SubmitGeneration},
+    generations::{
+        Generation, GenerationError, GenerationHistory, ReorderGeneration, SubmitGeneration,
+    },
 };
 use uuid::Uuid;
 
@@ -23,6 +25,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/generations", post(submit))
         .route("/generations/{id}/replay", post(replay))
         .route("/generations/{id}/cancel", post(cancel))
+        .route("/generations/{id}/priority", post(reorder))
         .route("/generations/{id}", get(detail))
         .route("/generations/{id}/audio", get(audio))
         .route("/songs/{song_id}/generations", get(history))
@@ -37,6 +40,19 @@ impl From<GenerationError> for ApiError {
                 StatusCode::CONFLICT,
                 "generation_not_queued",
                 "Only queued jobs can be cancelled / 仅可取消排队任务 / 僅可取消排隊任務",
+            ),
+            GenerationError::InvalidQueueVersion => {
+                Self::bad_request("Invalid queue version / 队列版本无效 / 佇列版本無效")
+            }
+            GenerationError::NotReorderable => Self::new(
+                StatusCode::CONFLICT,
+                "generation_not_reorderable",
+                "Only queued jobs can be reprioritized / 仅可调整排队任务 / 僅可調整排隊任務",
+            ),
+            GenerationError::QueueConflict => Self::new(
+                StatusCode::CONFLICT,
+                "generation_queue_conflict",
+                "The generation queue changed. Refresh and try again. / 生成队列已变化，请刷新后重试。 / 生成佇列已變更，請重新整理後重試。",
             ),
             GenerationError::Changed => Self::new(
                 StatusCode::CONFLICT,
@@ -76,6 +92,23 @@ pub(super) async fn submit(
     security(("bearerAuth" = [])))]
 pub(super) async fn cancel(Session(repo): Session, path: Id) -> Result<Json<Generation>, ApiError> {
     Ok(Json(repo.cancel_generation(id(path)?).await?))
+}
+
+/// Move a queued preview while checking the caller's queue snapshot version.
+#[utoipa::path(post, path = "/generations/{id}/priority", params(("id" = Uuid, Path)),
+    request_body = ReorderGeneration,
+    responses((status = 200, body = Generation), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse),
+        (status = 409, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn reorder(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<ReorderGeneration>,
+) -> Result<Json<Generation>, ApiError> {
+    Ok(Json(
+        repo.reorder_generation(id(path)?, body(payload)?).await?,
+    ))
 }
 
 /// Retry or replay a saved generation with its server-side parameter snapshot.

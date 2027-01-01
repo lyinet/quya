@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { URL } from 'node:url'
 import { applyProgress, cancelGenerationPath, followGeneration, fusionGenerationLabel, generationHistoryCopy, generationHistoryStatus,
   generationHistoryText, generationPayload, isGenerationHistory, previewNotice, providerCopy,
-  queueHint, replayGenerationPath } from '../src/generations.ts'
+  queueHint, replayGenerationPath, reorderGenerationPath } from '../src/generations.ts'
 
 const { AbortController, ReadableStream, TextEncoder } = globalThis
 
@@ -22,7 +22,7 @@ test('generation targets only the saved revision, with explicit retries for fail
 
 test('generation history preserves a safe parameter snapshot and replays by job ID', () => {
   const history = [{
-    id, status: 'succeeded', attempts: 1, error_code: null, revision: 2,
+    id, status: 'succeeded', attempts: 1, error_code: null, revision: 2, queue_version: 5,
     cost_credits: 5, version_id: 'version', version_number: 4, audio_url: '/audio',
     mock: true, mock_reason: 'missing_key', params: { direction: { genre: 'indie' } },
     created_at: '2026-12-31T20:00:00Z',
@@ -35,6 +35,10 @@ test('generation history preserves a safe parameter snapshot and replays by job 
   assert.equal(generationHistoryText('zh-Hant', 'replay'), '按參數復刻')
   assert.equal(generationHistoryCopy['zh-Hant'].title, '生成歷史')
   assert.equal(replayGenerationPath(id), `/api/generations/${id}/replay`)
+  assert.equal(reorderGenerationPath(id), `/api/generations/${id}/priority`)
+  assert.equal(generationHistoryText('en', 'moveTop'), 'Move to top')
+  assert.equal(generationHistoryText('zh', 'moveUp'), '上移')
+  assert.equal(generationHistoryText('zh-Hant', 'moveDown'), '下移')
 })
 
 test('a saved fusion draft labels its preview with both immutable source versions', () => {
@@ -161,6 +165,15 @@ test('automatic retry clears the old error and final detail retains the simulati
   assert.equal(previewNotice(job, 'zh').mode, '模拟模式 · 当前未启用真实生成。')
 })
 
+test('priority requests need a non-negative safe queue version from history', () => {
+  const row = { id, status: 'queued', revision: 1, attempts: 0,
+    created_at: '2026-12-31T20:00:00Z', params: {}, queue_version: 0 }
+  assert.equal(isGenerationHistory([row]), true)
+  for (const queue_version of [null, undefined, NaN, Infinity, -1, 2.1, '1', Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(isGenerationHistory([{ ...row, queue_version }]), false)
+  }
+})
+
 test('queue hints are one-based, localized, and hidden for invalid or stale data', () => {
   const queued = { status: 'queued', queue_position: 3, estimated_wait_seconds: 7 }
   assert.equal(queueHint(queued), 'Queue position 3 · Estimated wait 7 s')
@@ -182,7 +195,7 @@ test('queue hints are one-based, localized, and hidden for invalid or stale data
 })
 
 test('cancelled snapshots support explicit resubmission and stay terminal across SSE reconnects', async () => {
-  const cancelled = { id, status: 'cancelled', revision: 2, attempts: 1, error_code: null,
+  const cancelled = { id, status: 'cancelled', revision: 2, attempts: 1, error_code: null, queue_version: 3,
     params: {}, created_at: '2026-12-31T20:00:00Z', queue_position: null, estimated_wait_seconds: null }
   assert.equal(cancelGenerationPath(id), `/api/generations/${id}/cancel`)
   assert.equal(generationHistoryStatus('cancelled'), 'Cancelled')
@@ -203,6 +216,15 @@ test('cancelled snapshots support explicit resubmission and stay terminal across
   assert.deepEqual(seen, ['queued'])
   assert.equal(final, cancelled)
   assert.equal(applyProgress(cancelled, { status: 'running', attempts: 2 }), cancelled)
+})
+
+test('a delayed snapshot cannot reverse a confirmed move, but a new estimate can use the same version', () => {
+  const before = { id, status: 'queued', attempts: 0, queue_position: 3, estimated_wait_seconds: 4, queue_version: 8 }
+  const moved = { ...before, queue_position: 1, estimated_wait_seconds: 2, queue_version: 9 }
+  const refreshed = { ...moved, estimated_wait_seconds: 1 }
+  assert.equal(applyProgress(before, moved), moved)
+  assert.equal(applyProgress(moved, before), moved)
+  assert.equal(applyProgress(moved, refreshed), refreshed)
 })
 
 test('older stream frames and unrelated history rows cannot rewind a claim or queued retry', () => {

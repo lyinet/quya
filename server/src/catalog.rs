@@ -22,6 +22,7 @@ use quya_server::{
         BlindResult, BlindScore, CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, NewVersion,
         Project, Song, SongVersion, VersionNode,
     },
+    generations::{Generation, GenerationHistory, QueueMove, ReorderGeneration, SubmitGeneration},
     repository::Workspace,
 };
 use serde::Deserialize;
@@ -542,14 +543,14 @@ impl Modify for BearerAuth {
         version_tree, search_versions, set_tags, set_favorite, set_release, set_rating,
         blind_results, record_blind_result, clear_blind_results,
         drafts::list, drafts::detail, drafts::save, drafts::reuse, drafts::release_sheet, drafts::lyric_pair,
-        generations::submit, generations::cancel, generations::replay, generations::history,
+        generations::submit, generations::cancel, generations::reorder, generations::replay, generations::history,
         generations::detail, generations::audio,
         credit_balance, credit_ledger, job_events, inspirations::list, inspirations::create,
         inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze,
         producers::list, producers::detail, producers::chat, producers::directions),
     components(schemas(CreateProject, CreateSong, NewVersion, Project, Song, SongVersion,
         VersionNode, VersionSearch, SetVersionTags, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,
-        CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, Generation, GenerationHistory, SubmitGeneration)),
+        CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, Generation, GenerationHistory, ReorderGeneration, QueueMove, SubmitGeneration)),
     modifiers(&BearerAuth, &InspirationPatchSchema)
 )]
 pub(super) struct CatalogDoc;

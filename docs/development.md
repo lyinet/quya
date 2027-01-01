@@ -846,8 +846,8 @@ Open a saved draft. **Music preview** tracks the selected job. **Generation hist
 
 #### API and ordering / 接口与排队规则
 
-- Apply `0015_generation_queue.sql` before running the updated server and worker. It adds the terminal state `cancelled` and the `generation_queue_positions` view. The existing progress trigger records cancellation for `GET /api/jobs/{id}/events`. / 先应用迁移，再启动新版服务和 worker。迁移新增终态 `cancelled` 和排位视图，沿用原进度触发器向事件流写入取消事件。
-- Generation detail, song history and submission responses include `queue_position` and `estimated_wait_seconds`. Both are null outside `queued`. Position starts at 1 among all queued jobs in worker order `(available_at, created_at, id)`. A deferred retry can move behind newer ready jobs. Only the owner’s rows are returned. / 详情、歌曲历史和提交响应均带排位和预计等待秒数，非排队状态下两者均为空。共享队列按 worker 的取单顺序从 1 编号，延迟重试可排在后提交的就绪任务之后。接口只返回本人任务。
+- Apply `0015_generation_queue.sql` before [S26](#s26). It adds the terminal state `cancelled` and the `generation_queue_positions` view. The existing progress trigger records cancellation for `GET /api/jobs/{id}/events`. / 先应用 0015，再应用 [S26](#s26) 迁移。0015 新增终态 `cancelled` 和排位视图，沿用原进度触发器向事件流写入取消事件。
+- Generation detail, song history and submission responses include `queue_position` and `estimated_wait_seconds`. Both are null outside `queued`. Before 0016, positions start at 1 in `(available_at, created_at, id)` order. [S26](#s26) preserves that initial order and adds priority. Only the owner’s rows are returned. / 详情、歌曲历史和提交响应均带排位和预计等待秒数，非排队状态下两者均为空。0016 之前按可用时间、创建时间和 ID 从 1 编号。[S26](#s26) 保留初始顺序并引入优先级。接口只返回本人任务。
 - The estimate allows one second for dispatch and one per queued job ahead or running job. If retry backoff is longer, its remaining delay rounded up to seconds wins. Actual wait times vary with worker availability. The browser refreshes the song every two seconds while work is active and listens to the selected job’s events. / 估算按调度起步 1 秒、每个排在前面的任务和每个运行中任务各加 1 秒计算，与向上取整的剩余重试延迟取较大值。仅作本地模拟参考。存在活跃任务时，页面每两秒刷新该歌曲的历史，同时监听当前任务事件。
 - Authenticated `POST /api/generations/{id}/cancel` takes no body. The worker and cancellation lock the same row. A successful cancellation returns `200` with the job and commits the status, event and zero-cost refund together. Repeating it returns the same job without another refund. Running, failed or completed jobs return `409 generation_not_queued`. A missing, unowned or legacy job without a hold returns `404`. / 取消接口需登录，无请求体。与 worker 锁定同一行，状态、事件和全额退款在同一事务中提交。成功和重复取消均返回 `200`，仅退款一次。运行中、失败或已完成返回 `409`，不存在、非本人或未冻结积分的旧任务返回 `404`。
 - A history retry uses `POST /api/generations/{id}/replay` with no body. The server reads its snapshot and reuses an active job for the same draft revision. The current draft can explicitly resubmit its latest failed or cancelled job with `retry_of` on `POST /api/generations`. Both paths return `202` or `402` for insufficient credits. / 历史重试复用无请求体的复刻接口，读取服务端快照，同一草稿修订有活跃任务时复用它。当前草稿可在提交时用 `retry_of` 指定最新失败或取消的任务。两种方式均返回 `202`，积分不足返回 `402`。
@@ -861,4 +861,55 @@ NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test 
 NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/*.test.mjs web/tests/ui/*.test.mjs
 cargo test --offline --locked -j 1 --bin quya-server integration::generations::generation_endpoints_document_access_and_media -- --test-threads=1
 QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::generations::queue_order_cancel_refund_and_resubmit -- --test-threads=1
+```
+
+<a id="s26"></a>
+
+### S26 · Generation queue priority / 生成队列优先级 / 生成佇列優先順序
+
+In **Generation history**, only your queued previews have priority controls. English is the default. The list keeps its newest-first order and displays the shared queue position and estimated wait on each row. Moving a job keeps its credit hold, parameters and revision.
+
+「生成历史」仅为本人排队中的试听任务显示优先级按钮，默认英文。历史仍按新到旧排列，每行显示共享队列中的位置和预计等待时间。移动不改变冻结积分、参数或草稿修订。
+
+「生成歷史」僅為本人排隊中的試聽任務顯示優先順序按鈕，預設英文。歷史仍由新到舊排列，每列顯示共享佇列中的位置和預計等待時間。移動不會改變凍結積分、參數或草稿修訂。
+
+| `action` | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `up` | Move up | 上移 | 上移 |
+| `down` | Move down | 下移 | 下移 |
+| `top` | Move to top | 置顶 | 置頂 |
+
+#### Migration and dispatch / 迁移与调度 / 遷移與排程
+
+Apply `server/migrations/0015_generation_queue.sql` then `server/migrations/0016_generation_queue_priority.sql` before starting the updated API and worker. Migration 0016 seeds `generation_queue_state.version` at 0, assigns existing queued jobs their S25 ranks and gives other rows priority 0. New jobs and automatic retries join the tail. The view and worker order queued jobs by `(queue_priority, available_at, created_at, id)`. A move never shortens retry backoff. The worker skips jobs that are not ready, and the remaining delay sets a lower bound on the estimate.
+
+启动新版 API 和 worker 前，按 0015 → 0016 迁移。队列版本从 0 开始，已有排队任务按 S25 顺序赋值，其余记录的优先级为 0。新任务和自动重试排到队尾。排位视图和 worker 都先按持久化优先级，再按可用时间、创建时间和 ID 排序。置顶不缩短重试延迟，worker 会跳过尚未到期的任务，估时至少包含剩余延迟。
+
+啟動新版 API 和 worker 前，依 0015 → 0016 遷移。佇列版本從 0 開始，既有排隊任務沿用 S25 順序，其餘紀錄的優先順序值為 0。新任務和自動重試排在隊尾。排位檢視表和 worker 依優先順序、可用時間、建立時間和 ID 排序。置頂不會縮短重試延遲，worker 會略過尚未到期的任務，估時至少包含剩餘延遲。
+
+<a id="s26-checks"></a>
+
+#### API conflicts and offline checks / 冲突处理与离线回归 / 衝突處理與離線回歸
+
+Send an authenticated `POST /api/generations/{id}/priority` with the latest `queue_version` from submission, detail or song history. / 登录后使用提交响应、任务详情或歌曲历史中的最新队列版本。 / 登入後使用提交回應、任務詳情或歌曲歷史中的最新佇列版本。
+
+```json
+{"action":"up","queue_version":7}
+```
+
+- `200` returns the updated job with `queue_position`, `estimated_wait_seconds` and `queue_version`. Up and down swap adjacent positions. Top moves ahead of the first job. Enqueue, claim, cancellation, requeue and actual moves advance the shared version. At a boundary the move does nothing and preserves the version. / 成功返回新排位、估时和队列版本。上移和下移交换相邻位置，置顶移到队首。入队、领取、取消、重新排队和实际调序递增共享版本，到达边界时保持不变。 / 成功回傳新排位、估時和佇列版本。上移和下移交換相鄰位置，置頂移到隊首。入隊、領取、取消、重新排隊和實際調序會增加共享版本，到達邊界時維持不變。
+- `400 invalid_request` covers missing or invalid actions and versions. `401` requires sign-in. `404` covers missing jobs, another owner's jobs and legacy jobs without a credit hold. / 动作或非负整数版本缺失、无效返回 400，未登录返回 401，不存在、非本人或无冻结记录的旧任务返回 404。 / 動作或非負整數版本缺漏、無效回傳 400，未登入回傳 401，不存在、非本人或無凍結紀錄的舊任務回傳 404。
+- `409 generation_not_reorderable` takes precedence for a running, succeeded, failed or cancelled job, even with an old version. Refresh and remove its controls. / 运行中、成功、失败和已取消的任务优先返回此错误，即使版本过期。刷新后隐藏调整按钮。 / 執行中、成功、失敗及已取消的任務優先回傳此錯誤，即使版本過期。重新整理後隱藏調整按鈕。
+- `409 generation_queue_conflict` means a queued job's version is stale. The Web app refreshes the list and leaves the next move to the user. / 仍在排队但版本已过期时返回此错误。页面刷新列表，用户确认位置后再操作，不自动重发。 / 仍在排隊但版本已過期時回傳此錯誤。頁面重新整理列表，使用者確認位置後再操作，不會自動重送。
+
+Run serially from the repository root with local dependencies. The strict check uses the existing S25 configuration linked to `web/src`. The final command requires a disposable local PostgreSQL test database. / 在项目根目录使用本地依赖串行运行。严格检查沿用指向 `web/src` 的 S25 配置。最后一条命令仅用于本地临时 PostgreSQL 测试库。 / 在專案根目錄使用本機相依套件依序執行。嚴格檢查沿用指向 `web/src` 的 S25 設定。最後一條指令僅用於本機臨時 PostgreSQL 測試庫。
+
+```sh
+NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/generations.test.mjs web/tests/ui/generations.test.mjs
+NODE_PATH="$PWD/target/s16/node_modules" node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec web/tests/*.test.mjs web/tests/ui/*.test.mjs
+node target/s25-check-tCIMw8/node_modules/typescript/bin/tsc --noEmit -p target/s25-check-tCIMw8/tsconfig.json
+rustfmt --edition 2024 --config skip_children=true --check server/src/catalog.rs server/src/catalog/generations.rs server/src/generations.rs server/src/jobs.rs server/src/repository.rs server/src/integration/catalog.rs server/src/integration/generations.rs
+git diff --check
+cargo test --offline --locked -j 1 --bin quya-server integration::generations::generation_endpoints_document_access_and_media -- --test-threads=1
+QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::generations:: -- --test-threads=1
 ```

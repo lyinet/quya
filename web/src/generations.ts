@@ -17,6 +17,7 @@ export interface Generation extends Progress {
   cost_credits: number
   queue_position: number | null
   estimated_wait_seconds: number | null
+  queue_version: number
   version_id: string | null
   version_number: number | null
   audio_url: string | null
@@ -43,6 +44,8 @@ export const generationHistoryCopy = {
     replay: 'Replay parameters',
     replaying: 'Replaying…',
     queuePosition: 'Queue position', estimatedWait: 'Estimated wait', seconds: 's',
+    moveUp: 'Move up', moveDown: 'Move down', moveTop: 'Move to top', moving: 'Moving…',
+    priorityConflict: 'The queue changed. Refreshing the list before you try again.',
     cancel: 'Cancel queued job', cancelling: 'Cancelling…', cancelled: 'Cancelled',
     waitingRetry: 'Waiting to retry…', reconnect: 'Reconnect to progress',
     failureRefund: 'Generation failed. Your credits were returned.',
@@ -69,6 +72,8 @@ export const generationHistoryCopy = {
     replay: '按参数复刻',
     replaying: '正在复刻…',
     queuePosition: '排队位置', estimatedWait: '预计等待', seconds: '秒',
+    moveUp: '上移', moveDown: '下移', moveTop: '置顶', moving: '正在调整…',
+    priorityConflict: '队列已变化，正在刷新列表，请重试。',
     cancel: '取消排队', cancelling: '正在取消…', cancelled: '已取消',
     waitingRetry: '等待自动重试…', reconnect: '重新连接进度',
     failureRefund: '生成失败，积分已退回。',
@@ -95,6 +100,8 @@ export const generationHistoryCopy = {
     replay: '按參數復刻',
     replaying: '正在復刻…',
     queuePosition: '排隊位置', estimatedWait: '預計等待', seconds: '秒',
+    moveUp: '上移', moveDown: '下移', moveTop: '置頂', moving: '正在調整…',
+    priorityConflict: '佇列已變更，正在重新整理列表，請重試。',
     cancel: '取消排隊', cancelling: '正在取消…', cancelled: '已取消',
     waitingRetry: '等待自動重試…', reconnect: '重新連線以查看進度',
     failureRefund: '生成失敗，積分已退回。',
@@ -128,6 +135,10 @@ export function cancelGenerationPath(id: string) {
   return `/api/generations/${id}/cancel`
 }
 
+export function reorderGenerationPath(id: string) {
+  return `/api/generations/${id}/priority`
+}
+
 export function queueHint(
   job: Pick<Generation, 'status' | 'queue_position' | 'estimated_wait_seconds'>,
   lang: GenerationHistoryLanguage = 'en',
@@ -149,7 +160,11 @@ export function applyProgress(current: Generation, event: Progress | Generation)
   if (!isActive(current) || event.attempts < current.attempts ||
     (event.attempts === current.attempts && current.status === 'queued' && current.attempts > 0 &&
       event.status === 'running')) return current
-  if ('id' in event) return event.id === current.id ? event : current
+  if ('id' in event) {
+    // A poll that started before a move can arrive after its response.
+    if (event.id !== current.id || event.queue_version < current.queue_version) return current
+    return event
+  }
   if (current.status === event.status && current.attempts === event.attempts) return current
   const { status, attempts, error_code } = event
   return { ...current, status, attempts, error_code, queue_position: null, estimated_wait_seconds: null }
@@ -160,6 +175,7 @@ export function isGenerationHistory(value: unknown): value is GenerationHistory[
     typeof item.id === 'string' && /^[a-z0-9_-]+$/i.test(item.id) &&
     Number.isSafeInteger(item.revision) && item.revision > 0 &&
     Number.isSafeInteger(item.attempts) && item.attempts >= 0 &&
+    Number.isSafeInteger(item.queue_version) && item.queue_version >= 0 &&
     typeof item.created_at === 'string' && Number.isFinite(Date.parse(item.created_at)) &&
     item.params && typeof item.params === 'object' && !Array.isArray(item.params) &&
     !Object.hasOwn(item.params, 'sections') &&

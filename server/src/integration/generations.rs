@@ -27,6 +27,13 @@ async fn submit(app: &Router, auth: &str, body: &Value) -> Value {
     request(app, auth, POST, Some(body.clone()), S::ACCEPTED).await
 }
 
+async fn assert_not_reorderable(app: &Router, auth: &str, job: &Value) {
+    let path = format!("{POST}/{}/priority", job["id"].as_str().unwrap());
+    let body = json!({"action":"top","queue_version":job["queue_version"]});
+    let error = request(app, auth, &path, Some(body), S::CONFLICT).await;
+    assert_eq!(error["error"]["code"], "generation_not_reorderable");
+}
+
 async fn read(app: &Router, auth: &str, path: &str, mime: &str) -> Vec<u8> {
     let req = Request::get(path)
         .header(header::AUTHORIZATION, format!("Bearer {auth}"))
@@ -198,6 +205,7 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
         assert_eq!(ledger(&db, owner).await, (5,5,1,0,0));
         let running = request(&app, &a, &detail, None, S::OK).await;
         assert_eq!(running["status"], "running");
+        assert_not_reorderable(&app, &a, &running).await;
         assert!(running["queue_position"].is_null() && running["estimated_wait_seconds"].is_null());
         request_with_method(&app, &a, "POST", &format!("{detail}/cancel"), None, S::CONFLICT).await;
         assert_eq!(ledger(&db, owner).await, (5,5,1,0,0));
@@ -207,12 +215,20 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
         expire(&db, id).await;
         assert!(restart.run_once().await.unwrap());
         assert!(store.read(id, 1).await.is_err());
+        let retrying = request(&app, &a, &detail, None, S::OK).await;
+        assert_eq!(retrying["status"], "queued");
+        assert_eq!(retrying["queue_position"], 1);
+        assert_eq!(retrying["queue_version"].as_i64().unwrap(), running["queue_version"].as_i64().unwrap() + 1);
+        let stale = request(&app, &a, &format!("{detail}/priority"),
+            Some(json!({"action":"top","queue_version":running["queue_version"]})), S::CONFLICT).await;
+        assert_eq!(stale["error"]["code"], "generation_queue_conflict");
         expire(&db, id).await;
         assert!(restart.run_once().await.unwrap());
         assert!(!restart.run_once().await.unwrap());
         let done = request(&app, &a, &detail, None, S::OK).await;
         assert_eq!(done["status"], "succeeded");
         assert_eq!(done["attempts"], 2);
+        assert_not_reorderable(&app, &a, &done).await;
         request_with_method(&app, &a, "POST", &format!("{detail}/cancel"), None, S::CONFLICT).await;
         assert_eq!(done["mock_reason"], "missing_key");
         assert_eq!(done["mock"], true);
@@ -309,6 +325,7 @@ async fn built_in_mock_retries_storage_failure_then_refunds_and_allows_explicit_
         assert_eq!(failed["id"], queued["id"]);
         assert_eq!(failed["error_code"], "artifact_unavailable");
         assert_eq!(failed["status"], "failed");
+        assert_not_reorderable(&app, &auth, &failed).await;
         assert!(failed["version_id"].is_null());
         assert_eq!(ledger(&db, owner).await, (10, 0, 1, 0, 1));
         std::fs::remove_file(&root).unwrap();
@@ -328,9 +345,12 @@ async fn built_in_mock_retries_storage_failure_then_refunds_and_allows_explicit_
         let repeated = request_with_method(&app, &auth, "POST", &replay, None, S::ACCEPTED).await;
         assert_eq!(repeated["id"], next["id"]);
         assert_eq!(next["queue_position"], 1);
+        // Replay changes the shared queue version, not the old failed snapshot.
+        let mut original = failed.clone();
+        original["queue_version"] = next["queue_version"].clone();
         assert_eq!(
             request(&app, &auth, &format!("{POST}/{id}"), None, S::OK).await,
-            failed
+            original
         );
         let retry = json!({"draft_id":draft,"revision":1,"retry_of":id});
         assert_ne!(next["id"], failed["id"]);
@@ -375,14 +395,14 @@ async fn queue_order_cancel_refund_and_resubmit() {
         assert_eq!(second["queue_position"], 2);
         assert_eq!(second["estimated_wait_seconds"], 2);
 
-        // A retry in backoff sorts behind ready work despite its older creation time.
+        // A later deadline raises the wait estimate without overriding saved priority.
         sqlx::query("UPDATE generation_jobs SET attempts=1, error_code='provider_timeout',
                      available_at=now()+interval '1 hour' WHERE id=$1")
             .bind(id).execute(&db).await.unwrap();
         let rows = request(&app, &a, &history, None, S::OK).await;
         assert_eq!(rows[0]["id"], second["id"]);
-        assert_eq!(rows[0]["queue_position"], 1);
-        assert_eq!(rows[1]["queue_position"], 2);
+        assert_eq!(rows[0]["queue_position"], 2);
+        assert_eq!(rows[1]["queue_position"], 1);
         assert!(rows[1]["estimated_wait_seconds"].as_i64().unwrap() > 3500);
         request_with_method(&app, "", "POST", &cancel, None, S::UNAUTHORIZED).await;
         request_with_method(&app, &b, "POST", &cancel, None, S::NOT_FOUND).await;
@@ -397,7 +417,12 @@ async fn queue_order_cancel_refund_and_resubmit() {
         sqlx::query("ALTER TABLE credit_ledger DROP CONSTRAINT stop_refund").execute(&db).await.unwrap();
         let cancelled = request_with_method(&app, &a, "POST", &cancel, None, S::OK).await;
         assert_eq!(cancelled["status"], "cancelled");
+        assert_not_reorderable(&app, &a, &cancelled).await;
         assert_eq!(cancelled["cost_credits"], 0);
+        assert_eq!(cancelled["queue_version"], 3);
+        let stale = request(&app, &a, &format!("{POST}/{second_id}/priority"),
+            Some(json!({"action":"top","queue_version":second["queue_version"]})), S::CONFLICT).await;
+        assert_eq!(stale["error"]["code"], "generation_queue_conflict");
         for key in ["queue_position", "estimated_wait_seconds", "error_code", "version_id", "audio_url"] {
             assert_eq!(cancelled.get(key), Some(&Value::Null));
         }
@@ -436,7 +461,12 @@ async fn queue_order_cancel_refund_and_resubmit() {
             .bind(legacy.id).execute(&db).await.unwrap();
         let behind = request(&app, &a, &history, None, S::OK).await;
         assert_eq!(behind.as_array().unwrap().len(), 3);
-        assert_eq!(behind[0]["queue_position"], 2);
+        assert_eq!(behind[0]["queue_position"], 1);
+        let down = json!({"action":"down","queue_version":behind[0]["queue_version"]});
+        request(&app, &a, &format!("{POST}/{}/priority", legacy.id), Some(down.clone()), S::NOT_FOUND).await;
+        let moved = request(&app, &a, &format!("{POST}/{}/priority", resubmitted["id"].as_str().unwrap()),
+            Some(down), S::OK).await;
+        assert_eq!(moved["queue_position"], 2);
         sqlx::query("UPDATE generation_jobs SET status='running', attempts=1,
                      available_at=now()+interval '1 minute' WHERE id=$1")
             .bind(legacy.id).execute(&db).await.unwrap();
@@ -447,12 +477,221 @@ async fn queue_order_cancel_refund_and_resubmit() {
     }).await;
 }
 
+#[tokio::test]
+async fn priority_migration_preserves_s25_order_and_nonqueued_jobs() {
+    use sqlx::migrate::Migrate;
+
+    super::with_schema(|db| async move {
+        let migrations = sqlx::migrate!("./migrations");
+        let mut conn = db.acquire().await.unwrap();
+        conn.ensure_migrations_table().await.unwrap();
+        for migration in migrations.iter().take_while(|m| m.version < 16) {
+            conn.apply(migration).await.unwrap();
+        }
+        drop(conn);
+        let owner = user(&db).await;
+        sqlx::query(
+            "INSERT INTO generation_jobs (user_id, kind, status, available_at)
+             VALUES ($1,'music','queued',now()+interval '1 hour'),
+                    ($1,'music','queued',now()), ($1,'music','queued',now()),
+                    ($1,'music','running',now()), ($1,'music','failed',now()),
+                    ($1,'music','succeeded',now()), ($1,'music','cancelled',now())",
+        )
+        .bind(owner)
+        .execute(&db)
+        .await
+        .unwrap();
+        let order = "SELECT id FROM generation_queue_positions ORDER BY queue_position";
+        let before: Vec<Uuid> = sqlx::query_scalar(order).fetch_all(&db).await.unwrap();
+        assert_eq!(before.len(), 3);
+        migrations.run(&db).await.unwrap();
+        let after: Vec<Uuid> = sqlx::query_scalar(order).fetch_all(&db).await.unwrap();
+        assert_eq!(after, before);
+        let priorities: Vec<i64> = sqlx::query_scalar(
+            "SELECT queue_priority FROM generation_jobs ORDER BY queue_priority",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(priorities, vec![0, 0, 0, 0, 1, 2, 3]);
+        let version: i64 = sqlx::query_scalar("SELECT version FROM generation_queue_state")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(version, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn queue_priority_is_persisted_scoped_versioned_and_rejects_nonqueued_jobs() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        fund(&db, owner).await;
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let owner_token = issue_token(&state, owner, "access", 60).unwrap();
+        let other_token = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let draft = Uuid::new_v4();
+        let draft_path = format!("/api/drafts/{draft}");
+        let saved = save(
+            &app,
+            &owner_token,
+            &draft_path,
+            &start(&app, &owner_token).await,
+            S::OK,
+        )
+        .await;
+        let first = submit(&app, &owner_token, &json!({"draft_id":draft,"revision":1})).await;
+        save(
+            &app,
+            &owner_token,
+            &draft_path,
+            &json!({"revision":1,"sections":[{"kind":"verse","text":"Second queue item"}]}),
+            S::OK,
+        )
+        .await;
+        let second = submit(&app, &owner_token, &json!({"draft_id":draft,"revision":2})).await;
+        assert_eq!(
+            (
+                first["queue_position"].as_i64(),
+                first["estimated_wait_seconds"].as_i64()
+            ),
+            (Some(1), Some(1))
+        );
+        assert_eq!(
+            (
+                second["queue_position"].as_i64(),
+                second["estimated_wait_seconds"].as_i64()
+            ),
+            (Some(2), Some(2))
+        );
+        assert_eq!(
+            (
+                first["queue_version"].as_i64(),
+                second["queue_version"].as_i64()
+            ),
+            (Some(1), Some(2))
+        );
+
+        let id = second["id"].as_str().unwrap();
+        let priority = format!("{POST}/{id}/priority");
+        let change =
+            |action: &str, version: i64| Some(json!({"action":action,"queue_version":version}));
+        request(&app, "", &priority, change("up", 2), S::UNAUTHORIZED).await;
+        request(
+            &app,
+            &other_token,
+            &priority,
+            change("top", 1),
+            S::NOT_FOUND,
+        )
+        .await;
+        for invalid in [
+            json!({"action":"up"}),
+            json!({"action":"skip","queue_version":2}),
+            json!({"action":"up","queue_version":-1}),
+        ] {
+            request(&app, &owner_token, &priority, Some(invalid), S::BAD_REQUEST).await;
+        }
+
+        // A boundary move is idempotent. The following swap uses the same version.
+        let last = request(&app, &owner_token, &priority, change("down", 2), S::OK).await;
+        assert_eq!(last, second);
+        let moved = request(&app, &owner_token, &priority, change("up", 2), S::OK).await;
+        assert_eq!(moved["queue_position"], 1);
+        assert_eq!(moved["estimated_wait_seconds"], 1);
+        assert_eq!(moved["queue_version"], 3);
+        let stale = request(
+            &app,
+            &owner_token,
+            &priority,
+            change("down", 2),
+            S::CONFLICT,
+        )
+        .await;
+        assert_eq!(stale["error"]["code"], "generation_queue_conflict");
+        let history = format!(
+            "/api/songs/{}/generations",
+            saved["song_id"].as_str().unwrap()
+        );
+        let rows = request(&app, &owner_token, &history, None, S::OK).await;
+        assert_eq!(rows[0]["id"], second["id"]);
+        assert_eq!(rows[0]["queue_position"], 1);
+        assert_eq!(rows[1]["queue_position"], 2);
+        assert_eq!(rows[1]["estimated_wait_seconds"], 2);
+        assert_eq!(rows[1]["queue_version"], 3);
+
+        let down = request(&app, &owner_token, &priority, change("down", 3), S::OK).await;
+        assert_eq!(down["queue_position"], 2);
+        assert_eq!(down["queue_version"], 4);
+        // A different account's generic job occupies a global position, but stays private.
+        Workspace::new(db.clone(), other)
+            .create_job(None, "music", &json!({}))
+            .await
+            .unwrap();
+        let down = request(&app, &owner_token, &priority, change("down", 5), S::OK).await;
+        assert_eq!(down["queue_position"], 3);
+        let top = request(&app, &owner_token, &priority, change("top", 6), S::OK).await;
+        assert_eq!(top["queue_position"], 1);
+        assert_eq!(top["estimated_wait_seconds"], 1);
+        assert_eq!(top["queue_version"], 7);
+        for action in ["top", "up"] {
+            assert_eq!(
+                request(&app, &owner_token, &priority, change(action, 7), S::OK).await,
+                top
+            );
+        }
+        let rows = request(&app, &owner_token, &history, None, S::OK).await;
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        assert_eq!(rows[1]["id"], first["id"]);
+        assert_eq!(rows[1]["queue_position"], 2);
+        assert_eq!(ledger(&db, owner).await, (0, 10, 2, 0, 0));
+
+        // The worker must dispatch the newer job first after a move to the top.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target")
+            .join(format!("quya-priority-{}", Uuid::new_v4()));
+        let store = LocalArtifacts::new(&root);
+        let worker = Worker::with_store(db.clone(), MockProvider, store.clone());
+        assert!(worker.run_once().await.unwrap());
+        let done = request(&app, &owner_token, &format!("{POST}/{id}"), None, S::OK).await;
+        assert_eq!(done["status"], "succeeded");
+        assert_eq!(done["queue_version"], 8);
+        assert_not_reorderable(&app, &owner_token, &top).await;
+        store
+            .discard(Uuid::parse_str(id).unwrap(), 1)
+            .await
+            .unwrap();
+        std::fs::remove_dir(root).unwrap();
+    })
+    .await;
+}
+
 #[test]
 fn generation_endpoints_document_access_and_media() {
     let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
     let schemas = &doc["components"]["schemas"];
+    let priority = &doc["paths"]["/api/generations/{id}/priority"]["post"];
+    assert_eq!(
+        priority["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/ReorderGeneration"
+    );
+    assert_eq!(schemas["QueueMove"]["enum"], json!(["up", "down", "top"]));
+    for field in ["action", "queue_version"] {
+        assert!(
+            schemas["ReorderGeneration"]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(field))
+        );
+    }
+    for code in ["400", "401", "404"] {
+        assert!(priority["responses"][code].is_object());
+    }
     for schema in ["Generation", "GenerationHistory"] {
-        for field in ["queue_position", "estimated_wait_seconds"] {
+        for field in ["queue_position", "estimated_wait_seconds", "queue_version"] {
             assert!(schemas[schema]["properties"][field].is_object());
         }
     }
@@ -478,6 +717,18 @@ fn generation_endpoints_document_access_and_media() {
         ),
         (
             "/api/generations/{id}/cancel",
+            "post",
+            "409",
+            "application/json",
+        ),
+        (
+            "/api/generations/{id}/priority",
+            "post",
+            "200",
+            "application/json",
+        ),
+        (
+            "/api/generations/{id}/priority",
             "post",
             "409",
             "application/json",

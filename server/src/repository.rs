@@ -536,9 +536,11 @@ impl Workspace {
         kind: &str,
         params: &Value,
     ) -> Result<GenerationJob> {
-        sqlx::query_as(
-            "INSERT INTO generation_jobs (user_id, song_id, kind, params)
-             SELECT $1, $2, $3, $4 WHERE $2::uuid IS NULL OR EXISTS
+        let mut tx = self.db.begin().await?;
+        let priority = crate::generations::next_queue_priority(&mut tx).await?;
+        let job = sqlx::query_as(
+            "INSERT INTO generation_jobs (user_id, song_id, kind, params, queue_priority)
+             SELECT $1, $2, $3, $4, $5 WHERE $2::uuid IS NULL OR EXISTS
                  (SELECT 1 FROM songs WHERE user_id = $1 AND id = $2)
              RETURNING *",
         )
@@ -546,8 +548,12 @@ impl Workspace {
         .bind(song_id)
         .bind(kind)
         .bind(params)
-        .fetch_one(&self.db)
-        .await
+        .bind(priority)
+        .fetch_one(&mut *tx)
+        .await?;
+        crate::generations::bump_queue_version(&mut tx).await?;
+        tx.commit().await?;
+        Ok(job)
     }
 
     pub async fn job(&self, id: Uuid) -> Result<GenerationJob> {

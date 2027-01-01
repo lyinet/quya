@@ -53,6 +53,15 @@ pub(super) async fn request_with_method(
     let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
     let value: Value = serde_json::from_slice(&body).unwrap();
     if status.is_client_error() {
+        assert!(value["error"]["message"].is_string());
+        // Priority tests check the specific conflict for each queue snapshot.
+        if status == StatusCode::CONFLICT && path.ends_with("/priority") {
+            assert!(matches!(
+                value["error"]["code"].as_str(),
+                Some("generation_queue_conflict" | "generation_not_reorderable")
+            ));
+            return value;
+        }
         let code = match status {
             StatusCode::BAD_REQUEST => "invalid_request",
             StatusCode::UNAUTHORIZED => "unauthorized",
@@ -65,7 +74,6 @@ pub(super) async fn request_with_method(
             _ => unreachable!(),
         };
         assert_eq!(value["error"]["code"], code);
-        assert!(value["error"]["message"].is_string());
     }
     value
 }

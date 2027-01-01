@@ -6,7 +6,7 @@ import type { Draft } from './drafts'
 import {
   applyProgress, cancelGenerationPath, followGeneration, fusionGenerationLabel, generationHistoryCopy,
   generationHistoryLanguages, generationHistoryStatus, generationPayload, isActive, isGenerationHistory,
-  previewNotice, queueHint, replayGenerationPath,
+  previewNotice, queueHint, reorderGenerationPath, replayGenerationPath,
 } from './generations'
 import type { Generation, GenerationHistory, GenerationHistoryLanguage } from './generations'
 import { Locale, useText } from './locale'
@@ -24,7 +24,9 @@ export function GenerationPanel(props: Props) {
   )
 }
 
+type PriorityAction = 'up' | 'down' | 'top'
 type Command = { id: string, kind: 'cancel' | 'retry' | 'replay' }
+  | { id: string, kind: PriorityAction, queueVersion: number }
 
 // A job's SSE stream has no events when another job leaves the queue. Refresh
 // one song snapshot while there is work, including jobs on other revisions.
@@ -67,9 +69,10 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
     }
   }, [songId, job?.id, job?.status, attempt])
 
-  function refresh(cancelled?: Generation) {
-    if (cancelled) {
-      setHistory(items => items?.map(item => item.id === cancelled.id ? { ...item, ...cancelled } : item))
+  function refresh(updated?: Generation) {
+    if (updated) {
+      setHistory(items => items?.map(item => item.id === updated.id
+        ? { ...item, ...applyProgress(item, updated) } : item))
     }
     setFailed(false)
     setAttempt(n => n + 1)
@@ -90,7 +93,7 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
   const [disconnected, setDisconnected] = useState<string>()
   const [connection, setConnection] = useState(0)
   const [command, setCommand] = useState<Command>()
-  const { busy, error, errorStatus, run } = useAction()
+  const { busy, error, errorStatus, errorCode, run } = useAction()
   const pending = busy ? command : undefined
   const active = job && isActive(job) ? job.id : null
   const queue = useSongQueue(api, draft.song_id, job, item => {
@@ -130,18 +133,25 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
   function execute(action: Command) {
     setCommand(action)
     const cancel = action.kind === 'cancel'
-    const path = cancel ? cancelGenerationPath(action.id) : replayGenerationPath(action.id)
+    const priority = 'queueVersion' in action
+    const path = cancel ? cancelGenerationPath(action.id)
+      : priority ? reorderGenerationPath(action.id) : replayGenerationPath(action.id)
     void run(async signal => {
       try {
-        return await api<Generation>(path, { method: 'POST', signal })
+        return await api<Generation>(path, {
+          method: 'POST', signal,
+          ...(priority ? {
+            body: JSON.stringify({ action: action.kind, queue_version: action.queueVersion }),
+          } : {}),
+        })
       } catch (reason) {
         // A claim may have won the race or an HTTP response may have been lost.
         if (!signal.aborted) queue.refresh()
         throw reason
       }
     }, next => {
-      if (cancel) {
-        setJob(prev => prev?.id === action.id ? next : prev)
+      if (cancel || priority) {
+        setJob(prev => prev?.id === action.id ? applyProgress(prev, next) : prev)
         queue.refresh(next)
       } else {
         setFromHistory(true)
@@ -151,8 +161,11 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
     })
   }
 
+  const priorityCommand = command && 'queueVersion' in command
   const actionError = errorStatus === 402 ? copy.insufficient
     : command?.kind === 'cancel' && errorStatus === 409 ? copy.notQueued
+    : priorityCommand && errorCode === 'generation_not_reorderable' ? copy.notQueued
+    : priorityCommand && errorStatus === 409 ? copy.priorityConflict
     : command ? copy.actionFailed : error
   return (
     <section className="draft-target generation">
@@ -251,6 +264,18 @@ function HistoryItems({ history, current, lang, busy, pending, execute }: {
               <summary>{copy.parameters}</summary>
               <pre>{JSON.stringify(item.params, null, 2)}</pre>
             </details>
+            {item.status === 'queued' && <div className="generation-priority-actions">
+              {(['up', 'down', 'top'] as const).map(action => {
+                const label = action === 'up' ? copy.moveUp : action === 'down' ? copy.moveDown : copy.moveTop
+                const working = pending?.id === item.id && pending.kind === action
+                return <button type="button" className="secondary-button" key={action}
+                  disabled={busy || (action !== 'down' && item.queue_position === 1)}
+                  aria-label={`${working ? copy.moving : label} · ${copy.revision} ${item.revision}`}
+                  onClick={() => execute({ id: item.id, kind: action, queueVersion: item.queue_version })}>
+                  {working ? copy.moving : label}
+                </button>
+              })}
+            </div>}
             {item.status !== 'running' && (
               <button type="button" className="secondary-button" disabled={busy}
                 aria-label={`${label} · ${copy.revision} ${item.revision}`}

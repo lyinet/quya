@@ -11,11 +11,13 @@ export type RequestApi = <T>(url: string, options?: ApiOptions) => Promise<T>
 class RequestError extends Error {
   readonly chinese: string
   readonly status?: number
+  readonly code?: string
 
-  constructor(english: string, chinese: string, status?: number) {
+  constructor(english: string, chinese: string, status?: number, code?: string) {
     super(english)
     this.chinese = chinese
     this.status = status
+    this.code = code
   }
 }
 
@@ -52,6 +54,10 @@ export function useWorkspaceApi({ session, setSession }: {
     if (!response.ok) {
       if (url.startsWith('/api/generations') && response.status === 402) {
         throw new RequestError('You need 5 available credits to generate a preview.', '生成试听需要 5 个可用积分。', response.status)
+      }
+      if (response.status === 409 && url.startsWith('/api/generations/') && url.endsWith('/priority')) {
+        const conflict = await response.json().catch(() => null)
+        throw new RequestError('The queue changed.', '队列已变化。', response.status, conflict?.error?.code)
       }
       if (url === '/api/generations' && response.status === 409) {
         throw new RequestError('Reopen the latest draft before generating.', '请重新打开最新草稿后再生成。')
@@ -118,7 +124,7 @@ export function useAction() {
   const t = useText()
   const pending = useRef<AbortController | null>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<{ messages: [string, string], status?: number } | null>(null)
+  const [error, setError] = useState<{ messages: [string, string], status?: number, code?: string } | null>(null)
   const clearError = useCallback(() => setError(null), [])
   useEffect(() => () => pending.current?.abort(), [])
 
@@ -133,12 +139,13 @@ export function useAction() {
       if (!controller.signal.aborted) done(result)
     } catch (reason) {
       if (!controller.signal.aborted) {
-        setError({ messages: requestMessages(reason), status: reason instanceof RequestError ? reason.status : undefined })
+        const request = reason instanceof RequestError ? reason : undefined
+        setError({ messages: requestMessages(reason), status: request?.status, code: request?.code })
       }
     } finally {
       pending.current = null
       setBusy(false)
     }
   }
-  return { run, busy, clearError, error: error ? t(...error.messages) : '', errorStatus: error?.status }
+  return { run, busy, clearError, error: error ? t(...error.messages) : '', errorStatus: error?.status, errorCode: error?.code }
 }
