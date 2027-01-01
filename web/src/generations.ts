@@ -179,6 +179,7 @@ const historyTranslations = {
   en: {
     language: 'Queue and history language', name: 'English', title: 'Generation history',
     searchHistory: 'Search history by title or prompt', clearHistorySearch: 'Clear history search',
+    sortHistory: 'Sort history', newestFirst: 'Newest first', oldestFirst: 'Oldest first', titleAZ: 'Title A–Z',
     matchingJobs: 'Matching jobs', noHistoryMatches: 'No jobs match your search.',
     noMatchesInStatus: 'No matching jobs have this status. Choose “All” to see the search results.',
     filterStatus: 'Filter this song’s jobs by status', allStatuses: 'All',
@@ -279,6 +280,7 @@ const historyTranslations = {
   zh: {
     language: '队列与生成历史语言', name: '简体中文', title: '生成历史',
     searchHistory: '按标题或提示词搜索历史', clearHistorySearch: '清空历史搜索',
+    sortHistory: '历史排序', newestFirst: '最新优先', oldestFirst: '最早优先', titleAZ: '标题 A–Z',
     matchingJobs: '匹配任务', noHistoryMatches: '没有匹配搜索词的任务。',
     noMatchesInStatus: '此状态下没有匹配的任务。选择「全部」可查看所有搜索结果。',
     filterStatus: '按状态筛选这首歌的任务', allStatuses: '全部',
@@ -377,6 +379,7 @@ const historyTranslations = {
   'zh-Hant': {
     language: '佇列與生成歷史語言', name: '繁體中文', title: '生成歷史',
     searchHistory: '依標題或提示詞搜尋歷史', clearHistorySearch: '清除歷史搜尋',
+    sortHistory: '歷史排序', newestFirst: '最新優先', oldestFirst: '最早優先', titleAZ: '標題 A–Z',
     matchingJobs: '符合的任務', noHistoryMatches: '沒有符合搜尋詞的任務。',
     noMatchesInStatus: '此狀態下沒有符合的任務。選取「全部」可查看所有搜尋結果。',
     filterStatus: '依狀態篩選這首歌的任務', allStatuses: '全部',

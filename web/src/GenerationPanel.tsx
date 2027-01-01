@@ -863,10 +863,30 @@ function QueueHint({ job, lang, paused, ready, showLast }: {
 }
 
 const historyFilters = ['all', ...generationStatuses] as const
+const historyOrders = ['newestFirst', 'oldestFirst', 'titleAZ'] as const
 
 function historySearchText(text: string) {
   // Lowercase ẞ to ß first, then uppercase both forms to SS and both σ and ς to Σ.
   return text.toLowerCase().toUpperCase()
+}
+
+function historyDirection(value: unknown) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>
+}
+
+function historyTitle({ title, direction }: GenerationHistory['params']) {
+  const direct = typeof title === 'string' ? title.trim() : ''
+  if (direct) return direct
+  const nested = historyDirection(direction)?.title
+  return typeof nested === 'string' ? nested.trim() : ''
+}
+
+function compareHistoryTime(a: string, b: string) {
+  const milliseconds = Date.parse(a) - Date.parse(b)
+  if (milliseconds || a === b) return milliseconds
+  // Date.parse accounts for UTC offsets but drops the server's sub-millisecond precision.
+  const fraction = (time: string) => Number(time.match(/\.\d+/)?.[0] ?? 0)
+  return fraction(a) - fraction(b)
 }
 
 // The preview prompt contains the musical direction. History omits lyrics.
@@ -874,8 +894,8 @@ function historySearchText(text: string) {
 function historyMatch({ title, prompt, direction }: GenerationHistory['params'], keyword: string) {
   const matches = (value: unknown): value is string => typeof value === 'string' && historySearchText(value).includes(keyword)
   const direct = [title, prompt].find(matches)
-  if (direct || !direction || typeof direction !== 'object' || Array.isArray(direction)) return direct
-  const music = direction as Record<string, unknown>
+  const music = historyDirection(direction)
+  if (direct || !music) return direct
   return [music.title, music.prompt, music.genre, music.mood, music.vocals, music.perspective].find(matches)
     ?? (Array.isArray(music.instruments) ? music.instruments.find(matches) : undefined)
 }
@@ -887,11 +907,12 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
   const copy = generationHistoryCopy[lang]
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<typeof historyFilters[number]>('all')
+  const [order, setOrder] = useState<typeof historyOrders[number]>('newestFirst')
   const search = useRef<HTMLInputElement>(null)
   const resultsId = useId()
   const keyword = historySearchText(query.trim())
   const counts = { all: 0, queued: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 }
-  const visible: { item: GenerationHistory, match?: string }[] = []
+  const visible: { item: GenerationHistory, match?: string, title: string }[] = []
   for (const row of history) {
     const match = keyword ? historyMatch(row.params, keyword) : undefined
     if (keyword && !match) continue
@@ -899,7 +920,17 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
     const item = current?.id === row.id ? { ...row, ...current, params: row.params } : row
     counts.all++
     counts[item.status]++
-    if (filter === 'all' || filter === item.status) visible.push({ item, match })
+    if (filter !== 'all' && filter !== item.status) continue
+    visible.push({ item, match, title: order === 'titleAZ' ? historyTitle(row.params) : '' })
+  }
+  // The API already returns newest first. Sort only this render's rows, keeping ties in API order.
+  if (order === 'oldestFirst') {
+    visible.sort((a, b) => compareHistoryTime(a.item.created_at, b.item.created_at))
+  } else if (order === 'titleAZ') {
+    const titles = new Intl.Collator(lang, { sensitivity: 'accent', numeric: true })
+    visible.sort((a, b) => a.title && b.title
+      ? titles.compare(a.title, b.title)
+      : Number(!a.title) - Number(!b.title))
   }
   const emptyMessage = !history.length ? copy.empty : !keyword ? copy.noMatches
     : counts.all ? copy.noMatchesInStatus : copy.noHistoryMatches
@@ -927,6 +958,17 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
             <button key={status} type="button" className="secondary-button"
               aria-pressed={filter === status} aria-describedby={resultsId} onClick={() => setFilter(status)}>
               {status === 'all' ? copy.allStatuses : generationHistoryStatus(status, lang)} ({counts[status]})
+            </button>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset className="generation-history-sort">
+        <legend>{copy.sortHistory}</legend>
+        <div>
+          {historyOrders.map(key => (
+            <button key={key} type="button" className="secondary-button"
+              aria-pressed={order === key} aria-describedby={resultsId} onClick={() => setOrder(key)}>
+              {copy[key]}
             </button>
           ))}
         </div>

@@ -867,11 +867,11 @@ QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integra
 
 ### S26 · Generation queue priority / 生成队列优先级 / 生成佇列優先順序
 
-In **Generation history**, only your queued previews have priority controls. English is the default. The list keeps its newest-first order and displays the shared queue position and estimated wait on each row. Moving a job keeps its credit hold, parameters and revision.
+In **Generation history**, only your queued previews have priority controls. English is the default. The list defaults to [newest first](#s46) and displays the shared queue position and estimated wait on each row. Moving a job keeps its credit hold, parameters and revision.
 
-「生成历史」仅为本人排队中的试听任务显示优先级按钮，默认英文。历史仍按新到旧排列，每行显示共享队列中的位置和预计等待时间。移动不改变冻结积分、参数或草稿修订。
+「生成历史」仅为本人排队中的试听任务显示优先级按钮，默认英文。历史默认按[最新优先](#s46)排列，每行显示共享队列中的位置和预计等待时间。移动不改变冻结积分、参数或草稿修订。
 
-「生成歷史」僅為本人排隊中的試聽任務顯示優先順序按鈕，預設英文。歷史仍由新到舊排列，每列顯示共享佇列中的位置和預計等待時間。移動不會改變凍結積分、參數或草稿修訂。
+「生成歷史」僅為本人排隊中的試聽任務顯示優先順序按鈕，預設英文。歷史預設依[最新優先](#s46)排列，每列顯示共享佇列中的位置和預計等待時間。移動不會改變凍結積分、參數或草稿修訂。
 
 | `action` | English | 简体中文 | 繁體中文 |
 | --- | --- | --- | --- |
@@ -1420,11 +1420,11 @@ Migration `0022_provider_profile_defaults.sql` starts existing accounts without 
 
 ### S41 · Generation history filters / 生成历史筛选 / 生成歷史篩選
 
-**Generation history** opens with **All** selected. Each status shows a count for your current song, including zero. Select a status to see matching jobs in their original order. Jobs waiting in a paused queue still count as **Queued**. Choosing **All** removes the status filter and keeps any [search](#s45).
+**Generation history** opens with **All** selected. Each status shows a count for your current song, including zero. Select a status to see matching jobs in the [selected order](#s46). Jobs waiting in a paused queue still count as **Queued**. Choosing **All** removes the status filter and keeps any [search](#s45).
 
-「生成历史」默认选中「全部」。每种状态都显示你在这首歌中的任务数，包括零。选择状态后，符合条件的任务按原顺序显示。队列暂停时，等待中的任务仍计入「排队中」。选择「全部」会解除状态筛选并保留[搜索词](#s45)。
+「生成历史」默认选中「全部」。每种状态都显示你在这首歌中的任务数，包括零。选择状态后，符合条件的任务按[所选顺序](#s46)显示。队列暂停时，等待中的任务仍计入「排队中」。选择「全部」会解除状态筛选并保留[搜索词](#s45)。
 
-「生成歷史」預設選取「全部」。每種狀態都會顯示你在這首歌中的任務數，包含零。選取狀態後，符合條件的任務會依原順序顯示。佇列暫停時，等待中的任務仍計入「排隊中」。選取「全部」會解除狀態篩選並保留[搜尋詞](#s45)。
+「生成歷史」預設選取「全部」。每種狀態都會顯示你在這首歌中的任務數，包含零。選取狀態後，符合條件的任務會依[所選順序](#s46)顯示。佇列暫停時，等待中的任務仍計入「排隊中」。選取「全部」會解除狀態篩選並保留[搜尋詞](#s45)。
 
 The browser uses the signed-in account’s `GET /api/songs/{song_id}/generations` response and applies live progress to the matching job before counting and filtering. Only a complete HTTP 200 response can replace the list. A job waiting to retry returns to **Generating** when a new attempt starts. Switching filters sends no request. Bulk cancellation and retry still cover eligible jobs across all your songs.
 
@@ -1490,14 +1490,30 @@ The picker sorts matches and copies outside the results separately. You can swit
 
 ### S45 · Search generation history / 生成历史搜索 / 生成歷史搜尋
 
-In **Generation history**, type part of a title or music prompt. The browser trims surrounding spaces and compares literal text without regard to case. It searches the saved musical direction (title, genre, mood, instruments, vocals and perspective) and any explicit title or prompt text. Each job appears once in its original order, with the first matching field visible. Lyrics and provider metadata are excluded.
+In **Generation history**, type part of a title or music prompt. The browser trims surrounding spaces and compares literal text without regard to case. It searches the saved musical direction (title, genre, mood, instruments, vocals and perspective) and any explicit title or prompt text. Each job appears once and shows its first matching field. Lyrics and provider metadata are excluded.
 
-在「生成历史」输入标题或音乐提示词的一部分。浏览器忽略首尾空白和大小写，按字面匹配子串。搜索范围包括保存的音乐方向（标题、曲风、情绪、乐器、演唱和视角）以及单独保存的标题或提示词。每个任务按原顺序显示一次，并展示首个命中的字段内容。歌词和供应商元数据不参与搜索。
+在「生成历史」输入标题或音乐提示词的一部分。浏览器忽略首尾空白和大小写，按字面匹配子串。搜索范围包括保存的音乐方向（标题、曲风、情绪、乐器、演唱和视角）以及单独保存的标题或提示词。每个任务只显示一次，并展示首个命中的字段内容。歌词和供应商元数据不参与搜索。
 
-在「生成歷史」輸入標題或音樂提示詞的一部分。瀏覽器忽略首尾空白和大小寫，依字面比對子字串。搜尋範圍包含儲存的音樂方向（標題、曲風、情緒、樂器、演唱和視角）以及單獨儲存的標題或提示詞。每個任務依原順序顯示一次，並顯示首個符合的欄位內容。歌詞和供應商中繼資料不列入搜尋。
+在「生成歷史」輸入標題或音樂提示詞的一部分。瀏覽器忽略首尾空白和大小寫，依字面比對子字串。搜尋範圍包含儲存的音樂方向（標題、曲風、情緒、樂器、演唱和視角）以及單獨儲存的標題或提示詞。每個任務只顯示一次，並顯示首個符合的欄位內容。歌詞和供應商中繼資料不列入搜尋。
 
 Each status counts keyword matches. **Matching jobs** shows visible jobs after both filters divided by this song’s total for the current account. Messages distinguish an empty history, no keyword matches and matches in other statuses only. **Clear history search** keeps the selected status. Switching languages keeps both controls. Switching accounts resets both. Search runs locally on the latest confirmed history and live progress. It sends no requests and leaves simulation, polling and bulk actions unchanged.
 
 各状态统计匹配关键词的任务。「匹配任务」按「叠加状态筛选后的可见数 / 当前账号在这首歌中的总数」显示。历史为空、关键词无匹配、仅其他状态有匹配时分别提示。「清空历史搜索」保留所选状态，切换语言保留两项条件，切换账号重置两项条件。搜索在本地使用最近确认的历史和实时进度，不发送请求，不影响模拟生成、轮询或批量操作。
 
 各狀態統計符合搜尋詞的任務。「符合的任務」依「套用狀態篩選後的可見數 / 目前帳號在這首歌中的總數」顯示。歷史為空、搜尋詞沒有符合項目、僅其他狀態有符合項目時分別提示。「清除歷史搜尋」保留所選狀態，切換語言保留兩項條件，切換帳號重設兩項條件。搜尋在本機使用最近確認的歷史和即時進度，不會傳送請求，也不會影響模擬生成、輪詢或批次操作。
+
+<a id="s46"></a>
+
+### S46 · Sort generation history / 生成历史排序 / 生成歷史排序
+
+In **Sort history**, **Newest first** keeps the server’s order by default. **Oldest first** uses creation time. **Title A–Z** compares titles in the current language, ignores case and puts “Track 2” before “Track 10”. The browser uses the first nonblank text title from `params.title` or `params.direction.title`. Untitled jobs appear last in title order. Ties keep their server order.
+
+「历史排序」默认选中「最新优先」，沿用服务端顺序。「最早优先」按创建时间升序排列。「标题 A–Z」按当前语言比较标题，忽略大小写，「曲目 2」排在「曲目 10」前。浏览器依次从 `params.title` 和 `params.direction.title` 取第一个非空白文本标题。按标题排序时，无标题的任务排在末尾。时间或标题相同时保留服务端顺序。
+
+「歷史排序」預設選取「最新優先」，沿用伺服器順序。「最早優先」依建立時間遞增排列。「標題 A–Z」依目前語言比較標題，忽略大小寫，「曲目 2」排在「曲目 10」前。瀏覽器依序從 `params.title` 和 `params.direction.title` 取第一個非空白文字標題。依標題排序時，沒有標題的任務排在最後。時間或標題相同時保留伺服器順序。
+
+Sorting applies only to jobs visible after [status filtering](#s41) and [search](#s45). Counts, empty and no-match messages, queue positions and bulk actions stay the same. Changes to filters, language and live progress keep the selected sort. Switching accounts restores **Newest first**. The browser sorts locally without extra requests or changes to polling or no-key simulation.
+
+排序只影响[状态筛选](#s41)和[搜索](#s45)后可见的任务。各项计数、历史为空或无匹配时的提示、队列位置和批量操作范围均不变。更改筛选、清空搜索、切换语言或更新进度时保留排序。切换账号后恢复「最新优先」。排序在浏览器本地完成，不增加请求，也不影响轮询或无密钥模拟生成。
+
+排序只影響[狀態篩選](#s41)和[搜尋](#s45)後可見的任務。各項計數、歷史為空或沒有符合項目時的提示、佇列位置和批次操作範圍均不變。變更篩選、清除搜尋、切換語言或更新進度時保留排序。切換帳號後恢復「最新優先」。排序在瀏覽器本機完成，不會增加請求，也不影響輪詢或無金鑰模擬生成。
