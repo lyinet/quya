@@ -3,7 +3,8 @@ import test from 'node:test'
 import { language } from '../src/language.ts'
 import {
   blindWinRate, comparisonReducer, emptyComparison, loadVersions, needsVersionRead, recommendedVersionId,
-  saveBlindResult, saveFavorite, saveRating, saveRelease, versionCopy, versionMetadata, versionOrders, versionRows, visibleVersionRows,
+  saveBlindResult, saveFavorite, saveRating, saveRelease, saveTags, searchVersions, validVersionTag,
+  versionCopy, versionMetadata, versionOrders, versionRows, visibleVersionRows,
 } from '../src/versions.ts'
 
 function version(number, parent = null) {
@@ -290,4 +291,77 @@ test('reloaded ratings and favorites stay independent in both A/B columns even w
   assert.deepEqual(compare(cleared, 'zh'), [['未评分', '已收藏'], ['1 / 5', '未收藏']])
   await saveFavorite(api, pair.A, false, signal)
   assert.deepEqual(compare(await read()), [['Unrated', 'No'], ['1 / 5', 'No']])
+})
+
+test('S23 sends only the complete tag list, counts code points and rejects malformed metadata', async () => {
+  const signal = new globalThis.AbortController().signal
+  const calls = []
+  const api = async (url, options) => {
+    assert.equal(options.signal, signal)
+    calls.push([options.method, url, JSON.parse(options.body)])
+  }
+  const tags = ['原版', 'Demo', 'demo', '🎵'.repeat(32), ...Array.from({ length: 8 }, (_, i) => String(i))]
+  assert.equal(validVersionTag('🎵'.repeat(32)), true)
+  assert.equal(validVersionTag('🎵'.repeat(33)), false)
+  await saveTags(api, 'item', tags, signal)
+  await saveTags(api, 'item', [], signal)
+  for (const bad of [[...tags, 'extra'], ['demo', 'demo'], [''], [' x '], ['a\nb'], ['a，b'], [null], null]) {
+    assert.throws(() => saveTags(api, 'item', bad, signal), RangeError)
+    await assert.rejects(loadVersions(async () => [{ ...version(1), tags: bad }], 'song', signal), TypeError)
+  }
+  await assert.rejects(loadVersions(async () => [{ ...version(1), change_summary: {} }], 'song', signal), TypeError)
+  assert.deepEqual(calls, [
+    ['PUT', '/api/versions/item/tags', { tags }], ['PUT', '/api/versions/item/tags', { tags: [] }],
+  ])
+})
+
+test('S23 accepts old BOM edges on reads only and preserves interior characters and case', async () => {
+  const { signal } = new AbortController()
+  const tags = ['\uFEFFnight', '夜 \uFEFF', '\uFEFF', 'night', 'Night', 'a\uFEFFb']
+  const page = [{ ...version(1), tags }, { ...version(2), tags: ['demo'] }]
+  const nodes = await loadVersions(async () => page, 'song', signal)
+  assert.deepEqual(nodes.map(node => node.tags), [['night', '夜', 'Night', 'a\uFEFFb'], ['demo']])
+  assert.equal(page[0].tags[0], '\uFEFFnight')
+  assert.equal(validVersionTag('a\uFEFFb'), true)
+  for (const bad of ['\uFEFFnight', 'night\uFEFF', '\uFEFF', '\u0085night']) {
+    assert.equal(validVersionTag(bad), false)
+    assert.throws(() => saveTags(assert.fail, 'item', [bad], signal), RangeError)
+  }
+  for (const bad of ['\u0085night', '\uFEFFa,b', '\uFEFFa\nb', '\uFEFF' + 'a'.repeat(32)]) {
+    await assert.rejects(loadVersions(async () => [{ ...version(1), tags: [bad] }], 'song', signal), TypeError)
+  }
+})
+
+test('S23 search keeps literal lyric fragments in the request body and rejects invalid IDs', async () => {
+  const signal = new globalThis.AbortController().signal
+  const query = '月光 %_/+?#'
+  const ids = await searchVersions(async (url, options) => {
+    assert.equal(url, '/api/songs/song/version-search')
+    assert.equal(options.method, 'POST')
+    assert.equal(options.signal, signal)
+    assert.deepEqual(JSON.parse(options.body), { query })
+    return ['id-2', 'id-4']
+  }, 'song', query, signal)
+  assert.deepEqual([...ids], ['id-2', 'id-4'])
+  for (const value of [null, 'id-2', [null], [1], { ids: [] }]) {
+    await assert.rejects(searchVersions(async () => value, 'song', query, signal), TypeError)
+  }
+})
+
+test('S23 combines matches with tags across pages, keeping the original parent and sort order', async () => {
+  const signal = new globalThis.AbortController().signal
+  const pages = [
+    Array.from({ length: 100 }, (_, i) => ({
+      ...version(i + 1), tags: ['demo', 'night'], rating: 4, favorite: true,
+    })),
+    [
+      { ...version(101, 1), tags: ['night', 'demo'], rating: 5, favorite: true },
+      { ...version(102, 2), tags: ['night', 'Demo'], rating: 5, favorite: true },
+    ],
+  ]
+  const rows = versionRows(await loadVersions(async () => pages.shift(), 'song', signal))
+  const ids = new Set(['id-2', 'id-101', 'id-102', 'id-other-song'])
+  const result = visibleVersionRows(rows, 'favorites', 'highest', ['demo', 'night'], ids)
+  assert.deepEqual(result.map(({ node, parent }) => [node.version_number, parent]), [[101, 1], [2, undefined]])
+  assert.equal(rows.length, 102)
 })

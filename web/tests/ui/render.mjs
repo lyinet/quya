@@ -61,9 +61,10 @@ class Element {
   querySelectorAll(tag) { return this.findAll(tag.toUpperCase()) }
   addEventListener(type, listener, capture) { if (!capture) this.listeners[type] = listener }
   removeEventListener(type) { delete this.listeners[type] }
-  emit(type) {
-    const event = { type, target: this, preventDefault() {} }
+  emit(type, details = {}) {
+    const event = { type, target: this, ...details, preventDefault() { this.defaultPrevented = true } }
     for (let node = this; node; node = node.parentNode) node.listeners[type]?.(event)
+    return event
   }
   findAll(tag) {
     return [...(!tag || this.tagName === tag ? [this] : []), ...this.childNodes.flatMap(child => child.findAll(tag))]
@@ -71,6 +72,8 @@ class Element {
 }
 
 const document = globalThis.document = new Element('#document', null, 9)
+// Advertise standard input events so React handles keydown without the legacy IE polyfill.
+document.oninput = null
 document.createElement = name => new Element(name, document)
 document.createTextNode = text => Object.assign(new Element('#text', document, 3), { nodeValue: text })
 document.documentElement = document.createElement('html')

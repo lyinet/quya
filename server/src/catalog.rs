@@ -14,7 +14,7 @@ use axum::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
     },
-    routing::{get, put},
+    routing::{get, post, put},
 };
 use futures_util::stream;
 use quya_server::{
@@ -49,6 +49,8 @@ pub(super) fn routes() -> Router<AppState> {
             get(versions).post(create_version),
         )
         .route("/songs/{song_id}/version-tree", get(version_tree))
+        .route("/songs/{song_id}/version-search", post(search_versions))
+        .route("/versions/{version_id}/tags", put(set_tags))
         .route("/versions/{version_id}", get(version))
         .route("/versions/{version_id}/favorite", put(set_favorite))
         .route("/versions/{version_id}/release", put(set_release))
@@ -106,6 +108,34 @@ struct CreateProject {
 struct CreateSong {
     #[schema(min_length = 1, max_length = 120)]
     title: String,
+}
+
+fn tag(raw: &str) -> Result<&str, ApiError> {
+    // Match JavaScript trim(): include the BOM and reject NEL as a control character.
+    let value = raw.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'));
+    if !(1..=32).contains(&value.chars().count())
+        || value.contains([',', '，'])
+        || value.contains(char::is_control)
+    {
+        return Err(ApiError::bad_request(
+            "每个标签应为 1 到 32 个字符，不能含逗号或控制字符",
+        ));
+    }
+    Ok(value)
+}
+
+fn normalize_tags(raw: &[String], too_many: &'static str) -> Result<Vec<String>, ApiError> {
+    if raw.len() > 12 {
+        return Err(ApiError::bad_request(too_many));
+    }
+    let mut tags = Vec::new();
+    for item in raw {
+        let value = tag(item)?;
+        if !tags.iter().any(|t| t == value) {
+            tags.push(value.to_owned());
+        }
+    }
+    Ok(tags)
 }
 
 fn name(value: &str) -> Result<&str, ApiError> {
@@ -234,6 +264,58 @@ async fn version_tree(
     query: ListQuery,
 ) -> Result<Json<Vec<VersionNode>>, ApiError> {
     Ok(Json(repo.version_tree(id(path)?, page(query)?).await?))
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct VersionSearch {
+    #[schema(min_length = 1, max_length = 200)]
+    query: String,
+}
+
+/// Read matching version IDs. Keep lyric fragments out of URLs. 只读检索，歌词片段不进入网址。
+#[utoipa::path(post, path = "/songs/{song_id}/version-search",
+    params(("song_id" = Uuid, Path)), request_body = VersionSearch,
+    responses((status = 200, body = [Uuid]), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn search_versions(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<VersionSearch>,
+) -> Result<Json<Vec<uuid::Uuid>>, ApiError> {
+    let input = body(payload)?;
+    let query = input.query.trim();
+    if !(1..=200).contains(&query.chars().count()) || query.contains('\0') {
+        return Err(ApiError::bad_request(
+            "搜索词应为 1 到 200 个字符，不能含空字符",
+        ));
+    }
+    Ok(Json(repo.search_versions(id(path)?, query).await?))
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct SetVersionTags {
+    /// Send the entire list. 传入完整标签列表，空数组清空。
+    #[schema(max_items = 12)]
+    tags: Vec<String>,
+}
+
+/// Replace tags on an owned version. 幂等替换本账号版本的标签。
+#[utoipa::path(put, path = "/versions/{version_id}/tags",
+    params(("version_id" = Uuid, Path)), request_body = SetVersionTags,
+    responses((status = 204, description = "Saved / 已保存"), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn set_tags(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<SetVersionTags>,
+) -> Result<StatusCode, ApiError> {
+    let labels = normalize_tags(&body(payload)?.tags, "每个版本最多 12 个标签")?;
+    repo.set_version_tags(id(path)?, &labels).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -457,7 +539,7 @@ impl Modify for BearerAuth {
 #[derive(OpenApi)]
 #[openapi(
     paths(projects, create_project, project, songs, create_song, song, versions, create_version, version,
-        version_tree, set_favorite, set_release, set_rating,
+        version_tree, search_versions, set_tags, set_favorite, set_release, set_rating,
         blind_results, record_blind_result, clear_blind_results,
         drafts::list, drafts::detail, drafts::save, drafts::reuse, drafts::release_sheet, drafts::lyric_pair,
         generations::submit, generations::detail, generations::audio,
@@ -465,7 +547,7 @@ impl Modify for BearerAuth {
         inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze,
         producers::list, producers::detail, producers::chat, producers::directions),
     components(schemas(CreateProject, CreateSong, NewVersion, Project, Song, SongVersion,
-        VersionNode, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,
+        VersionNode, VersionSearch, SetVersionTags, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,
         CreditAccount, CreditLedgerEntry, JobEvent, JobStatus)),
     modifiers(&BearerAuth, &InspirationPatchSchema)
 )]

@@ -15,7 +15,7 @@ use utoipa::{
     openapi::{OpenApi, RefOr, Schema},
 };
 
-use super::Session;
+use super::{Session, tag};
 use crate::input::{Id, ListQuery, Payload, body, id, pagination};
 use crate::{ApiError, AppState, ErrorResponse};
 
@@ -134,31 +134,8 @@ fn content(raw: &str) -> Result<&str, ApiError> {
     Ok(value)
 }
 
-fn tag(raw: &str) -> Result<&str, ApiError> {
-    let value = raw.trim();
-    if !(1..=32).contains(&value.chars().count())
-        || value.contains([',', '，'])
-        || value.contains(char::is_control)
-    {
-        return Err(ApiError::bad_request(
-            "每个标签应为 1 到 32 个字符，不能含逗号或控制字符",
-        ));
-    }
-    Ok(value)
-}
-
 fn tags(raw: &[String]) -> Result<Vec<String>, ApiError> {
-    if raw.len() > 12 {
-        return Err(ApiError::bad_request("每条灵感最多 12 个标签"));
-    }
-    let mut tags = Vec::new();
-    for item in raw {
-        let value = tag(item)?;
-        if !tags.iter().any(|t| t == value) {
-            tags.push(value.to_owned());
-        }
-    }
-    Ok(tags)
+    super::normalize_tags(raw, "每条灵感最多 12 个标签")
 }
 
 #[utoipa::path(post, path = "/inspirations", request_body = NewInspiration,

@@ -776,3 +776,31 @@ node --experimental-strip-types --test --test-isolation=none --test-concurrency=
 cargo test --offline --locked -j 1 --bin quya-server integration::catalog::openapi_declares_catalog_security_and_payloads -- --test-threads=1
 QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::catalog::lyric_pair_is_read_only_and_scoped_to_one_owned_song -- --test-threads=1
 ```
+
+<a id="s23"></a>
+
+### S23 · Version search and tags / 版本搜索与标签
+
+1. Open a saved draft. In **Version tree**, type a label in **New tag**, then press Enter or **Add tag**. Click × to remove a tag. Reopen the draft or choose **Reload versions** to check the saved changes. / 打开已保存的草稿，在「版本树」每个版本的「新标签」中输入自定义文字，按回车或点击「添加标签」。点标签上的 × 可删除，重新打开草稿或「重新加载版本」即可核对保存结果。
+2. **Search versions** matches a literal substring of the version name (`change_summary`, the direction title for drafts), its label such as `V12`, or any saved lyric section. Matching ignores case. A preview uses its own snapshot. Editor changes become searchable after saving. / 「搜索版本」按字面子串匹配版本名（`change_summary`，草稿取创作方向标题）、版本号（如 `V12`）或任一已保存歌词段落，不区分大小写。试听版使用自己的快照，编辑中的歌词保存后参与搜索。
+3. Select `demo` and `night`, enter `moon`, then choose **Favorites**. Only favorites with both tags and a matching keyword appear. **Clear filters** restores all versions in the current sort order and keeps the A/B pair and release. / 多个标签取交集。例如选中 `demo` 和 `night`，输入 `moon`，再点「已收藏」，列表只显示同时含这两个标签且命中关键词的收藏版本。「清除筛选」按当前排序恢复全部版本，保留 A/B 选择和正式版。
+4. Search and tag controls initially follow the site language (English by default). Choose **English**, **简体中文** or **繁體中文** in **Search and tag language** to switch labels, empty states and errors without repeating the search. / 搜索与标签区域初始跟随站点语言，首次使用为英文。可在「搜索与标签语言」中切换英文、简体中文或繁体中文，控件、空态和错误提示随之更新，无需重新查询。
+
+#### S23 catalog API / S23 目录接口
+
+- SQLx migration `0013_version_tags.sql` adds `song_versions.tags TEXT[]`, initially empty for existing and new versions. Version detail, list and tree return `tags`. The tree also returns `change_summary` and keeps lyrics out of its pages. / 迁移为新旧版本添加默认空的标签数组。版本详情、列表和树均返回 `tags`，版本树还返回 `change_summary`，分页响应不含歌词正文。
+- `PUT /api/versions/{version_id}/tags` with `{"tags":["demo","夜"]}` replaces the full list and returns `204`. Send `{"tags":[]}` to clear it. Retries are idempotent and the last successful replacement wins. The inspiration inbox rules apply. Send up to 12 entries of 1–32 characters each. Values are trimmed and deduplicated in first-seen order, case-sensitive. Commas (`,` or `，`) and control characters are invalid. / 接口幂等替换整组标签，成功返回 `204`。传空数组可清空，并发修改以最后成功写入的整组为准。沿用灵感库规则，每次最多 12 项，每项去除首尾空白后为 1–32 个字符，区分大小写，按首次出现顺序去重，不能含中英文逗号或控制字符。
+- Tag edges follow JavaScript `trim()`. This removes U+FEFF at either end. U+0085 remains an invalid control character. When loading older trees, the browser strips edge U+FEFF, skips labels that become empty and keeps the first of any resulting duplicates. Interior U+FEFF is preserved. Reading leaves stored data unchanged. / 标签按 JavaScript `trim()` 规则去除首尾空白，包括 U+FEFF。U+0085 属于无效控制字符。浏览器读取旧版本树时去除首尾 U+FEFF，跳过变空的标签，合并后重复的标签保留首次出现的项。内部 U+FEFF 保留，读取不改写数据库。
+- Read-only `POST /api/songs/{song_id}/version-search` takes `{"query":"moon"}` in the body to keep lyric fragments out of URLs. A trimmed query must contain 1–200 characters and no NUL. The response is a JSON array of matching version IDs in version order, or `[]`. Lyric matching uses only string values of `lyrics.sections[].text`. Annotations, parameters and forbidden words are excluded. / 只读搜索将关键词放在请求体中，避免歌词片段进入网址。去除首尾空白后须有 1–200 个字符且不含空字符。按版本号升序返回命中 ID 数组，无结果返回 `[]`。歌词只匹配段落中的字符串正文，不查批注、参数和禁用词。
+- Both routes require authentication. Invalid requests return `400`, missing authentication returns `401`, and missing or inaccessible resources return `404`. The browser waits 200 ms after typing, discards stale results and intersects matching IDs with the full tree and local filters. **Retry search** retries a failed read. If the tag response is lost, the tree keeps the last confirmed labels visible and pauses tag edits. **Retry tag change** resends the same version ID and list even if filters hide that row. **Reload versions** reads the saved state. A failed reload keeps edits paused until a read or retry succeeds. / 两个接口均需鉴权。请求无效返回 `400`，未登录返回 `401`，资源不存在或无权访问返回 `404`。输入停顿 200 毫秒后发起查询，浏览器丢弃过期结果，再用命中 ID 与完整版本树及本地筛选条件取交集。读取失败可「重试搜索」，若标签写入响应丢失，界面仍显示上次确认的标签，暂停标签编辑。即使筛选隐藏了该版本，「重试标签修改」也只会重发原版本的原列表。「重新加载版本」读取已保存状态。读取失败仍保持暂停，直至重试或读取成功。
+
+#### S23 offline regression / S23 离线回归
+
+Run serially with cached dependencies. Only run the final command against an isolated disposable PostgreSQL test database. / 使用已缓存的依赖串行执行，最后一条仅适用于隔离的临时 PostgreSQL 测试库。
+
+```sh
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-name-pattern=S23 web/tests/versions.test.mjs web/tests/ui/versions.test.mjs
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 web/tests/*.test.mjs web/tests/ui/*.test.mjs
+cargo test --offline --locked -j 1 --bin quya-server integration::catalog::openapi_declares_catalog_security_and_payloads -- --test-threads=1
+QUYA_RUN_DB_TESTS=1 cargo test --offline --locked -j 1 --bin quya-server integration::catalog::version_search_and_tags_are_private_and_use_saved_text -- --test-threads=1
+```

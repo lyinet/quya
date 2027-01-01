@@ -12,6 +12,8 @@ export type VersionOrder = typeof versionOrders[number]
 export interface VersionNode {
   id: string
   version_number: number
+  change_summary?: string
+  tags?: string[]
   parent_version_id: string | null
   created_at: string
   is_draft: boolean
@@ -190,8 +192,13 @@ export function recommendedVersionId(nodes: VersionNode[]) {
 }
 
 // Resolve parents and the A/B pair from the full tree before narrowing the list.
-export function visibleVersionRows(rows: ReturnType<typeof versionRows>, filter: VersionFilter, order: VersionOrder) {
+export function visibleVersionRows(
+  rows: ReturnType<typeof versionRows>, filter: VersionFilter, order: VersionOrder,
+  tags: readonly string[] = [], matches?: ReadonlySet<string>,
+) {
   const visible = rows.filter(({ node }) => {
+    if (matches && !matches.has(node.id)) return false
+    if (!tags.every(tag => node.tags?.includes(tag))) return false
     if (filter === 'favorites') return node.favorite
     if (filter === 'highRated') return (node.rating ?? 0) >= 4
     return true
@@ -243,6 +250,37 @@ export function needsVersionRead(result: VersionRead | undefined, key: string, l
   return latest !== null && latest !== result.latest && !result.nodes?.some(node => node.version_number === latest)
 }
 
+export const tagLimit = 12
+
+// Older Rust writers trimmed Unicode White_Space, which leaves U+FEFF intact.
+function validStoredTag(tag: string) {
+  return !!tag && [...tag].length <= 32 && !/[,，\p{Cc}]|^\p{White_Space}|\p{White_Space}$/u.test(tag)
+}
+
+export function validVersionTag(tag: string) {
+  return tag === tag.trim() && validStoredTag(tag)
+}
+
+function validTags(tags: string[], check = validVersionTag) {
+  return Array.isArray(tags) && tags.length <= tagLimit && new Set(tags).size === tags.length
+    && tags.every(tag => typeof tag === 'string' && check(tag))
+}
+
+export function saveTags(api: RequestApi, id: string, tags: string[], signal: AbortSignal) {
+  if (!validTags(tags)) throw new RangeError('Invalid version tags')
+  return api<void>(`/api/versions/${id}/tags`, {
+    method: 'PUT', signal, body: JSON.stringify({ tags }),
+  })
+}
+
+export async function searchVersions(api: RequestApi, songId: string, query: string, signal: AbortSignal) {
+  const ids = await api<string[]>(`/api/songs/${songId}/version-search`, {
+    method: 'POST', signal, body: JSON.stringify({ query }),
+  })
+  if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw new TypeError('Invalid matches')
+  return new Set(ids)
+}
+
 export async function loadVersions(api: RequestApi, songId: string, signal: AbortSignal) {
   const nodes: VersionNode[] = []
   const limit = 100
@@ -251,7 +289,16 @@ export async function loadVersions(api: RequestApi, songId: string, signal: Abor
     const page = await api<VersionNode[]>(
       `/api/songs/${songId}/version-tree?limit=${limit}&offset=${nodes.length}`, { signal },
     )
-    nodes.push(...page)
+    for (const node of page) {
+      if ((node.tags !== undefined && !validTags(node.tags, validStoredTag))
+        || (node.change_summary !== undefined && typeof node.change_summary !== 'string')) {
+        throw new TypeError('Invalid version metadata')
+      }
+      // Trimming legacy BOMs can collapse two distinct labels or leave an empty label.
+      nodes.push(node.tags === undefined ? node : {
+        ...node, tags: [...new Set(node.tags.map(tag => tag.trim()).filter(Boolean))],
+      })
+    }
     if (page.length < limit) {
       // A switch between page requests can put both choices in one snapshot.
       if (nodes.filter(node => node.is_release).length > 1) throw new TypeError('Conflicting releases')

@@ -108,6 +108,8 @@ fn openapi_declares_catalog_security_and_payloads() {
     }
     for (path, method, status) in [
         ("/api/songs/{song_id}/version-tree", "get", "200"),
+        ("/api/songs/{song_id}/version-search", "post", "200"),
+        ("/api/versions/{version_id}/tags", "put", "204"),
         ("/api/songs/{song_id}/release-sheet", "get", "200"),
         (
             "/api/versions/{version_id}/lyrics-diff/{other_id}",
@@ -126,6 +128,18 @@ fn openapi_declares_catalog_security_and_payloads() {
         assert!(operation["responses"][status].is_object());
     }
     let schemas = &doc["components"]["schemas"];
+    for name in ["VersionNode", "SongVersion", "SetVersionTags"] {
+        assert_eq!(
+            schemas[name]["properties"]["tags"]["items"]["type"],
+            "string"
+        );
+    }
+    assert_eq!(schemas["SetVersionTags"]["required"], json!(["tags"]));
+    assert_eq!(schemas["VersionSearch"]["required"], json!(["query"]));
+    assert_eq!(
+        schemas["VersionNode"]["properties"]["change_summary"]["type"],
+        "string"
+    );
     let pair =
         &doc["paths"]["/api/versions/{version_id}/lyrics-diff/{other_id}"]["get"]["responses"];
     assert_eq!(
@@ -284,6 +298,7 @@ async fn catalog_create_read_list_validate_and_isolate_users() {
             json!({"release":true}),
             json!({"rating":5}),
             json!({"satisfaction":5}),
+            json!({"tags":["new"]}),
             json!({"params":{"nested":"\u{0000}"}}),
         ] {
             request(&app, &access, &versions, Some(payload), S::BAD_REQUEST).await;
@@ -426,6 +441,139 @@ async fn preview_pair(db: &sqlx::PgPool, owner: Uuid) -> (Uuid, Uuid, Uuid) {
         .unwrap();
     }
     (song.id, ids[0], ids[1])
+}
+
+#[tokio::test]
+async fn version_search_and_tags_are_private_and_use_saved_text() {
+    use StatusCode as S;
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        let (song, a, b) = preview_pair(&db, owner).await;
+        let (other_song, c, _) = preview_pair(&db, owner).await;
+        let repo = quya_server::repository::Workspace::new(db.clone(), owner);
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let access = issue_token(&state, owner, "access", 60).unwrap();
+        let second = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let base = format!("/api/songs/{song}");
+        let tree = format!("{base}/version-tree");
+        let search = format!("{base}/version-search");
+        let detail = format!("/api/versions/{a}");
+        let tags = format!("{detail}/tags");
+        let manual = request(
+            &app,
+            &access,
+            &format!("{base}/versions"),
+            Some(json!({"change_summary":"Harbor Mix", "params":{"note":"hidden"}})),
+            S::CREATED,
+        )
+        .await;
+        assert_eq!(manual["tags"], json!([]));
+        for id in [a, c] {
+            repo.create_lyrics(
+                id,
+                &json!([
+                    {"text":"first","annotation":"hidden"},
+                    {"text":"Under the MOON 100%_ 星光"},
+                    {"text":123}
+                ]),
+                &["hidden".into()],
+            )
+            .await
+            .unwrap();
+        }
+        for (auth, status) in [("", S::UNAUTHORIZED), (second.as_str(), S::NOT_FOUND)] {
+            request(&app, auth, &search, Some(json!({"query":"moon"})), status).await;
+            request_with_method(
+                &app,
+                auth,
+                "PUT",
+                &tags,
+                Some(json!({"tags":["private"]})),
+                status,
+            )
+            .await;
+        }
+        for body in [
+            json!({}),
+            json!({"tags": null}),
+            json!({"tags":[" "]}),
+            json!({"tags":["\u{feff} \u{feff}"]}),
+            json!({"tags":["\u{85}night"]}),
+            json!({"tags":[1]}),
+            json!({"tags":["a，b"]}),
+            json!({"tags":["a\nb"]}),
+            json!({"tags":["長".repeat(33)]}),
+            json!({"tags":vec!["x"; 13]}),
+            json!({"tags":[],"user_id":owner}),
+        ] {
+            request_with_method(&app, &access, "PUT", &tags, Some(body), S::BAD_REQUEST).await;
+        }
+        for body in [
+            json!({}),
+            json!({"query":"  "}),
+            json!({"query":"x".repeat(201)}),
+            json!({"query":"x","song_id":other_song}),
+        ] {
+            request(&app, &access, &search, Some(body), S::BAD_REQUEST).await;
+        }
+        for labels in [
+            json!([" night ", "夜", "night"]),
+            json!(["\u{feff} night", "夜 \u{feff}", "night"]),
+            json!(["night", "夜"]),
+        ] {
+            request_with_method(
+                &app,
+                &access,
+                "PUT",
+                &tags,
+                Some(json!({"tags":labels})),
+                S::NO_CONTENT,
+            )
+            .await;
+            let nodes = request(&app, &access, &tree, None, S::OK).await;
+            assert_eq!(nodes[0]["tags"], json!(["night", "夜"]));
+            assert_eq!(nodes[1]["tags"], json!([]));
+            assert_eq!(nodes[2]["change_summary"], "Harbor Mix");
+            assert!(nodes[0].get("sections").is_none());
+            assert_eq!(
+                request(&app, &access, &detail, None, S::OK).await["tags"],
+                nodes[0]["tags"]
+            );
+        }
+        for (query, expected) in [
+            ("  moon  ", json!([a])),
+            ("星光", json!([a])),
+            ("100%_", json!([a])),
+            ("v2", json!([b])),
+            ("harbor", json!([manual["id"]])),
+            ("V", json!([a, b, manual["id"]])),
+            ("hidden", json!([])),
+            ("123", json!([])),
+            ("%_x", json!([])),
+            ("night", json!([])),
+        ] {
+            assert_eq!(
+                request(&app, &access, &search, Some(json!({"query":query})), S::OK).await,
+                expected
+            );
+        }
+        request_with_method(
+            &app,
+            &access,
+            "PUT",
+            &tags,
+            Some(json!({"tags":[]})),
+            S::NO_CONTENT,
+        )
+        .await;
+        assert_eq!(
+            request(&app, &access, &tree, None, S::OK).await[0]["tags"],
+            json!([])
+        );
+    })
+    .await;
 }
 
 #[tokio::test]

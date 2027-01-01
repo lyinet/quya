@@ -13,6 +13,9 @@ function versions(t, numbers = [12, 34]) {
   const libraries = new Map()
   const state = { lang: 'en', account: 'one', songId: 'song', latest: null, reads: 0, writes: [] }
   const results = new Map()
+  state.initial = initial
+  state.searches = []
+  state.savedText = {}
   state.roundWrites = []
   state.clearCalls = []
   state.historyReads = 0
@@ -97,6 +100,15 @@ function versions(t, numbers = [12, 34]) {
       if (state.pendingSheet) await state.pendingSheet
       return sheet
     }
+    if (url === `/api/songs/${state.songId}/version-search` && method === 'POST') {
+      const { query } = JSON.parse(body)
+      state.searches.push({ url, query, signal })
+      if (state.failSearch) throw new TypeError()
+      if (state.delayedSearch) return state.delayedSearch
+      return nodes.filter(node => [
+        'V' + node.version_number, node.change_summary ?? '', ...state.savedText[node.id] ?? [],
+      ].some(text => text.toLowerCase().includes(query.toLowerCase()))).map(node => node.id)
+    }
     if (url.startsWith('/api/songs/')) {
       state.reads++
       if (state.delayed) {
@@ -137,6 +149,7 @@ function versions(t, numbers = [12, 34]) {
       return
     }
     Object.assign(node, JSON.parse(body))
+    if (field === 'tags' && state.loseTagReply) throw new TypeError()
   }
   const show = () => ui.render(h(Locale.Provider, { value: state.lang }, h('form', null,
     h(VersionTree, {
@@ -1537,4 +1550,386 @@ test('S18 scores and clear cover rounds older than the 20 visible results', asyn
   await click('Reload versions')
   assert.match(container.textContent, /No blind results yet/)
   assert.ok(metadata().includes(scoreLabel + '0 / 00 / 0'))
+})
+
+function searchableVersions(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const ui = versions(t, [12, 34, 56])
+  const { container, state } = ui
+  Object.assign(state.initial[0], { tags: ['night', 'demo'], change_summary: 'Harbor Mix' })
+  Object.assign(state.initial[1], { tags: ['demo'], change_summary: 'Radio Mix' })
+  Object.assign(state.initial[2], { tags: ['night', 'demo'], change_summary: 'Instrumental' })
+  state.savedText = { 'id-12': ['first', 'Under the MOON 100%_'], 'id-34': ['星光 moon'] }
+  const field = label => container.findAll('INPUT').find(el => el.getAttribute('aria-label') === label)
+  const search = () => container.findAll('INPUT')[0]
+  const type = (input, text) => act(async () => {
+    input.value = text
+    input.emit('input')
+  })
+  const tick = () => act(async () => t.mock.timers.tick(250))
+  const query = async text => {
+    await type(search(), text)
+    await tick()
+  }
+  const language = lang => act(async () => {
+    const select = container.findAll('SELECT')[1]
+    select.value = lang
+    select.emit('change')
+  })
+  const names = () => container.findAll('OL').at(-1).findAll('LI').map(el => el.findAll('STRONG')[0].textContent)
+  return { ...ui, field, search, type, tick, query, language, names }
+}
+
+test('S23 adds and removes confirmed tags, validates inputs, persists across reload and blocks form submission', async t => {
+  const { show, state, container, field, search, type, click, button } = searchableVersions(t)
+  await show()
+  const input = field('New tag · V34')
+  const add = 'Add tag · V34'
+  for (const tag of [' ', '  demo ', 'x，y', 'x,y', '長'.repeat(33)]) {
+    await type(input, tag)
+    assert.notEqual(button(add).getAttribute('disabled'), null)
+  }
+  assert.equal(state.writes.length, 0)
+  await type(input, '  Live 夜  ')
+  await act(async () => {
+    assert.ok(search().emit('keydown', { key: 'Enter' }).defaultPrevented)
+    input.emit('keydown', { key: 'Enter', isComposing: true })
+    assert.equal(state.writes.length, 0)
+    assert.ok(input.emit('keydown', { key: 'Enter' }).defaultPrevented)
+    button(add).emit('click')
+  })
+  assert.deepEqual(state.writes, [['/api/versions/id-34/tags', { tags: ['demo', 'Live 夜'] }]])
+  assert.equal(input.value, '')
+  await click('Reload versions')
+  await click('Remove tag · V34 · Live 夜')
+  await click('Remove tag · V34 · demo')
+  assert.deepEqual(state.writes.slice(1), [
+    ['/api/versions/id-34/tags', { tags: ['demo'] }], ['/api/versions/id-34/tags', { tags: [] }],
+  ])
+  await click('Reload versions')
+  assert.doesNotMatch(container.textContent, /Live 夜/)
+  assert.equal(button('demo').getAttribute('aria-pressed'), 'false')
+})
+
+test('S23 debounces literal name, V number and saved lyric searches without changing the comparison', async t => {
+  const { show, state, container, query, click, search, type, compare, names, metadata } = searchableVersions(t)
+  await show()
+  await compare()
+  const pair = metadata()
+  const reads = state.lyricReads.length
+  const treeReads = state.reads
+  assert.match(container.textContent, /Harbor Mix/)
+  await type(search(), 'ha')
+  await query('  hArBoR  ')
+  assert.deepEqual(names(), ['V12'])
+  assert.deepEqual(state.searches.map(row => [row.url, row.query]), [['/api/songs/song/version-search', 'hArBoR']])
+  await query('v34')
+  assert.deepEqual(names(), ['V34'])
+  assert.match(container.textContent, /Parent V12/)
+  await query('100%_')
+  assert.deepEqual(names(), ['V12'])
+  await query('星光')
+  assert.deepEqual(names(), ['V34'])
+  await query('moon')
+  assert.deepEqual(names(), ['V12', 'V34'])
+  await click('night')
+  assert.deepEqual(names(), ['V12'])
+  assert.equal(metadata(), pair)
+  assert.equal(state.lyricReads.length, reads)
+  assert.equal(state.reads, treeReads)
+  assert.deepEqual(state.writes, [])
+})
+
+test('S23 intersects all selected tags, keyword, favorites and stars, then clears all filters in one click', async t => {
+  const { show, state, search, click, query, button, names, container } = searchableVersions(t)
+  state.initial[2].tags = ['night']
+  await show()
+  await click('night')
+  assert.deepEqual(names(), ['V12', 'V56'])
+  await click('demo')
+  assert.deepEqual(names(), ['V12'])
+  await query('moon')
+  await click('night')
+  assert.deepEqual(names(), ['V12', 'V34'])
+  await click('Favorites')
+  assert.deepEqual(names(), ['V12'])
+  await click('Rating ≥ 4')
+  assert.deepEqual(names(), ['V12'])
+  await click('night')
+  await click('Remove tag · V12 · demo')
+  assert.deepEqual(names(), [])
+  assert.match(container.textContent, /No versions match these filters\./)
+  assert.equal(state.searches.length, 1)
+  await click('Clear filters')
+  assert.equal(search().value, '')
+  assert.equal(button('All').getAttribute('aria-pressed'), 'true')
+  for (const tag of ['night', 'demo']) assert.equal(button(tag).getAttribute('aria-pressed'), 'false')
+  assert.deepEqual(names(), ['V12', 'V34', 'V56'])
+  assert.equal(state.searches.length, 1)
+})
+
+test('S23 switches all search and tag controls and empty state across three languages without refetch', async t => {
+  const { show, state, search, query, language, field, container, click, names } = searchableVersions(t)
+  await show()
+  assert.ok(field('New tag · V12'))
+  await query('absent')
+  assert.match(container.textContent, /No versions match these filters\./)
+  await language('zh')
+  assert.match(container.textContent, /搜索版本.*清除筛选.*没有符合筛选条件的版本。/)
+  await language('zh-Hant')
+  assert.match(container.textContent, /搜尋版本.*清除篩選.*沒有符合篩選條件的版本。/)
+  assert.equal(search().value, 'absent')
+  assert.equal(state.searches.length, 1)
+  await click('清除篩選')
+  assert.ok(field('新標籤 · V12'))
+  await click('刪除標籤 · V12 · night')
+  await language('zh')
+  assert.ok(field('新标签 · V12'))
+  assert.deepEqual(names(), ['V12', 'V34', 'V56'])
+})
+
+test('S23 a lost tag reply blocks stale edits until a successful reload, even if the first reload fails', async t => {
+  const { show, state, field, type, click, button } = searchableVersions(t)
+  state.initial[0].tags = ['old']
+  await show()
+  const input = field('New tag · V12')
+  await type(input, 'first')
+  state.loseTagReply = true
+  await click('Add tag · V12')
+  state.loseTagReply = false
+  state.offline = true
+  await click('Reload versions')
+  await type(input, 'second')
+  await act(async () => input.emit('keydown', { key: 'Enter' }))
+  assert.deepEqual(state.writes, [['/api/versions/id-12/tags', { tags: ['old', 'first'] }]])
+  for (const control of [input, button('Add tag · V12'), button('Remove tag · V12 · old')]) {
+    assert.notEqual(control.getAttribute('disabled'), null)
+  }
+  state.offline = false
+  await click('Reload versions')
+  assert.equal(button('Remove tag · V12 · first').getAttribute('disabled'), null)
+  await type(field('New tag · V12'), 'second')
+  await click('Add tag · V12')
+  assert.deepEqual(state.writes.at(-1)[1].tags, ['old', 'first', 'second'])
+  await click('Reload versions')
+  for (const tag of ['old', 'first', 'second']) button('Remove tag · V12 · ' + tag)
+})
+
+test('S23 a lost add reply can only retry the original list before the next add', async t => {
+  const { show, state, field, type, click, button } = searchableVersions(t)
+  state.initial[0].tags = ['old']
+  await show()
+  const treeReads = state.reads
+  const input = field('New tag · V12')
+  await type(input, 'first')
+  state.loseTagReply = true
+  await click('Add tag · V12')
+  state.loseTagReply = false
+  assert.notEqual(input.getAttribute('disabled'), null)
+  await type(input, 'second')
+  await act(async () => input.emit('keydown', { key: 'Enter' }))
+  assert.equal(state.writes.length, 1)
+  await click('Retry tag change · V12')
+  assert.equal(state.reads, treeReads)
+  assert.equal(input.value, '')
+  await type(input, 'second')
+  await click('Add tag · V12')
+  const url = '/api/versions/id-12/tags'
+  assert.deepEqual(state.writes, [
+    [url, { tags: ['old', 'first'] }],
+    [url, { tags: ['old', 'first'] }],
+    [url, { tags: ['old', 'first', 'second'] }],
+  ])
+  await click('Reload versions')
+  for (const tag of ['old', 'first', 'second']) button('Remove tag · V12 · ' + tag)
+})
+
+test('S23 retries only the original deletion after a lost reply even when filters hide the version', async t => {
+  const { show, state, click, button, names, container } = searchableVersions(t)
+  await show()
+  state.loseTagReply = true
+  await click('Remove tag · V34 · demo')
+  await click('night')
+  assert.deepEqual(names(), ['V12', 'V56'])
+  await click('Retry tag change · V34')
+  state.loseTagReply = false
+  await act(async () => {
+    button('Retry tag change · V34').emit('click')
+    button('Retry tag change · V34').emit('click')
+  })
+  assert.deepEqual(state.writes, Array(3).fill(['/api/versions/id-34/tags', { tags: [] }]))
+  await click('Clear filters')
+  assert.doesNotMatch(container.textContent, /Retry tag change/)
+  await click('Reload versions')
+  await click('demo')
+  assert.deepEqual(names(), ['V12', 'V56'])
+})
+
+test('S23 loads legacy BOM tags alongside ordinary versions and writes the normalized list', async t => {
+  const { show, state, names, click, field, type, container } = searchableVersions(t)
+  state.initial[0].tags = ['\uFEFFnight', 'night', '\uFEFF']
+  state.initial.length = 2
+  await show()
+  assert.doesNotMatch(container.textContent, /Could not load versions/)
+  assert.deepEqual(names(), ['V12', 'V34'])
+  await click('night')
+  assert.deepEqual(names(), ['V12'])
+  await type(field('New tag · V12'), '\uFEFF dawn \uFEFF')
+  await click('Add tag · V12')
+  assert.deepEqual(state.writes, [['/api/versions/id-12/tags', { tags: ['night', 'dawn'] }]])
+  await click('Reload versions')
+  await click('Remove tag · V12 · night')
+  assert.deepEqual(state.writes.at(-1)[1].tags, ['dawn'])
+})
+
+test('S23 keeps failed tag edits retryable and a selected last tag removable after deletion', async t => {
+  const { show, state, field, type, container, click, button, names } = searchableVersions(t)
+  await show()
+  const input = field('New tag · V12')
+  await type(input, 'solo')
+  state.failSave = true
+  await click('Add tag · V12')
+  assert.match(container.textContent, /Could not confirm the tag change/)
+  assert.equal(input.value, 'solo')
+  assert.doesNotMatch(container.textContent, /solo/)
+  state.failSave = false
+  await click('Retry tag change · V12')
+  assert.deepEqual(state.writes[1], state.writes[0])
+  assert.equal(input.value, '')
+  await click('solo')
+  assert.deepEqual(names(), ['V12'])
+  await click('Remove tag · V12 · solo')
+  assert.equal(button('solo').getAttribute('aria-pressed'), 'true')
+  assert.deepEqual(names(), [])
+  await click('solo')
+  assert.deepEqual(names(), ['V12', 'V34', 'V56'])
+  assert.doesNotMatch(container.textContent, /solo|Could not confirm the tag change/)
+})
+
+test('S23 drops late searches, retries malformed results and refreshes on saved draft changes', async t => {
+  const { show, state, query, tick, click, names, container } = searchableVersions(t)
+  await show()
+  let finish
+  state.delayedSearch = new Promise(resolve => { finish = resolve })
+  await query('moon')
+  assert.match(container.textContent, /Searching versions/)
+  state.delayedSearch = undefined
+  await query('Radio')
+  assert.ok(state.searches[0].signal.aborted)
+  await act(async () => finish(['id-12']))
+  assert.deepEqual(names(), ['V34'])
+  state.delayedSearch = Promise.resolve([null])
+  await query('星光')
+  assert.match(container.textContent, /Could not search versions/)
+  assert.doesNotMatch(container.textContent, /No versions match/)
+  state.delayedSearch = undefined
+  await click('Retry search')
+  await tick()
+  assert.deepEqual(names(), ['V34'])
+  state.savedText['id-12'] = ['星光']
+  state.revision = 2
+  await show()
+  await tick()
+  assert.deepEqual(names(), ['V12', 'V34'])
+  state.delayedSearch = new Promise(resolve => { finish = resolve })
+  await query('late')
+  await click('Clear filters')
+  await act(async () => finish([]))
+  assert.ok(state.searches.at(-1).signal.aborted)
+  assert.deepEqual(names(), ['V12', 'V34', 'V56'])
+})
+
+test('S23 switches songs and accounts without leaking active searches, tags or pending writes', async t => {
+  const { show, state, type, query, field, search, click, names, container } = searchableVersions(t)
+  await show()
+  await query('moon')
+  await click('night')
+  await type(field('New tag · V12'), 'private')
+  let finish
+  state.pendingWrite = new Promise(resolve => { finish = resolve })
+  await click('Add tag · V12')
+  state.songId = 'next'
+  await show()
+  assert.ok(state.writeSignal.aborted)
+  await act(async () => finish())
+  assert.equal(search().value, '')
+  assert.deepEqual(names(), ['V12', 'V34', 'V56'])
+  assert.doesNotMatch(container.textContent, /private/)
+  state.delayedSearch = new Promise(resolve => { finish = resolve })
+  await query('late')
+  state.account = 'two'
+  await show()
+  await act(async () => finish([]))
+  assert.ok(state.searches.at(-1).signal.aborted)
+  assert.equal(search().value, '')
+  assert.deepEqual(names(), ['V12', 'V34', 'V56'])
+})
+
+test('S23 enforces the tag cap and localizes query, save, favorites and rating feedback', async t => {
+  const { state, show, container, names, click, button, language, query, field, type } = searchableVersions(t)
+  state.initial[0].tags = Array.from({ length: 12 }, (_, n) => 'tag-' + n)
+  state.initial[0].favorite = false
+  state.initial[0].rating = 3
+  await show()
+  assert.match(container.textContent, /Limit of 12 tags reached/)
+  assert.equal(field('New tag · V12'), undefined)
+  await click('Remove tag · V12 · tag-10')
+  await language('zh-Hant')
+  const input = field('新標籤 · V12')
+  await type(input, 'tag-1')
+  assert.match(container.textContent, /此標籤已存在/)
+  await type(input, 'tag-10')
+  state.failSave = true
+  await click('新增標籤 · V12')
+  assert.match(container.textContent, /無法確認標籤是否已儲存/)
+  assert.ok(button('重試標籤修改 · V12'))
+  await language('zh')
+  assert.match(container.textContent, /无法确认标签是否已保存/)
+  state.failSave = false
+  await click('重试标签修改 · V12')
+  assert.match(container.textContent, /已达到 12 个标签的上限/)
+  await language('zh-Hant')
+  await query('字'.repeat(201))
+  assert.match(container.textContent, /搜尋詞最多 200 個字元/)
+  await query('    ')
+  assert.equal(state.searches.length, 0)
+  assert.deepEqual(names(), ['V12', 'V34', 'V56'])
+  await click('Favorites')
+  assert.match(container.textContent, /尚未收藏任何版本/)
+  await click('Rating ≥ 4')
+  assert.match(container.textContent, /尚無評分達 4 星的版本/)
+  await click('清除篩選')
+  assert.deepEqual(names(), ['V12', 'V34', 'V56'])
+})
+
+test('S23 a failed search is distinct from empty, reload refreshes matches and clear preserves order and release', async t => {
+  const { state, show, container, query, tick, click, names, language } = searchableVersions(t)
+  state.initial[2].is_release = true
+  state.initial[2].rating = 5
+  await show()
+  await act(async () => {
+    const sort = container.findAll('SELECT')[0]
+    sort.value = 'highest'
+    sort.emit('change')
+  })
+  state.failSearch = true
+  await query('星光')
+  await language('zh')
+  assert.match(container.textContent, /无法搜索版本。.*重试搜索/)
+  assert.doesNotMatch(container.textContent, /没有符合筛选条件的版本/)
+  await language('zh-Hant')
+  assert.match(container.textContent, /無法搜尋版本。.*重試搜尋/)
+  state.failSearch = false
+  await click('重試搜尋')
+  await tick()
+  assert.deepEqual(names(), ['V34'])
+  state.savedText['id-12'] = ['星光']
+  await click('Reload versions')
+  await tick()
+  assert.deepEqual(names(), ['V12', 'V34'])
+  await click('清除篩選')
+  assert.deepEqual(names(), ['V56', 'V12', 'V34'])
+  assert.match(container.findAll('OL').at(-1).findAll('LI')[0].textContent, /V56.*Release/)
+  assert.equal(state.searches.length, 3)
+  assert.deepEqual(state.writes, [])
 })

@@ -170,7 +170,7 @@ impl Workspace {
         // Only a linked job can establish generation mode. Manual params are user input.
         sqlx::query_as(
             "SELECT v.id, v.version_number, v.parent_version_id, v.created_at, v.favorite,
-                    v.is_release, v.satisfaction AS rating,
+                    v.change_summary, v.tags, v.is_release, v.satisfaction AS rating,
                     COALESCE(b.blind_wins, 0) AS blind_wins,
                     COALESCE(b.blind_total, 0) AS blind_total,
                     EXISTS (SELECT 1 FROM lyrics l WHERE l.version_id = v.id
@@ -190,6 +190,29 @@ impl Workspace {
         .bind(song_id)
         .bind(page.limit)
         .bind(page.offset)
+        .fetch_all(&self.db)
+        .await
+    }
+
+    // Keep lyrics out of the tree. Search only saved section text, never annotations or params.
+    pub async fn search_versions(&self, song_id: Uuid, query: &str) -> Result<Vec<Uuid>> {
+        self.song(song_id).await?;
+        sqlx::query_scalar(
+            "SELECT v.id FROM song_versions v JOIN songs s ON s.id = v.song_id
+             LEFT JOIN lyrics l ON l.version_id = v.id
+             WHERE s.user_id = $1 AND s.id = $2 AND (
+                 strpos(lower('V' || v.version_number::text), lower($3)) > 0
+                 OR strpos(lower(v.change_summary), lower($3)) > 0
+                 OR EXISTS (
+                     SELECT FROM jsonb_array_elements(l.sections) AS lyric(section)
+                     WHERE jsonb_typeof(lyric.section->'text') = 'string'
+                       AND strpos(lower(lyric.section->>'text'), lower($3)) > 0
+                 )
+             ) ORDER BY v.version_number",
+        )
+        .bind(self.user_id)
+        .bind(song_id)
+        .bind(query)
         .fetch_all(&self.db)
         .await
     }
@@ -271,6 +294,19 @@ impl Workspace {
         .bind(self.user_id)
         .bind(id)
         .bind(favorite)
+        .fetch_one(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn set_version_tags(&self, id: Uuid, tags: &[String]) -> Result<()> {
+        sqlx::query_scalar::<_, Uuid>(
+            "UPDATE song_versions AS v SET tags = $3 FROM songs s
+             WHERE s.id = v.song_id AND s.user_id = $1 AND v.id = $2 RETURNING v.id",
+        )
+        .bind(self.user_id)
+        .bind(id)
+        .bind(tags)
         .fetch_one(&self.db)
         .await?;
         Ok(())

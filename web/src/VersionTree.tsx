@@ -7,12 +7,13 @@ import { useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import {
   blindResultsUrl, blindWinRate, comparisonReducer, emptyComparison, loadVersions, needsVersionRead, recommendedVersionId,
-  saveBlindResult, saveFavorite, saveRating, saveRelease, sides,
+  saveBlindResult, saveFavorite, saveRating, saveRelease, saveTags, sides,
   stars, versionCopy, versionFilters, versionMetadata, versionOrders, versionRows, visibleVersionRows,
 } from './versions'
 import type { BlindPick, BlindScore, Rating, VersionChange, VersionFilter, VersionOrder, VersionRead } from './versions'
 import type { Direction } from './producers'
 import { VersionComparison } from './VersionComparison'
+import { useVersionSearch, VersionSearch, VersionTags } from './VersionSearch'
 import { ReusePanel } from './VersionReuse'
 import { reuseCopy } from './reuse'
 import type { ReuseChoice } from './reuse'
@@ -27,6 +28,13 @@ interface Props {
   latest: number | null
   allowReuse: boolean
   onReuse: (choice: ReuseChoice) => void
+}
+
+interface TagChange {
+  id: string
+  name: string
+  tags: string[]
+  done?: (confirmed: string[]) => void
 }
 
 function VersionRating({ name, rating, disabled, onChange }: {
@@ -70,7 +78,10 @@ function SongVersions({ api, songId, currentId, revision, base, latest, allowReu
   const [filter, setFilter] = useState<VersionFilter>('all')
   const [order, setOrder] = useState<VersionOrder>('tree')
   const [selection, select] = useReducer(comparisonReducer, emptyComparison)
-  const { busy, error, run, clearError } = useAction()
+  const { busy: editing, error, run, clearError } = useAction()
+  const { busy: tagging, run: writeTags } = useAction()
+  const [unconfirmed, setUnconfirmed] = useState<TagChange>()
+  const busy = editing || tagging
   // Save results independently from optional stars and hearts, even after closing the dialog.
   const recording = useAction()
   const clearing = useAction()
@@ -94,6 +105,10 @@ function SongVersions({ api, songId, currentId, revision, base, latest, allowReu
         snapshotKey: previous?.key === key ? previous.snapshotKey : key,
       }))
       clearError()
+      if (unconfirmed) {
+        unconfirmed.done?.(nodes.find(node => node.id === unconfirmed.id)?.tags ?? [])
+        setUnconfirmed(undefined)
+      }
     }).catch(() => {
       if (signal.aborted) return
       // Record this attempt even on failure so a missing preview cannot trigger a retry loop.
@@ -103,7 +118,7 @@ function SongVersions({ api, songId, currentId, revision, base, latest, allowReu
       }))
     })
     return () => controller.abort()
-  }, [key, latest, loading, writing, clearError])
+  }, [key, latest, loading, writing, clearError, unconfirmed])
 
   function applyScores(scores: BlindScore[] | null) {
     setResult(prev => {
@@ -154,6 +169,22 @@ function SongVersions({ api, songId, currentId, revision, base, latest, allowReu
     })
   }
 
+  function setTags(change: TagChange) {
+    // PUT replaces the entire list. Until confirmed, only replay this exact edit.
+    if (busy || loading || (unconfirmed && change !== unconfirmed)) return
+    const { id, tags, done } = change
+    void writeTags(signal => {
+      setUnconfirmed(change)
+      return saveTags(api, id, tags, signal)
+    }, () => {
+      setResult(prev => prev?.nodes ? {
+        ...prev, nodes: prev.nodes.map(item => item.id === id ? { ...item, tags } : item),
+      } : prev)
+      setUnconfirmed(undefined)
+      done?.(tags)
+    })
+  }
+
   function setRelease(id: string, release: boolean) {
     void run(signal => saveRelease(api, id, release, signal), () => {
       // The previous release may be hidden by a filter.
@@ -173,8 +204,9 @@ function SongVersions({ api, songId, currentId, revision, base, latest, allowReu
   const release = nodes.find(node => node.is_release)
   const recommendedId = recommendedVersionId(nodes)
   const allRows = versionRows(nodes)
-  const rows = visibleVersionRows(allRows, filter, order)
-  const showBranches = order === 'tree' && filter === 'all'
+  const search = useVersionSearch(api, songId, `${snapshotKey}:${revision}:${nodes.length}`)
+  const rows = visibleVersionRows(allRows, filter, order, search.tags, search.matches)
+  const showBranches = order === 'tree' && filter === 'all' && !search.active
   const a = allRows.find(({ node }) => node.id === selection.A)
   const b = allRows.find(({ node }) => node.id === selection.B)
   const pairKey = `${snapshotKey}:${selection.A}:${selection.B}`
@@ -200,6 +232,11 @@ function SongVersions({ api, songId, currentId, revision, base, latest, allowReu
           {copy.refresh}
         </button>
       </div>
+      {result?.nodes && <VersionSearch search={search} nodes={nodes} filter={filter}
+        clear={() => { search.clear(); setFilter('all') }} empty={!rows.length}
+        retryTags={unconfirmed && !tagging ? {
+          name: unconfirmed.name, disabled: busy || loading, retry: () => setTags(unconfirmed),
+        } : undefined} />}
       {/* Remount to abort a pending export when the language or saved snapshot changes. */}
       {result?.nodes && <ReleaseSheetActions key={`${lang}:${release?.id}:${loading}:${writing}`}
         api={api} songId={songId} release={release} disabled={writing || loading || !!result.refreshFailed} />}
@@ -214,9 +251,6 @@ function SongVersions({ api, songId, currentId, revision, base, latest, allowReu
       <BlindHistory api={api} revision={`${snapshotKey}:${historyRevision}`} busy={historyBusy}
         clear={() => void writeHistory('clear')} />
       {result?.nodes && <>
-        {!rows.length && <p role="status">
-          {!nodes.length ? copy.empty : filter === 'favorites' ? copy.none : copy.noHighRated}
-        </p>}
         {nodes.length > 1 && <div className="version-toolbar">
           <p role="status">
             {(!a || !b) && copy.hint} {a && `A · V${a.node.version_number}`} {a && b && '↔'} {b && `B · V${b.node.version_number}`}
@@ -248,7 +282,8 @@ function SongVersions({ api, songId, currentId, revision, base, latest, allowReu
             return (
               <li key={node.id} style={{ paddingInlineStart: `calc(${indent} * var(--branch-step))` }}>
                 <div className={indent ? 'version-branch' : ''}>
-                  <strong>{name}</strong> · {parent ? `${copy.parent} V${parent}` : copy.root}
+                  <strong>{name}</strong>{node.change_summary && <> · <bdi>{node.change_summary}</bdi></>}
+                  {' · '}{parent ? `${copy.parent} V${parent}` : copy.root}
                   {node.id === currentId && <b> · {copy.current}</b>}
                   {node.is_release && <b className="version-release">{copy.release}</b>}
                   <p><time dateTime={node.created_at}>{meta.created}</time> · {meta.status} · {meta.mode}</p>
@@ -263,6 +298,8 @@ function SongVersions({ api, songId, currentId, revision, base, latest, allowReu
                   </p>
                   <VersionRating name={name} rating={node.rating} disabled={busy || loading}
                     onChange={rating => update(node.id, { rating })} />
+                  <VersionTags name={name} tags={node.tags} lang={search.lang} disabled={busy || loading || !!unconfirmed}
+                    save={(tags, done) => setTags({ id: node.id, name, tags, done })} />
                 </div>
                 <div className="version-actions">
                   {!recommended && releaseAction}

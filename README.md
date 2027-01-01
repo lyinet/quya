@@ -121,6 +121,10 @@ If a save returns incomplete scores, the previous counts stay visible. **Retry s
 
 在「版本树」中，任选同一首歌的两个版本，分别点击「设为 A」「设为 B」。「歌词对比」逐行显示 B 新增（`+`）、从 A 删除（`−`）和未变（`=`）的已保存歌词。修改行先显示旧行，再显示新行。歌词相同时明确提示「无差异」。对比只读，面板默认英文，也可切换简体或繁体中文。如果服务器返回的歌词数据格式有误，点击「重试歌词对比」即可重新读取这两个版本。
 
+**S23 · [Version search and tags / 版本搜索与标签](docs/development.md#s23)** — In **Version tree**, type a tag and press Enter or **Add tag**. Click × to remove it. Tags are saved to your account. If the save is unconfirmed, choose **Retry tag change** to send the same list again or **Reload versions** to check what was saved. Tag editing resumes after either succeeds. **Search versions** matches a version name, a number such as `V12`, or part of a saved lyric. Select multiple tags to require all of them alongside the keyword and any favorites or rating filter. **Clear filters** restores the full list and keeps your sort order and A/B pair. Search and tag controls support English (default), Simplified Chinese and Traditional Chinese.
+
+在「版本树」中输入标签，按回车或点击「添加标签」，点 × 可删除。标签会保存到服务端的个人版本目录。若无法确认是否保存，可点「重试标签修改」重发原列表，或点「重新加载版本」核对已保存的标签。任一操作成功后即可继续编辑标签。「搜索版本」可匹配版本名、版本号（如 `V12`）或已保存的歌词片段。多选标签时，版本须包含所有选中标签，还可叠加关键词和收藏或评分筛选。「清除筛选」一键恢复完整列表，保留排序和 A/B 选择。搜索与标签区域默认英文，可切换简体或繁体中文。
+
 管理员可通过 [S5 渠道与模型能力管理](docs/development.md#7-s5-渠道与模型能力管理) 配置渠道和模型、检查上游健康状态、按能力预览路由。保存上游凭据前需配置独立的 `QUYA_CHANNEL_ENCRYPTION_KEY`。
 
 后端还提供账户认证、项目与歌曲版本管理、[积分余额和流水查询](docs/development.md#6-s4-积分系统)。管理员充值、冻结、结算和退回通过内部服务调用。后续创作界面与生成链路见 [V1 路线图](docs/roadmap-v1.md)。

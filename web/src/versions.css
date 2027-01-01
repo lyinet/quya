@@ -7,6 +7,30 @@
 }
 .version-toolbar > :first-child, .version-list li > :first-child { margin-inline-end: auto; }
 .version-filters { gap: .25rem; }
+.version-search { display: grid; gap: .6rem; min-width: 0; }
+.version-search .version-toolbar > label:first-child { flex: 1 1 21rem; min-width: 0; }
+.version-search label, .version-tags { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+.version-search input, .version-tags input {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--ink);
+  padding: .5rem .7rem;
+}
+.version-search input { flex: 1 1 16rem; }
+.version-search .version-filters span, .version-tags > span { color: var(--muted); }
+.version-tags { margin-top: .4rem; font-size: .85rem; }
+.version-tags input { width: 10rem; }
+.version-tree .version-tags button { padding: .4rem .6rem; }
+.version-tags button[title] { background: var(--tint); }
+.version-tags button:disabled { opacity: .55; cursor: not-allowed; }
+.version-search button, .version-tags button, .version-list li > :first-child {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .version-order { color: var(--muted); }
 .version-order select {
   padding: .5rem;

@@ -39,6 +39,7 @@ pub struct SongVersion {
     pub generation_job_id: Option<Uuid>,
     pub favorite: bool,
     pub is_release: bool,
+    pub tags: Vec<String>,
     pub change_summary: String,
     #[schema(value_type = Object)]
     pub params: Value,
@@ -57,6 +58,8 @@ pub struct SongVersion {
 #[derive(Debug, FromRow, Serialize, ToSchema)]
 pub struct VersionNode {
     pub id: Uuid,
+    pub change_summary: String,
+    pub tags: Vec<String>,
     pub version_number: i32,
     pub parent_version_id: Option<Uuid>,
     #[serde(with = "time::serde::rfc3339")]
