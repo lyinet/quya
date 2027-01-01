@@ -121,9 +121,9 @@
 .generation-history-filters button { font-variant-numeric: tabular-nums; }
 .generation-profiles, .generation-task-profile { overflow-wrap: anywhere; }
 .generation-profiles .profile-rename, .generation-profiles .profile-search { align-items: end; }
-.profile-results { font-variant-numeric: tabular-nums; }
-.profile-retained { align-items: center; font-size: .85rem; }
-.profile-retained > span { color: var(--muted); }
+.profile-results, .profile-filters button { font-variant-numeric: tabular-nums; }
+.profile-filters, .profile-retained { align-items: center; font-size: .85rem; }
+.profile-filters > span, .profile-retained > span { color: var(--muted); }
 .generation-profiles .profile-delete { padding: .65rem; border: 1px solid var(--focus-ink); border-radius: .6rem; }
 .generation-profiles .profile-delete p { flex-basis: 100%; color: inherit; }
 .profile-rename label, .profile-search label { display: grid; gap: .25rem; flex: 1 1 14rem; min-width: 0; font-size: .85rem; }

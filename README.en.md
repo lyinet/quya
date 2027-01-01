@@ -65,9 +65,11 @@ The simulation picker offers **Fast**, **Balanced**, and **High quality**. They 
 
 In **Music preview**, select a built-in profile or one of your copies and choose **Set as default**. A **Default** badge marks the only default for your account. Setting another profile as default moves the badge. New previews start with your default selected. You can still choose a different profile for the current preview. Deleting the default copy clears the default and selects its built-in tier. Without a default, the browser restores your previous choice or starts with **Balanced**. See [S40 · Default profile](docs/development.md#s40).
 
-In **Search copies by name**, type part of a displayed name. Search ignores case and surrounding whitespace. **Matching copies** shows the number of matches and the total copies in your account. Built-in profiles stay available. A default or selected copy that doesn’t match stays visible separately and keeps its badge or selection. It doesn’t count as a match.
+In **Search copies by name**, type part of a displayed name. Search ignores case and surrounding whitespace. Under **Filter copies by status**, choose **All** (the default), **Default only**, or **Selected only**. Each count includes only copies matching the name search, even when the count is zero. **Matching copies** shows how many copies meet both conditions out of all copies in your account.
 
-The picker distinguishes between having no copies and finding no matches. If a reload fails, results and counts use the last confirmed list. **Clear search** restores all your copies in their original order. See [S42 · Search profile copies](docs/development.md#s42).
+Built-in profiles stay available and never count as copies. A default or selected copy outside the results appears separately and keeps its badge or selection. Filtering leaves the profile submitted for your next preview unchanged. If a reload fails, results and counts use the last confirmed list.
+
+The picker distinguishes an empty account from a filter with no matches. Choose **All** to keep the search text and remove the status restriction. **Clear filters** resets both conditions and restores the original order. With **All** selected, the button reads **Clear search**. See [S42 · Search profile copies](docs/development.md#s42) and [S43 · Filter profile copies by status](docs/development.md#s43).
 
 ## Credits, channels, and models
 
@@ -104,7 +106,7 @@ Useful source checks are `make lint` and `QUYA_RUN_DB_TESTS=1 make test`. The da
 
 ## Status and scope
 
-The working tree includes **S42 provider profile copy search**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
+The working tree includes **S43 status filters for provider profile copies**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
 
 This is a source repository for a personal open-source project. There is no claim here that the planned multi-device studio, external provider generation, production audio pipeline, hosted storage, or other product-vision items are available in the current slice.
 

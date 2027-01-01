@@ -1453,3 +1453,19 @@ Counts appear after the first valid HTTP 200 list. If a reload fails, results an
 首次收到有效的 HTTP 200 列表后才显示计数。重新加载失败时，搜索结果和计数沿用上次确认的列表。即使副本数为零，也能继续搜索和清空关键词。复制档位需收到有效的 HTTP 201 响应，重命名需收到有效的 HTTP 200 响应，才会更新计数。操作结果未确认时，点击「重新加载副本」只会读取列表，不会重复提交。
 
 首次收到有效的 HTTP 200 清單後才顯示計數。重新載入失敗時，搜尋結果和計數沿用上次確認的清單。即使副本數為零，仍可繼續搜尋和清除關鍵字。複製檔位須收到有效的 HTTP 201 回應，重新命名須收到有效的 HTTP 200 回應，才會更新計數。操作結果未確認時，按「重新載入副本」只會讀取清單，不會重複送出。
+
+<a id="s43"></a>
+
+### S43 · Filter profile copies by status / 按状态筛选档位副本 / 依狀態篩選檔位副本
+
+**Filter copies by status** starts on **All**. **Default only** shows the account’s default copy. **Selected only** shows the copy chosen for the next preview. The counts reflect the current name search. If the same copy is both default and selected, each status counts it once and the list shows it once. A built-in default or selection contributes zero copies. **Matching copies** compares the combined result with the full account total.
+
+「按状态筛选副本」初始选中「全部」。「仅默认」显示账号的默认副本，「仅当前已选」显示下次试听选用的副本。各项计数随名称搜索更新。同一个副本既是默认又被选中时，两种状态各计一次，列表只显示一项。默认或已选档位是内置项时，对应的副本数为零。「匹配副本」显示同时满足两项条件的数量和账号副本总数。
+
+「依狀態篩選副本」初始選取「全部」。「僅預設」顯示帳號的預設副本，「僅目前所選」顯示下次試聽選用的副本。各項計數隨名稱搜尋更新。同一個副本既是預設又被選取時，兩種狀態各計一次，清單只顯示一項。預設或所選檔位是內建項目時，對應的副本數為零。「符合的副本」顯示同時符合兩項條件的數量和帳號副本總數。
+
+Zero-count filters stay available. If copies exist but none match, choose **All** to keep the search text or **Clear filters** to restore every copy in the original order. With **All** active, use **Clear search**. **Outside filtered results** keeps the default and selected copies accessible without counting them as matches. Filtering is local and leaves the submitted profile unchanged. Switching accounts resets both conditions.
+
+计数为零时仍可选择该状态。已有副本但没有匹配项时，选择「全部」保留关键词，或点击「清空筛选」按原顺序恢复所有副本。已选「全部」时，使用「清空搜索」。「筛选结果外保留的副本」单列未匹配的默认或已选副本，不计入匹配数。筛选在本地完成，不改变提交档位。切换账号会重置两项条件。
+
+計數為零時仍可選取該狀態。已有副本但沒有符合項目時，選取「全部」保留關鍵字，或按「清除篩選」依原順序恢復所有副本。已選「全部」時，使用「清除搜尋」。「篩選結果外保留的副本」另外列出未符合條件的預設或所選副本，不計入符合數量。篩選在本機完成，不改變送出的檔位。切換帳號會重設兩項條件。

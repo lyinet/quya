@@ -11,6 +11,7 @@ import type { ProfileSelection } from './generations'
 export const ProfileAccount = createContext<string | undefined>(undefined)
 const profileKey = 'quya.providerProfile'
 const builtIns: ProfileSelection[] = providerProfiles.map(provider_profile => ({ provider_profile }))
+const copyFilters = ['all', 'default', 'selected'] as const
 
 function savedProfile(key: string) {
   try {
@@ -250,17 +251,30 @@ export function ProfilePicker({ profiles, lang }: {
   const selectedId = profileId(selected)
   const isDefault = profiles.defaultId === selectedId
   const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<typeof copyFilters[number]>('all')
   const search = useRef<HTMLInputElement>(null)
+  const filterId = useId()
   const resultsId = useId()
   const retainedId = useId()
   const keyword = trimProfileName(query).toLowerCase()
+  const filterLabels = { all: copy.allStatuses, default: copy.defaultOnly, selected: copy.selectedOnly }
+  const counts = { all: 0, default: 0, selected: 0 }
   // Filter only the rendered copies. Selection, validation and submission use the full account list.
   const matches: ProfileSelection[] = []
   const retained: ProfileSelection[] = []
   for (const item of copies ?? []) {
-    if (!keyword || profileName(item, lang).toLowerCase().includes(keyword)) matches.push(item)
-    else if (profileId(item) === selectedId || profileId(item) === profiles.defaultId) retained.push(item)
+    const id = profileId(item)
+    const status = { all: true, default: id === profiles.defaultId, selected: id === selectedId }
+    const nameMatches = !keyword || profileName(item, lang).toLowerCase().includes(keyword)
+    // A single name match can be both the account default and the current selection.
+    if (nameMatches) {
+      for (const key of copyFilters) if (status[key]) counts[key]++
+    }
+    if (nameMatches && status[filter]) matches.push(item)
+    else if (status.default || status.selected) retained.push(item)
   }
+  const emptyMessage = !copies?.length ? copy.noSavedCopies
+    : filter === 'all' ? copy.noMatchingCopies : copy.noFilteredCopies
   const success = {
     rename: copy.profileRenamed, duplicate: copy.profileCreated, delete: copy.profileDeleted,
     default: copy.defaultProfileSaved,
@@ -296,20 +310,30 @@ export function ProfilePicker({ profiles, lang }: {
                   if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.preventDefault()
                 }} />
             </label>
-            <button type="button" className="secondary-button" disabled={!query}
+            <button type="button" className="secondary-button" disabled={!query && filter === 'all'}
               onClick={() => {
                 setQuery('')
+                setFilter('all')
                 search.current?.focus()
-              }}>{copy.clearCopySearch}</button>
+              }}>{filter === 'all' ? copy.clearCopySearch : copy.clearCopyFilters}</button>
+          </div>
+          <div className="profile-filters" role="group" aria-labelledby={filterId}>
+            <span id={filterId}>{copy.filterCopies}</span>
+            {copyFilters.map(key => (
+              <button type="button" className="secondary-button" key={key}
+                aria-pressed={filter === key} aria-describedby={resultsId} onClick={() => setFilter(key)}>
+                {filterLabels[key]} · {counts[key]}
+              </button>
+            ))}
           </div>
           <p id={resultsId} className="profile-results" role="status">
             {copy.matchingCopies} · {matches.length} / {copies.length}
-            {!matches.length && ' · ' + (copies.length ? copy.noMatchingCopies : copy.noSavedCopies)}
+            {!matches.length && ' · ' + emptyMessage}
           </p>
           {matches.length > 0 && <div>{matches.map(profileButton)}</div>}
           {retained.length > 0 && (
             <div className="profile-retained" role="group" aria-labelledby={retainedId}>
-              <span id={retainedId}>{copy.outsideCopySearch}</span>
+              <span id={retainedId}>{filter === 'all' ? copy.outsideCopySearch : copy.outsideCopyFilters}</span>
               {retained.map(profileButton)}
             </div>
           )}
