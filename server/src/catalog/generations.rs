@@ -16,7 +16,6 @@ use quya_server::{
         SubmitGeneration,
     },
 };
-use uuid::Uuid;
 
 use super::Session;
 use crate::input::{Id, Payload, body, id};

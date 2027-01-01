@@ -107,6 +107,8 @@ pub(crate) fn preview_request(
     #[derive(serde::Deserialize)]
     struct Snapshot {
         provider: String,
+        #[serde(default)]
+        simulate_failure: bool,
         source_revision: i32,
         direction: crate::producers::Direction,
         sections: Vec<crate::drafts::LyricSection>,
@@ -122,6 +124,11 @@ pub(crate) fn preview_request(
             .any(|s| s.text.trim().is_empty() || s.text.chars().count() > 4000)
     {
         return Err(ProviderError::InvalidInput);
+    }
+    // This local outcome ends the job before any artifact is written.
+    // The ordinary failed-job transaction refunds the hold and permits a new job.
+    if data.simulate_failure {
+        return Err(ProviderError::SimulatedFailure);
     }
     Ok(MusicRequest {
         idempotency_key: id.to_string(),
@@ -213,6 +220,17 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(&request.prompt).unwrap(),
             json!({"direction":snapshot["direction"],"sections":snapshot["sections"]})
+        );
+        snapshot["simulate_failure"] = json!(true);
+        assert_eq!(
+            preview_request(id, &snapshot.to_string()).err(),
+            Some(ProviderError::SimulatedFailure)
+        );
+        assert!(!ProviderError::SimulatedFailure.retryable());
+        snapshot["simulate_failure"] = json!(false);
+        assert_eq!(
+            preview_request(id, &snapshot.to_string()).unwrap().prompt,
+            request.prompt
         );
         for (key, value) in [
             ("source_revision", json!(0)),

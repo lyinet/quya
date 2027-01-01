@@ -26,6 +26,20 @@ After a move or automatic resume, **Waiting for an updated queue position…** m
 
 調整順序或自動恢復後，「正在等待排隊位置更新…」表示該任務的排位尚未確認。排位更新後才能再次調整順序，網頁不會自動重送調整請求。
 
+**S32 · [Simulated provider / 模拟供应商 / 模擬供應商](docs/development.md#s32)**
+
+The **Simulated provider** runs locally without a provider key. Save the draft, then choose **Generate preview**. The job joins your queue, moves from **Queued** to **Generating** and saves a child version in the version list. The preview is a one-second test tone. It costs 5 credits. A paused queue waits for dispatch to resume. If playback fails, **Reload audio** fetches the saved preview again at no extra cost.
+
+**模拟供应商**在本地运行，无需供应商密钥。保存草稿后点击「生成试听」，任务进入现有队列，从「排队中」进入「生成中」。完成后，版本列表会显示新的子版本，可试听一秒测试音，扣除 5 积分。队列暂停时，任务会等到恢复调度后再开始。如播放失败，点击「重新加载音频」可再次读取已保存的试听，不会重复扣费。
+
+**模擬供應商**在本機執行，無需供應商金鑰。儲存草稿後點選「生成試聽」，任務進入現有佇列，從「排隊中」進入「生成中」。完成後，版本清單會顯示新的子版本，可試聽一秒測試音，扣除 5 點積分。佇列暫停時，任務會等到恢復調度後再開始。如播放失敗，點選「重新載入音訊」可再次讀取已儲存的試聽，不會重複扣費。
+
+To test recovery, choose **Simulate one failure** on a saved revision with no prior job. The failed job returns the 5 reserved credits and creates no version. Choose **Retry generation** for this job or **Retry all my failed jobs** for eligible failures across all songs. Each retry reserves 5 credits and runs normally.
+
+要验证失败恢复，在尚未提交过任务的已保存修订上点击「模拟失败一次」。任务失败后退回冻结的 5 积分，不创建版本。点击「重试生成」单独重试，或点击「重试我的全部失败任务」批量重试账号下所有歌曲中符合条件的失败任务。每次重试重新冻结 5 积分，按正常流程生成。
+
+要驗證失敗恢復，在尚未提交過任務的已儲存修訂上點選「模擬失敗一次」。任務失敗後退回凍結的 5 點積分，不建立版本。點選「重試生成」單獨重試，或點選「重試我的全部失敗任務」批次重試帳號下所有歌曲中符合條件的失敗任務。每次重試重新凍結 5 點積分，按正常流程生成。
+
 **S31 · [Queue overview and resume countdown / 队列概览与恢复倒计时 / 佇列概覽與恢復倒數計時](docs/development.md#s31)**
 
 The queue overview shows how many jobs are waiting across all your songs and whether dispatch is paused. An empty queue is marked explicitly. Only a scheduled pause shows the local resume time and a countdown. In the final minute you’ll see **Less than 1 minute left**. At the deadline the page checks the queue automatically. It stays marked as paused until the server confirms resumption. If a refresh fails, **Last confirmed** identifies the saved status and count.

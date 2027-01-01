@@ -39,7 +39,7 @@ test('version labels align and comparison covers local creation time, every stat
   const root = version(1)
   const child = version(2, 1)
   assert.deepEqual(versionMetadata(child), {
-    created: new Date(child.created_at).toLocaleString('en-US'), status: 'Succeeded', mode: 'Simulation',
+    created: new Date(child.created_at).toLocaleString('en-US'), status: 'Succeeded', mode: 'Simulated provider',
     rating: 'Unrated', favoriteStatus: 'No', blindScore: '0 / 0',
   })
   for (const [lang, copy] of Object.entries(versionCopy)) {

@@ -1774,3 +1774,94 @@ async fn fused_draft_no_route_failure_refunds_and_retries_without_a_child() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn simulated_provider_failure_refunds_once_and_batch_retry_publishes_one_child() {
+    use quya_server::domain::JobStatus::{Failed, Queued, Running, Succeeded};
+
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        fund(&db, owner).await;
+        keyless_channel(&db).await;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target")
+            .join(format!("s32-{}", Uuid::new_v4()));
+        let mut state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        state.artifacts = LocalArtifacts::new(&root);
+        let worker = Worker::with_store(db.clone(), MockProvider, state.artifacts.clone());
+        let auth = issue_token(&state, owner, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let draft = Uuid::new_v4();
+        let path = format!("/api/drafts/{draft}");
+        let saved = save(&app, &auth, &path, &start(&app, &auth).await, S::OK).await;
+        let tree = format!(
+            "/api/songs/{}/version-tree",
+            saved["song_id"].as_str().unwrap()
+        );
+        let body = json!({"draft_id":draft,"revision":1,"simulate_failure":true});
+        let queued = submit(&app, &auth, &body).await;
+        assert_eq!(queued["mock_reason"], "missing_key");
+        assert_eq!(queued["status"], "queued");
+        assert_eq!(submit(&app, &auth, &body).await, queued);
+        assert_eq!(ledger(&db, owner).await, (5, 5, 1, 0, 0));
+        assert!(worker.run_once().await.unwrap());
+        let failed = submit(&app, &auth, &body).await;
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(failed["error_code"], "simulated_failure");
+        assert_eq!(failed["attempts"], 1);
+        assert!(failed["version_id"].is_null() && failed["audio_url"].is_null());
+        assert_eq!(ledger(&db, owner).await, (10, 0, 1, 0, 1));
+        let before = request(&app, &auth, &tree, None, S::OK).await;
+        assert_eq!(before.as_array().unwrap().len(), 1);
+
+        let queue = request(&app, &auth, QUEUE, None, S::OK).await;
+        assert_eq!(queue["retryable_count"], 1);
+        let retry = Some(json!({"queue_version":queue["queue_version"]}));
+        let receipt = request(&app, &auth, RETRY_FAILED, retry.clone(), S::OK).await;
+        request(&app, &auth, RETRY_FAILED, retry, S::CONFLICT).await;
+        assert_eq!(receipt["retried_count"], 1);
+        assert_eq!(ledger(&db, owner).await, (5, 5, 2, 0, 1));
+        let replacement = &receipt["retries"][failed["id"].as_str().unwrap()];
+        assert_ne!(replacement, &failed["id"]);
+        assert!(worker.run_once().await.unwrap());
+        assert!(!worker.run_once().await.unwrap());
+        let done = submit(&app, &auth, &body).await;
+        assert_eq!(&done["id"], replacement);
+        assert_eq!(done["status"], "succeeded");
+        assert_eq!(done["version_number"], 2);
+        assert_eq!(done["mock_reason"], "missing_key");
+        assert_eq!(done["cost_credits"], 5);
+        let audio = read(
+            &app,
+            &auth,
+            done["audio_url"].as_str().unwrap(),
+            "audio/wav",
+        )
+        .await;
+        assert_eq!(&audio[..4], b"RIFF");
+        assert_eq!(&audio[8..12], b"WAVE");
+        assert_eq!(audio.len(), 44 + 8_000 * 2);
+        assert_eq!(ledger(&db, owner).await, (5, 0, 2, 1, 1));
+        let after = request(&app, &auth, &tree, None, S::OK).await;
+        assert_eq!(after.as_array().unwrap().len(), 2);
+        assert_eq!(after[1]["parent_version_id"], saved["version_id"]);
+        assert_eq!(after[1]["id"], done["version_id"]);
+        assert_eq!(after[1]["mock"], true);
+        let repo = Workspace::new(db.clone(), owner);
+        let first: Uuid = serde_json::from_value(failed["id"].clone()).unwrap();
+        let id: Uuid = serde_json::from_value(replacement.clone()).unwrap();
+        let original = repo.job(first).await.unwrap();
+        let retried = repo.job(id).await.unwrap();
+        assert_eq!(original.params["simulate_failure"], true);
+        assert!(retried.params.get("simulate_failure").is_none());
+        assert_eq!(retried.params["sections"], original.params["sections"]);
+        for (job, terminal) in [(first, Failed), (id, Succeeded)] {
+            let events = repo.job_events(job, 0).await.unwrap();
+            let stages: Vec<_> = events.into_iter().map(|event| event.status).collect();
+            assert_eq!(stages, [Queued, Running, terminal]);
+        }
+        LocalArtifacts::new(&root).discard(id, 1).await.unwrap();
+        std::fs::remove_dir(root).unwrap();
+    })
+    .await;
+}

@@ -1,6 +1,8 @@
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { loadAudio, playSide, stopAudio } from './audio'
 import { Locale, useText } from './locale'
+import { generationHistoryCopy } from './generations'
+import type { GenerationHistoryLanguage } from './generations'
 import { sides, versionCopy } from './versions'
 import type { Side } from './versions'
 import type { RequestApi } from './WorkspaceApi'
@@ -48,15 +50,15 @@ export function pauseOthers(origin: HTMLAudioElement | HTMLDialogElement) {
   })
 }
 
-export function AudioPreview({ api, path }: { api: RequestApi, path: string }) {
-  const t = useText()
-  const { src, failed, retry } = useAudio(api, path)
-  if (failed) return <button className="secondary-button" type="button" onClick={retry}>
-    {t('Reload audio', '重新加载音频')}
+export function AudioPreview({ api, path, lang }: { api: RequestApi, path: string, lang: GenerationHistoryLanguage }) {
+  const copy = generationHistoryCopy[lang]
+  const { src, failed, retry, mediaFailed } = useAudio(api, path)
+  if (failed) return <button className="secondary-button" type="button" lang={lang} onClick={retry}>
+    {copy.reloadAudio}
   </button>
-  return src ? <audio aria-label={t('Music preview', '音乐试听')} controls src={src}
+  return src ? <audio lang={lang} aria-label={copy.preview} controls src={src} onError={mediaFailed}
     onPlay={event => pauseOthers(event.currentTarget)} />
-    : <p>{t('Loading audio…', '正在加载音频…')}</p>
+    : <p lang={lang}>{copy.loadingAudio}</p>
 }
 
 export type Tracks = Record<Side, ReturnType<typeof useAudio>>

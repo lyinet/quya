@@ -69,7 +69,7 @@
 
 **S10a · [Mock preview / 模拟试听](docs/development.md#s10a)** — Open a saved draft and select **Generate preview**. Each successful job creates one child version with a one-second test tone. The mock reserves 5 credits, charges on success and refunds on final failure. / 打开已保存的歌词草稿，点击「生成试听」。每次生成成功都会创建一个带一秒测试音的子版本。预扣 5 积分，成功结算，最终失败全退。
 
-**S10b · [Music provider adapter / 音乐供应商适配层](docs/development.md#s10b)** — The preview panel shows **Simulation mode**. A missing provider key selects the local mock and the job records the reason. Even configured channels run locally in this slice. Retries check the previous attempt by job ID before submitting again. / 试听面板标明「模拟模式」。未配置供应商密钥时回退到本地模拟并记录原因。本阶段已配置的渠道也只在本地运行。自动重试先按任务 ID 查询上次结果，再决定是否重新提交。
+**S10b · [Music provider adapter / 音乐供应商适配层](docs/development.md#s10b)** — The preview panel shows **Simulated provider**. A missing provider key selects the local mock and the job records the reason. Even configured channels run locally in this slice. Retries check the previous attempt by job ID before submitting again. / 试听面板标明「模拟供应商」。未配置供应商密钥时回退到本地模拟并记录原因。本阶段已配置的渠道也只在本地运行。自动重试先按任务 ID 查询上次结果，再决定是否重新提交。
 
 **S11a · [Version tree and favorites / 版本树与收藏](docs/development.md#s11a)** — Open a saved draft and scroll to **Version tree**. Follow each branch, use the heart to save versions, filter by **Favorites** or set two versions as **A** and **B** to see creation time, status and simulation or live mode. Favorites stay with your account. / 打开已保存的草稿，在下方「版本树」查看父子分支，点击爱心收藏或取消收藏，用「已收藏」筛选。将两个不同版本分别设为 A、B，查看创建时间、状态和模拟或真实模式。收藏随账号保存。
 
@@ -79,13 +79,13 @@
 
 **S13 · [Gene fusion / 基因融合](docs/development.md#s13)** — In a saved draft’s **Version tree**, choose **Set as A** and **Set as B** on different versions, then **Fuse genes**. Pick either version or merge each field. The preview deduplicates instruments and captures both version IDs, version numbers and choices. `fusion.fields` must contain exactly five keys of its own (`genre`, `mood`, `instruments`, `vocals`, `perspective`). Missing, extra or inherited keys are rejected.
 
-With V1 open, set V3 as A and V2 as B. **Start fused draft** opens a new direction with blank lyrics. Write a section and save to the same song. V3 becomes the parent and V2 is the second source. **Back to base draft** before saving and **Open base draft** after saving both take you to V1. Reopen **Draft sources** to see both versions and **Field sources**. **Generate preview** works through the local simulation without a provider key.
+With V1 open, set V3 as A and V2 as B. **Start fused draft** opens a new direction with blank lyrics. Write a section and save to the same song. V3 becomes the parent and V2 is the second source. **Back to base draft** before saving and **Open base draft** after saving both take you to V1. Reopen **Draft sources** to see both versions and **Field sources**. **Generate preview** uses the **Simulated provider** without a provider key.
 
 在已保存草稿的「版本树」将两个不同版本分别设为 A 和 B，再点「基因融合」。每项可选一个来源或合并。预览会对乐器去重，并记录两个来源的 ID、版本号和当次选择。`fusion.fields` 必须且只能包含五个自身键，即曲风（`genre`）、情绪（`mood`）、乐器（`instruments`）、演唱（`vocals`）和视角（`perspective`），缺失、多余或继承来的键都会被拒绝。
 
-在 V1 中将 V3 设为 A、V2 设为 B，点击「用融合方向新建草稿」会打开歌词为空的新草稿。写入歌词并保存到同曲后，V3 为父节点，V2 为第二来源。保存前的「返回基础草稿」和保存后的「打开基础草稿」都回到 V1。重开后可在「草稿来源」查看两个版本及「各字段来源」。未配置供应商密钥时仍可用模拟模式生成试听。
+在 V1 中将 V3 设为 A、V2 设为 B，点击「用融合方向新建草稿」会打开歌词为空的新草稿。写入歌词并保存到同曲后，V3 为父节点，V2 为第二来源。保存前的「返回基础草稿」和保存后的「打开基础草稿」都回到 V1。重开后可在「草稿来源」查看两个版本及「各字段来源」。未配置供应商密钥时仍可用模拟供应商生成试听。
 
-**S14 · [Fusion draft preview loop / 融合草稿生成试听闭环](docs/development.md#s14)** — A saved fusion draft shows both immutable source versions beside **Music preview**. Generate it through the existing provider adapter. A missing key or route stays in local simulation with a bilingual reason. Success charges 5 credits once and adds one child below the fusion draft while keeping `reuse.genes`, `reuse.fusion.source` and all five choices. A final failure refunds the hold, creates no child and enables **Retry generation**. / 保存后的融合草稿会在「音乐试听」旁显示两个不可变来源版本。生成沿用现有供应商适配层。无 key 或无渠道时继续使用本地模拟并显示双语回退原因。成功只结算 5 积分，在融合草稿下新增一个子版本，并保留 `reuse.genes`、`reuse.fusion.source` 和五项选择。最终失败会退回预扣积分，不创建子版本，并可点击「重新生成」。
+**S14 · [Fusion draft preview loop / 融合草稿生成试听闭环](docs/development.md#s14)** — A saved fusion draft shows both immutable source versions beside **Music preview**. Generate it through the existing provider adapter. When a key or route is missing, the **Simulated provider** explains why in the selected queue language. Success charges 5 credits once and adds one child below the fusion draft while keeping `reuse.genes`, `reuse.fusion.source` and all five choices. A final failure refunds the hold, creates no child and enables **Retry generation**. / 保存后的融合草稿会在「音乐试听」旁显示两个不可变来源版本。生成沿用现有供应商适配层。缺少密钥或渠道时，「模拟供应商」会按所选队列语言说明原因。成功只结算 5 积分，在融合草稿下新增一个子版本，并保留 `reuse.genes`、`reuse.fusion.source` 和五项选择。最终失败会退回预扣积分，不创建子版本，并可点击「重试生成」。
 
 **S15 · [A/B version comparison / 版本 A/B 对比试听](docs/development.md#s15)** — In **Version tree**, choose **Set as A** and **Set as B** on two different versions in either order. Compare version numbers, sources and parents. Genre, mood, instruments, vocals and perspective each show **Same** or **Different**. **Play A** and **Play B** switch between saved previews at no extra cost. Versions without audio still show their fields. **Clear comparison** stops playback and returns to the tree. English is the default.
 
@@ -197,6 +197,20 @@ After a move or automatic resume, **Waiting for an updated queue position…** m
 调序或自动恢复后，「正在等待排队位置更新…」表示该任务的排位尚未确认。排位更新后才能再次调序，网页不会自动重发调序请求。
 
 調整順序或自動恢復後，「正在等待排隊位置更新…」表示該任務的排位尚未確認。排位更新後才能再次調整順序，網頁不會自動重送調整請求。
+
+**S32 · [Simulated provider / 模拟供应商 / 模擬供應商](docs/development.md#s32)**
+
+The **Simulated provider** runs locally without a provider key. Save the draft, then choose **Generate preview**. The job joins your queue, moves from **Queued** to **Generating** and saves a child version in the version list. The preview is a one-second test tone. It costs 5 credits. A paused queue waits for dispatch to resume. If playback fails, **Reload audio** fetches the saved preview again at no extra cost.
+
+**模拟供应商**在本地运行，无需供应商密钥。保存草稿后点击「生成试听」，任务进入现有队列，从「排队中」进入「生成中」。完成后，版本列表会显示新的子版本，可试听一秒测试音，扣除 5 积分。队列暂停时，任务会等到恢复调度后再开始。如播放失败，点击「重新加载音频」可再次读取已保存的试听，不会重复扣费。
+
+**模擬供應商**在本機執行，無需供應商金鑰。儲存草稿後點選「生成試聽」，任務進入現有佇列，從「排隊中」進入「生成中」。完成後，版本清單會顯示新的子版本，可試聽一秒測試音，扣除 5 點積分。佇列暫停時，任務會等到恢復調度後再開始。如播放失敗，點選「重新載入音訊」可再次讀取已儲存的試聽，不會重複扣費。
+
+To test recovery, choose **Simulate one failure** on a saved revision with no prior job. The failed job returns the 5 reserved credits and creates no version. Choose **Retry generation** for this job or **Retry all my failed jobs** for eligible failures across all songs. Each retry reserves 5 credits and runs normally.
+
+要验证失败恢复，在尚未提交过任务的已保存修订上点击「模拟失败一次」。任务失败后退回冻结的 5 积分，不创建版本。点击「重试生成」单独重试，或点击「重试我的全部失败任务」批量重试账号下所有歌曲中符合条件的失败任务。每次重试重新冻结 5 积分，按正常流程生成。
+
+要驗證失敗恢復，在尚未提交過任務的已儲存修訂上點選「模擬失敗一次」。任務失敗後退回凍結的 5 點積分，不建立版本。點選「重試生成」單獨重試，或點選「重試我的全部失敗任務」批次重試帳號下所有歌曲中符合條件的失敗任務。每次重試重新凍結 5 點積分，按正常流程生成。
 
 **S31 · [Queue overview and resume countdown / 队列概览与恢复倒计时 / 佇列概覽與恢復倒數計時](docs/development.md#s31)**
 

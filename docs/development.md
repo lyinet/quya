@@ -381,9 +381,9 @@ Open a saved lyric draft with at least 5 available credits and click **Generate 
 
 ### S10b · Music provider adapter / 音乐供应商适配层
 
-**Simulation mode** is visible before submission. The router checks capabilities, stored health status and endpoint syntax. For the selected channel it asks the masked view only whether a key exists. It never loads or decrypts key material. The server snapshots the mode and reason with the draft. Both submission and detail return `mock` and nullable `mock_reason`. Older jobs keep the generic label. No setting enables live traffic in this slice.
+**Simulated provider** is visible before submission. The router checks capabilities, stored health status and endpoint syntax. For the selected channel it asks the masked view only whether a key exists. It never loads or decrypts key material. The server snapshots the mode and reason with the draft. Both submission and detail return `mock` and nullable `mock_reason`. Older jobs keep the generic label. No setting enables live traffic in this slice.
 
-提交前即可看到「模拟模式」。沿用渠道能力、已记录的健康状态和地址格式校验，选中渠道后只向脱敏视图查询是否已配置密钥，不读取或解密密钥。模式和原因随草稿快照保存，提交及详情均返回 `mock` 和可空的 `mock_reason`。历史任务沿用通用模拟标记。本阶段没有启用真实请求的开关。
+提交前即可看到「模拟供应商」。沿用渠道能力、已记录的健康状态和地址格式校验，选中渠道后只向脱敏视图查询是否已配置密钥，不读取或解密密钥。模式和原因随草稿快照保存，提交及详情均返回 `mock` 和可空的 `mock_reason`。历史任务沿用通用模拟标记。本阶段没有启用真实请求的开关。
 
 | Reason / 原因 | Local behavior / 本地行为 |
 | --- | --- |
@@ -1144,3 +1144,31 @@ Run the [serial offline checks](#s26-checks) with synthetic snapshots and simula
 使用合成快照和模拟时钟运行[离线串行检查](#s26-checks)，并分别在纽约和上海时区验证倒计时。
 
 使用合成快照和模擬時鐘執行[離線循序檢查](#s26-checks)，並分別在紐約和上海時區驗證倒數計時。
+
+<a id="s32"></a>
+
+### S32 · Simulated provider / 模拟供应商 / 模擬供應商
+
+The **Simulated provider** runs locally without a provider key. Save the draft, then choose **Generate preview**. The job joins your queue, moves from **Queued** to **Generating** and saves a child version in the version list. The preview is a one-second test tone. It costs 5 credits. A paused queue waits for dispatch to resume. If playback fails, **Reload audio** fetches the saved preview again at no extra cost.
+
+**模拟供应商**在本地运行，无需供应商密钥。保存草稿后点击「生成试听」，任务进入现有队列，从「排队中」进入「生成中」。完成后，版本列表会显示新的子版本，可试听一秒测试音，扣除 5 积分。队列暂停时，任务会等到恢复调度后再开始。如播放失败，点击「重新加载音频」可再次读取已保存的试听，不会重复扣费。
+
+**模擬供應商**在本機執行，無需供應商金鑰。儲存草稿後點選「生成試聽」，任務進入現有佇列，從「排隊中」進入「生成中」。完成後，版本清單會顯示新的子版本，可試聽一秒測試音，扣除 5 點積分。佇列暫停時，任務會等到恢復調度後再開始。如播放失敗，點選「重新載入音訊」可再次讀取已儲存的試聽，不會重複扣費。
+
+To test recovery, choose **Simulate one failure** on a saved revision with no prior job. The failed job returns the 5 reserved credits and creates no version. Choose **Retry generation** for this job or **Retry all my failed jobs** for eligible failures across all songs. Each retry reserves 5 credits and runs normally.
+
+要验证失败恢复，在尚未提交过任务的已保存修订上点击「模拟失败一次」。任务失败后退回冻结的 5 积分，不创建版本。点击「重试生成」单独重试，或点击「重试我的全部失败任务」批量重试账号下所有歌曲中符合条件的失败任务。每次重试重新冻结 5 积分，按正常流程生成。
+
+要驗證失敗恢復，在尚未提交過任務的已儲存修訂上點選「模擬失敗一次」。任務失敗後退回凍結的 5 點積分，不建立版本。點選「重試生成」單獨重試，或點選「重試我的全部失敗任務」批次重試帳號下所有歌曲中符合條件的失敗任務。每次重試重新凍結 5 點積分，按正常流程生成。
+
+The local server and its database run the existing worker. The preview path always uses `MockProvider`, even with a configured channel. English is the default. The queue language menu also offers Simplified and Traditional Chinese. To see each stage, pause your queue before submitting and then resume it. After the claim commits, the interactive worker waits one second outside the queue lock. The UI follows job events and song history. Only a committed success with a version number triggers a version list refresh. Changing the queue language or resume time leaves the draft unchanged. If history confirms success before a running receipt arrives at the same queue version, the panel keeps the saved result.
+
+本地服务端通过现有数据库队列和 worker 执行任务。即使配置了渠道，试听也始终走 `MockProvider`。界面默认英文，队列语言菜单可切换简体和繁体中文。可先暂停队列，提交后再恢复，以观察各阶段。交互服务的 worker 提交领取事务后在队列锁外等待一秒。界面根据任务事件和歌曲历史显示进度，只有已提交且带版本号的成功结果才触发版本列表刷新。 切换队列语言或设置恢复时间不会修改草稿。若历史已确认成功，同一队列版本下迟到的「生成中」回执不会覆盖已保存的结果。
+
+本機伺服器透過現有資料庫佇列和 worker 執行任務。即使設定了渠道，試聽也一律使用 `MockProvider`。介面預設英文，佇列語言選單可切換簡體和繁體中文。可先暫停佇列，提交後再恢復，以觀察各階段。互動服務的 worker 提交領取交易後在佇列鎖外等待一秒。介面根據任務事件和歌曲歷史顯示進度，只有已提交且帶版本號的成功結果才觸發版本清單重新整理。 切換佇列語言或設定恢復時間不會修改草稿。若歷史已確認成功，同一佇列版本下遲到的「生成中」回執不會覆蓋已儲存的結果。
+
+`POST /api/generations` accepts the optional boolean `simulate_failure` on a first submission. Its default is false. The worker reports `simulated_failure` through the normal failure and refund transaction. Retries and replays drop the flag. `POST /api/generations/queue/retry-failed` uses the confirmed `queue_version`. The panel follows a replacement only after history confirms the receipt’s job IDs and revision. Terminal details must match the event’s job, status and attempt, the current revision and the latest known queue version or a newer one. If a submit or replay receipt arrives late, the panel reads that job once without repeating the POST. Active previews keep polling even when the waiting count is zero. No migration is required.
+
+首次调用 `POST /api/generations` 可传入布尔值 `simulate_failure`，默认为假。worker 通过原有失败与退款事务记录 `simulated_failure`，重试和复刻均移除该标记。`POST /api/generations/queue/retry-failed` 使用已确认的 `queue_version`。歌曲历史核对回执中的新旧任务 ID 和修订号后，面板才跟踪新任务。终态详情必须与事件的任务、状态、尝试次数及当前修订一致，且队列版本不得低于已知最新版本。若提交或复刻回执迟到，面板只补读一次该任务，不重复提交。即使排队数为零，仍在生成的试听也会继续轮询。无需数据库迁移。
+
+首次呼叫 `POST /api/generations` 可傳入布林值 `simulate_failure`，預設為假。worker 透過原有失敗與退款交易記錄 `simulated_failure`，重試和復刻均移除該標記。`POST /api/generations/queue/retry-failed` 使用已確認的 `queue_version`。歌曲歷史核對回執中的新舊任務 ID 和修訂號後，面板才追蹤新任務。終態詳情必須與事件的任務、狀態、嘗試次數及目前修訂一致，且佇列版本不得低於已知最新版本。若提交或復刻回執遲到，面板只補讀一次該任務，不重複提交。即使排隊數為零，仍在生成的試聽也會繼續輪詢。無需資料庫遷移。

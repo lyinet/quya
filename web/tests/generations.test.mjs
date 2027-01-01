@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { URL } from 'node:url'
 import { applyProgress, cancelGenerationPath, followGeneration, fusionGenerationLabel, generationHistoryCopy, generationHistoryStatus,
   generationHistoryText, generationPayload, isGenerationHistory, previewNotice, providerCopy,
@@ -55,6 +55,7 @@ test('a saved fusion draft labels its preview with both immutable source version
   }
   assert.equal(fusionGenerationLabel(reuse), 'Fusion draft · Sources V3 + V2')
   assert.equal(fusionGenerationLabel(reuse, 'zh'), '融合草稿 · 来源 V3 + V2')
+  assert.equal(fusionGenerationLabel(reuse, 'zh-Hant'), '融合草稿 · 來源 V3 + V2')
   assert.equal(fusionGenerationLabel({ ...reuse, fusion: undefined }), '')
   assert.equal(fusionGenerationLabel({ ...reuse, genes: null }), '')
 })
@@ -86,7 +87,7 @@ test('SSE handles fragmented frames, heartbeat, automatic retries and terminal r
           frame('queued', 0) + frame('running', 1) + frame('queued', 1) + frame('running', 2) +
           frame('succeeded', 2).replaceAll('\r', ''), size)
       }
-      return { id, status: 'succeeded', version_number: 4 }
+      return { id, status: 'succeeded', attempts: 2, version_number: 4 }
     }
     const job = await followGeneration(api, id, signal, event => progress.push([event.status, event.attempts]))
     assert.equal(job.version_number, 4)
@@ -111,7 +112,13 @@ test('a dropped stream can reconnect and retrieve a failure without another subm
 // Read the production arms, excluding Rust fixtures. Fail on unrecognised
 // mappings so changing the implementation cannot silently shrink coverage.
 function rustSource(file) {
-  return readFileSync(new URL(`../../server/src/${file}.rs`, import.meta.url), 'utf8').split('#[cfg(test)]')[0]
+  const candidates = [
+    new URL(`../../server/src/${file}.rs`, import.meta.url),
+    new URL(`../../../server/src/${file}.rs`, import.meta.url),
+  ]
+  const source = candidates.find(candidate => existsSync(candidate))
+  assert.ok(source, `missing server source for ${file}`)
+  return readFileSync(source, 'utf8').split('#[cfg(test)]')[0]
 }
 
 function errorCodes(source, name) {
@@ -131,8 +138,8 @@ test('every backend fallback and provider or queue failure maps to exactly one l
   assert.ok(reasons.length)
   assert.equal(reasons.length, plan.match(/=>/g).length)
   const errors = [...errorCodes(contract, 'ProviderError'), ...errorCodes(rustSource('jobs'), 'Failure')]
-  assert.deepEqual(Object.keys(providerCopy).sort(), ['en', 'zh'])
-  assert.equal(previewNotice().mode, 'Simulation mode')
+  assert.deepEqual(Object.keys(providerCopy).sort(), ['en', 'zh', 'zh-Hant'])
+  assert.equal(previewNotice().mode, 'Simulated provider')
   assert.equal(previewNotice({ error_code: 'invalid_input' }).error, 'The generation request is invalid.')
   for (const [lang, copy] of Object.entries(providerCopy)) {
     assert.deepEqual(Object.keys(copy).sort(), ['simulation', ...reasons, ...errors].sort())
@@ -149,13 +156,13 @@ test('every backend fallback and provider or queue failure maps to exactly one l
 
 test('simulation labels explain fallback, survive reload and never echo provider text', () => {
   const job = { mock: true, mock_reason: 'missing_key', error_code: 'provider_auth' }
-  assert.equal(previewNotice(job).mode, 'Simulation mode · No provider key is configured.')
-  assert.deepEqual(previewNotice(job, 'zh'), { mode: '模拟模式 · 未配置供应商密钥。', error: '供应商鉴权失败。' })
+  assert.equal(previewNotice(job).mode, 'Simulated provider · No provider key is configured.')
+  assert.deepEqual(previewNotice(job, 'zh'), { mode: '模拟供应商 · 未配置供应商密钥。', error: '供应商鉴权失败。' })
   assert.equal(previewNotice({ ...job, mock: false }).mode, '')
-  assert.equal(previewNotice({ mock: true, mock_reason: null }).mode, 'Simulation mode')
+  assert.equal(previewNotice({ mock: true, mock_reason: null }).mode, 'Simulated provider')
   for (const value of ['unknown', 'constructor', '__proto__']) {
     assert.deepEqual(previewNotice({ mock: true, mock_reason: value, error_code: value }),
-      { mode: 'Simulation mode', error: '' })
+      { mode: 'Simulated provider', error: '' })
   }
 })
 
@@ -164,10 +171,10 @@ test('automatic retry clears the old error and final detail retains the simulati
   const api = async path => path.endsWith('/events')
     ? bytes(frame('queued', 1, id, 'provider_rate_limited')
       + frame('running', 2) + frame('succeeded', 2), 11)
-    : { id, mock: true, mock_reason: 'offline', status: 'succeeded' }
+    : { id, mock: true, mock_reason: 'offline', status: 'succeeded', attempts: 2 }
   const job = await followGeneration(api, id, new AbortController().signal, event => errors.push(previewNotice(event).error))
   assert.deepEqual(errors, [providerCopy.en.provider_rate_limited, ''])
-  assert.equal(previewNotice(job, 'zh').mode, '模拟模式 · 当前未启用真实生成。')
+  assert.equal(previewNotice(job, 'zh').mode, '模拟供应商 · 当前未启用真实生成。')
 })
 
 test('queue pause receipts confirm only the requested transition at the next shared version', () => {
@@ -422,4 +429,38 @@ test('older stream frames and unrelated history rows cannot rewind a claim or qu
   assert.equal(next.error_code, null)
   assert.equal(next.status, 'running')
   assert.equal(applyProgress(next, backoff), next)
+})
+
+test('simulated provider failure flag only applies to a fresh submission and errors use known translations', () => {
+  const body = { draft_id: draft.id, revision: 2 }
+  assert.deepEqual(generationPayload(draft, undefined, true), { ...body, simulate_failure: true })
+  for (const status of ['failed', 'cancelled']) {
+    assert.deepEqual(generationPayload(draft, { id, status }, true), { ...body, retry_of: id })
+  }
+  for (const [lang, label] of [['en', 'Simulated failure'], ['zh', '模拟失败'], ['zh-Hant', '模擬失敗']]) {
+    assert.ok(previewNotice({ mock: true, error_code: 'simulated_failure' }, lang).error.includes(label))
+    assert.equal(previewNotice({ mock: true, error_code: 'unknown' }, lang).error, '')
+  }
+})
+
+test('simulated provider rejects invalid attempts and mismatched revision progress', () => {
+  const current = { id, status: 'running', attempts: 1, revision: 2, queue_version: 6 }
+  for (const attempts of [undefined, '2', NaN, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(applyProgress(current, { status: 'queued', attempts }), current)
+  }
+  const completed = { ...current, status: 'succeeded', version_number: 9 }
+  assert.equal(applyProgress(current, { ...completed, revision: 3 }), current)
+  for (const version_number of [undefined, null, 0, -1, '1', 1.5, Infinity]) {
+    assert.equal(applyProgress(current, { ...completed, version_number }), current)
+  }
+  assert.equal(applyProgress(current, completed), completed)
+})
+
+test('simulated provider rejects contradictory job, status or attempt details after an event', async () => {
+  const done = { id, status: 'succeeded', attempts: 2, version_number: 5 }
+  for (const mismatch of [{ id: 'unrelated' }, { status: 'failed' }, { attempts: 1 }, { attempts: 3 }, { attempts: undefined }]) {
+    const api = async path => path.endsWith('/events') ? bytes(frame('succeeded', 2), 8) : { ...done, ...mismatch }
+    await assert.rejects(followGeneration(api, id, new AbortController().signal, assert.fail),
+      /does not match the terminal event/)
+  }
 })

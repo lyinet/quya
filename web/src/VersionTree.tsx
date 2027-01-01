@@ -1,6 +1,8 @@
 import { useContext, useEffect, useEffectEvent, useReducer, useRef, useState } from 'react'
 import { BlindHistory, RecordStatus } from './BlindHistory'
 import { Locale } from './locale'
+import { generationHistoryCopy, generationHistoryStatus } from './generations'
+import type { GenerationHistoryLanguage } from './generations'
 import { LyricComparison } from './LyricComparison'
 import { ReleaseSheetActions } from './ReleaseSheetActions'
 import { useAction } from './WorkspaceApi'
@@ -26,6 +28,7 @@ interface Props {
   revision: number
   base: Direction
   latest: number | null
+  generationLanguage?: GenerationHistoryLanguage
   allowReuse: boolean
   onReuse: (choice: ReuseChoice) => void
 }
@@ -68,7 +71,7 @@ export function VersionTree(props: Props) {
   return <SongVersions key={props.songId} {...props} />
 }
 
-function SongVersions({ api, songId, currentId, revision, base, latest, allowReuse, onReuse }: Props) {
+function SongVersions({ api, songId, currentId, revision, base, latest, generationLanguage, allowReuse, onReuse }: Props) {
   const lang = useContext(Locale)
   const copy = versionCopy[lang]
   const reuse = reuseCopy[lang]
@@ -266,6 +269,10 @@ function SongVersions({ api, songId, currentId, revision, base, latest, allowReu
         <ol className="version-list">
           {rows.map(({ node, depth, parent }) => {
             const meta = versionMetadata(node, lang)
+            const provider = node.mock && node.status && generationLanguage && generationLanguage !== lang
+              ? <span lang={generationLanguage}>{generationHistoryStatus(node.status, generationLanguage)}
+                {' · '}{generationHistoryCopy[generationLanguage].simulation}</span>
+              : <>{meta.status} · {meta.mode}</>
             const rate = blindWinRate(node)
             const expanded = allowReuse && reuseId === node.id
             const favoriteLabel = node.favorite ? copy.remove : copy.favorite
@@ -286,7 +293,7 @@ function SongVersions({ api, songId, currentId, revision, base, latest, allowReu
                   {' · '}{parent ? `${copy.parent} V${parent}` : copy.root}
                   {node.id === currentId && <b> · {copy.current}</b>}
                   {node.is_release && <b className="version-release">{copy.release}</b>}
-                  <p><time dateTime={node.created_at}>{meta.created}</time> · {meta.status} · {meta.mode}</p>
+                  <p><time dateTime={node.created_at}>{meta.created}</time> · {provider}</p>
                   <p className="blind-score">
                     {copy.blindScore} · {meta.blindScore}
                     {rate !== null && <> · {rate.toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US',

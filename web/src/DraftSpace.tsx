@@ -9,6 +9,7 @@ import type { ProducerRoute } from './producers'
 import { DirectionDetails } from './DirectionDetails'
 import { Locale, useText } from './locale'
 import { GenerationPanel } from './GenerationPanel'
+import type { GenerationHistoryLanguage } from './generations'
 import './drafts.css'
 import { VersionTree } from './VersionTree'
 import { DraftSources } from './VersionReuse'
@@ -91,6 +92,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
   const backLabel = seed ? draftNavigationLabels(seed.source.reuse, lang).back
     : back ? t('Back to directions', '返回创作方向') : t('All drafts', '全部草稿')
   const [latest, setLatest] = useState<number | null>(null)
+  const generationLanguage = useState<GenerationHistoryLanguage>()
   const [id] = useState(() => saved?.id ?? crypto.randomUUID())
   const [project, setProject] = useState<Option | null>(seed?.project ?? null)
   const [song, setSong] = useState<Option | null>(seed?.song ?? null)
@@ -100,16 +102,16 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
   const [sections, setSections] = useState<Section[]>(() => saved?.sections ?? [seed?.section ?? {kind: 'verse', text: ''}])
   const [dirty, setDirty] = useState(false)
   const { run, busy, error } = useAction()
-  const guard = useContext(DraftLeaveGuard)
+  const guardRef = useContext(DraftLeaveGuard)
   const mayLeave = useCallback(() => !busy && (!dirty ||
     window.confirm(t('Discard your unsaved changes?', '放弃未保存的修改？'))), [busy, dirty, t])
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { heading.current?.focus() }, [])
   useEffect(() => {
-    if (!guard) return
-    guard.current = mayLeave
-    return () => { guard.current = null }
-  }, [guard, mayLeave])
+    if (!guardRef) return
+    guardRef.current = mayLeave
+    return () => { guardRef.current = null }
+  }, [guardRef, mayLeave])
   useEffect(() => {
     if (!dirty) return
     const warn = (event: BeforeUnloadEvent) => {
@@ -162,9 +164,10 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
           {backLabel}
         </button>
       </div>
-      <fieldset className="draft-layout" disabled={busy} onChange={() => setDirty(true)}>
+      <fieldset className="draft-layout" disabled={busy}>
         <aside>
-          {!saved && <div className="draft-target">
+          {/* Section edits mark themselves dirty. Queue controls never edit the draft. */}
+          {!saved && <div className="draft-target" onChange={() => setDirty(true)}>
             <Picker api={api} path="/api/projects" label={t('Project', '项目')} create={t('New project', '新建项目')}
               selected={project} choose={next => { setProject(next); setSong(null) }} />
             {!project && <label>{t('Project name', '项目名称')}
@@ -184,7 +187,8 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
           {reuse && <DraftSources reuse={reuse} open={saved ? () => {
             if (mayLeave()) navigate(`/drafts/${reuse.base_draft_id}`)
           } : undefined} />}
-          {saved && <GenerationPanel key={saved.revision} api={api} draft={saved} dirty={dirty} onVersion={setLatest} />}
+          {saved && <GenerationPanel key={saved.revision} api={api} draft={saved} dirty={dirty}
+            language={generationLanguage} onVersion={setLatest} />}
         </aside>
         <section className="draft-paper" aria-label={t('Lyrics', '歌词')}>
           <div className="draft-line">
@@ -231,7 +235,8 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
         </section>
       </fieldset>
       {saved && <VersionTree key={saved.id} api={api} songId={saved.song_id} revision={saved.revision}
-        currentId={saved.version_id} base={saved.direction} latest={latest} allowReuse={!busy && !dirty} onReuse={onReuse} />}
+        currentId={saved.version_id} base={saved.direction} latest={latest}
+        generationLanguage={generationLanguage[0]} allowReuse={!busy && !dirty} onReuse={onReuse} />}
     </form>
   )
 }

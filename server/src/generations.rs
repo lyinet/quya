@@ -26,6 +26,9 @@ pub struct SubmitGeneration {
     revision: i32,
     /// Explicitly resubmit the latest failed or cancelled job for this revision.
     retry_of: Option<Uuid>,
+    /// Fail this first simulated preview once. Retries always run normally.
+    #[serde(default)]
+    simulate_failure: bool,
 }
 
 #[derive(Clone, Copy, Deserialize, ToSchema)]
@@ -323,11 +326,18 @@ impl Workspace {
             None if input.retry_of.is_some() => return Err(GenerationError::Changed),
             _ => {
                 let id = self
-                    .enqueue_generation(&mut tx, input.draft_id, source.revision, source.song_id, {
-                        let mut params = source.params;
-                        params["sections"] = source.sections;
-                        params
-                    })
+                    .enqueue_generation(
+                        &mut tx,
+                        input.draft_id,
+                        source.revision,
+                        source.song_id,
+                        {
+                            let mut params = source.params;
+                            params["sections"] = source.sections;
+                            params
+                        },
+                        input.simulate_failure && input.retry_of.is_none(),
+                    )
                     .await?;
                 bump_queue_version(&mut tx).await?;
                 id
@@ -496,6 +506,7 @@ impl Workspace {
             source.revision,
             source.song_id,
             source.params,
+            false,
         )
         .await
     }
@@ -742,6 +753,7 @@ impl Workspace {
                         source.revision,
                         source.song_id,
                         source.params,
+                        false,
                     )
                     .await?;
                 bump_queue_version(&mut tx).await?;
@@ -766,7 +778,15 @@ impl Workspace {
         revision: i32,
         song_id: Uuid,
         mut params: Value,
+        simulate_failure: bool,
     ) -> Result<Uuid, GenerationError> {
+        // Replays and batch retries copy the source snapshot. Never inherit
+        // the failure instruction, even if the source was cancelled.
+        if simulate_failure {
+            params["simulate_failure"] = json!(true);
+        } else if let Some(snapshot) = params.as_object_mut() {
+            snapshot.remove("simulate_failure");
+        }
         // Rank enabled music channels, but never contact them in mock mode.
         let route = Channels::music_route(conn).await?;
         let channel = route.as_ref().map(|(r, _)| r.channel_id);

@@ -1,6 +1,5 @@
 import type { RequestApi, ServerTimeSample } from './WorkspaceApi'
 import type { Draft } from './drafts'
-import type { Language } from './language'
 import type { DraftReuse } from './reuse'
 
 type Progress = {
@@ -167,7 +166,12 @@ export const generationHistoryCopy = {
     retry: 'Retry history',
     retryNeedsHistory: 'Batch retry is unavailable. “Retry history” only reloads records and never submits jobs.',
     revision: 'Revision',
-    simulation: 'Simulation',
+    simulation: 'Simulated provider', preview: 'Music preview', generate: 'Generate preview',
+    testTone: 'One-second test tone · 5 credits', simulateFailure: 'Simulate one failure',
+    saveEdits: 'Save your edits to preview the new revision.', submitting: 'Submitting…',
+    loadingAudio: 'Loading audio…', reloadAudio: 'Reload audio',
+    missingVersion: 'The saved version could not be confirmed. Reopen this draft to check.',
+    progress: 'Preview progress', saved: 'V{version} saved · {credits} credits charged',
     parameters: 'Captured parameters',
     replay: 'Replay parameters',
     replaying: 'Replaying…',
@@ -224,7 +228,12 @@ export const generationHistoryCopy = {
     retry: '重试读取历史',
     retryNeedsHistory: '批量重试暂不可用。「重试读取历史」只会重新读取记录，不会提交任务。',
     revision: '修订',
-    simulation: '模拟生成',
+    simulation: '模拟供应商', preview: '音乐试听', generate: '生成试听',
+    testTone: '一秒测试音 · 5 积分', simulateFailure: '模拟失败一次',
+    saveEdits: '请先保存修改，再为新修订生成试听。', submitting: '正在提交…',
+    loadingAudio: '正在加载音频…', reloadAudio: '重新加载音频',
+    missingVersion: '无法确认保存的版本。请重新打开草稿核对。',
+    progress: '试听生成进度', saved: '已保存 V{version} · 已扣 {credits} 积分',
     parameters: '已保存参数',
     replay: '按参数复刻',
     replaying: '正在复刻…',
@@ -281,7 +290,12 @@ export const generationHistoryCopy = {
     retry: '重試讀取歷史',
     retryNeedsHistory: '批次重試暫不可用。「重試讀取歷史」只會重新讀取紀錄，不會提交任務。',
     revision: '修訂',
-    simulation: '模擬生成',
+    simulation: '模擬供應商', preview: '音樂試聽', generate: '生成試聽',
+    testTone: '一秒測試音 · 5 點積分', simulateFailure: '模擬失敗一次',
+    saveEdits: '請先儲存修改，再為新修訂生成試聽。', submitting: '正在提交…',
+    loadingAudio: '正在載入音訊…', reloadAudio: '重新載入音訊',
+    missingVersion: '無法確認儲存的版本。請重新開啟草稿核對。',
+    progress: '試聽生成進度', saved: '已儲存 V{version} · 已扣 {credits} 點積分',
     parameters: '已保存參數',
     replay: '按參數復刻',
     replaying: '正在復刻…',
@@ -383,15 +397,21 @@ export function isActive(job?: Progress) {
   return job?.status === 'queued' || job?.status === 'running'
 }
 
+export function savedVersion(job?: Generation) {
+  return job?.status === 'succeeded' && nonNegativeInteger(job.version_number) && job.version_number > 0
+    ? job.version_number : null
+}
+
 // Reconnecting replays earlier attempts. A queued retry follows the running
 // event with the same attempt count. Only a new claim increases that count.
 export function applyProgress(current: Generation, event: Progress | Generation): Generation {
-  if (!isActive(current) || event.attempts < current.attempts ||
+  if (!isActive(current) || !nonNegativeInteger(event.attempts) || event.attempts < current.attempts ||
     (event.attempts === current.attempts && current.status === 'queued' && current.attempts > 0 &&
       event.status === 'running')) return current
   if ('id' in event) {
     // A poll that started before a move can arrive after its response.
-    if (event.id !== current.id || event.queue_version < current.queue_version) return current
+    if (event.id !== current.id || event.revision !== current.revision ||
+      event.queue_version < current.queue_version || (event.status === 'succeeded' && !savedVersion(event))) return current
     return event
   }
   if (current.status === event.status && current.attempts === event.attempts) return current
@@ -399,22 +419,27 @@ export function applyProgress(current: Generation, event: Progress | Generation)
   return { ...current, status, attempts, error_code, queue_position: null, estimated_wait_seconds: null }
 }
 
+// Check identity and ordering fields before a snapshot can advance the queue.
+export function isGenerationSnapshot(value: unknown): value is Generation {
+  const item = value as Partial<Generation> | null
+  return !!item && typeof item.id === 'string' && /^[a-z0-9_-]+$/i.test(item.id) &&
+    nonNegativeInteger(item.revision) && item.revision > 0 &&
+    nonNegativeInteger(item.attempts) && nonNegativeInteger(item.queue_version) &&
+    typeof item.status === 'string' && ['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(item.status)
+}
+
 export function isGenerationHistory(value: unknown): value is GenerationHistory[] {
-  return Array.isArray(value) && value.every(item => item && typeof item === 'object' &&
-    typeof item.id === 'string' && /^[a-z0-9_-]+$/i.test(item.id) &&
-    Number.isSafeInteger(item.revision) && item.revision > 0 &&
-    Number.isSafeInteger(item.attempts) && item.attempts >= 0 &&
-    nonNegativeInteger(item.queue_version) &&
+  return Array.isArray(value) && value.every((item: GenerationHistory) => isGenerationSnapshot(item) &&
     typeof item.created_at === 'string' && Number.isFinite(Date.parse(item.created_at)) &&
     item.params && typeof item.params === 'object' && !Array.isArray(item.params) &&
-    !Object.hasOwn(item.params, 'sections') &&
-    ['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(item.status)) &&
+    !Object.hasOwn(item.params, 'sections')) &&
     new Set(value.map(item => item.id)).size === value.length
 }
 
 export const providerCopy = {
   en: {
-    simulation: 'Simulation mode',
+    simulation: generationHistoryCopy.en.simulation,
+    simulated_failure: 'Simulated failure. Retry to generate a test tone.',
     no_route: 'No music channel is available.',
     missing_key: 'No provider key is configured.',
     invalid_config: 'The music channel configuration is invalid.',
@@ -433,7 +458,8 @@ export const providerCopy = {
     invalid_output: 'The provider returned an invalid preview.',
   },
   zh: {
-    simulation: '模拟模式',
+    simulation: generationHistoryCopy.zh.simulation,
+    simulated_failure: '模拟失败。可重试生成测试音。',
     no_route: '暂无可用的音乐渠道。',
     missing_key: '未配置供应商密钥。',
     invalid_config: '音乐渠道配置无效。',
@@ -451,6 +477,26 @@ export const providerCopy = {
     cost_overflow: '生成费用超出支持范围。',
     invalid_output: '供应商返回的试听结果无效。',
   },
+  'zh-Hant': {
+    simulation: generationHistoryCopy['zh-Hant'].simulation,
+    simulated_failure: '模擬失敗。可重試生成測試音。',
+    no_route: '目前沒有可用的音樂渠道。',
+    missing_key: '未設定供應商金鑰。',
+    invalid_config: '音樂渠道設定無效。',
+    offline: '目前未啟用真實生成。',
+    provider_auth: '供應商驗證失敗。',
+    provider_rate_limited: '已達供應商請求頻率上限。',
+    provider_timeout: '供應商回應逾時。',
+    provider_unavailable: '供應商服務暫時無法使用。',
+    provider_pending: '供應商尚未完成生成。',
+    invalid_input: '生成請求參數無效。',
+    unsupported_kind: '暫不支援此任務類型。',
+    lease_expired: '任務執行逾時。',
+    attempts_exhausted: '已達重試次數上限。',
+    artifact_unavailable: '無法儲存試聽音訊。',
+    cost_overflow: '生成費用超出支援範圍。',
+    invalid_output: '供應商傳回的試聽結果無效。',
+  },
 } as const
 
 export const generationCopy = {
@@ -462,9 +508,13 @@ export const generationCopy = {
     fusion: '融合草稿',
     sources: '来源',
   },
+  'zh-Hant': {
+    fusion: '融合草稿',
+    sources: '來源',
+  },
 } as const
 
-export function fusionGenerationLabel(reuse: DraftReuse | null | undefined, lang: Language = 'en') {
+export function fusionGenerationLabel(reuse: DraftReuse | null | undefined, lang: GenerationHistoryLanguage = 'en') {
   if (!reuse?.genes || !reuse.fusion) return ''
   const copy = generationCopy[lang]
   return `${copy.fusion} · ${copy.sources} V${reuse.genes.version_number} + V${reuse.fusion.source.version_number}`
@@ -482,7 +532,7 @@ function isJobError(code: string): code is Exclude<keyof typeof providerCopy.en,
 }
 
 // Only render known codes. Old S10a jobs have no reason and are simulations.
-export function previewNotice(job?: Pick<Generation, 'mock' | 'mock_reason' | 'error_code'>, lang: Language = 'en') {
+export function previewNotice(job?: Pick<Generation, 'mock' | 'mock_reason' | 'error_code'>, lang: GenerationHistoryLanguage = 'en') {
   const copy = providerCopy[lang]
   const reason = job?.mock_reason
   const error = job?.error_code
@@ -493,10 +543,11 @@ export function previewNotice(job?: Pick<Generation, 'mock' | 'mock_reason' | 'e
   }
 }
 
-export function generationPayload(draft: Pick<Draft, 'id' | 'revision'>, previous?: Generation) {
+export function generationPayload(draft: Pick<Draft, 'id' | 'revision'>, previous?: Generation, simulateFailure = false) {
   return {
     draft_id: draft.id,
     revision: draft.revision,
+    ...(!previous && simulateFailure ? { simulate_failure: true } : {}),
     ...(previous?.status === 'failed' || previous?.status === 'cancelled' ? { retry_of: previous.id } : {}),
   }
 }
@@ -506,7 +557,7 @@ export function generationPayload(draft: Pick<Draft, 'id' | 'revision'>, previou
 export async function followGeneration(
   api: RequestApi, id: string, signal: AbortSignal, progress: (event: Progress) => void,
 ) {
-  const stream = await api<ReadableStream<Uint8Array>>(`/api/jobs/${id}/events`, {
+  const stream = await api<ReadableStream<BufferSource>>(`/api/jobs/${id}/events`, {
     signal, responseType: 'stream',
   })
   const reader = stream.pipeThrough(new TextDecoderStream()).getReader()
@@ -525,7 +576,13 @@ export async function followGeneration(
         const event = JSON.parse(line.slice(5))
         if (event.job_id !== id) continue
         if (event.status === 'succeeded' || event.status === 'failed' || event.status === 'cancelled') {
-          return api<Generation>(`/api/generations/${id}`, { signal })
+          return api<Generation>(`/api/generations/${id}`, { signal }).then(detail => {
+            if (detail.id !== id || detail.status !== event.status ||
+              !nonNegativeInteger(event.attempts) || detail.attempts !== event.attempts) {
+              throw new TypeError('Generation detail does not match the terminal event')
+            }
+            return detail
+          })
         }
         if (event.status === 'queued' || event.status === 'running') progress(event)
       }

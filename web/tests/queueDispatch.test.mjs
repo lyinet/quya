@@ -2,12 +2,20 @@
 // SQLite cannot check PostgreSQL row locks, transactions or SQLx decoding.
 // The Rust integration tests cover those paths with a disposable PostgreSQL DB.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { URL } from 'node:url'
 
-const server = path => readFileSync(new URL('../../server/' + path, import.meta.url), 'utf8')
+const server = path => {
+  const candidates = [
+    new URL('../../server/' + path, import.meta.url),
+    new URL('../../../server/' + path, import.meta.url),
+  ]
+  const source = candidates.find(candidate => existsSync(candidate))
+  assert.ok(source, `missing server source for ${path}`)
+  return readFileSync(source, 'utf8')
+}
 const generations = server('src/generations.rs')
 const worker = server('src/jobs.rs').split('pub async fn run_once')[1]
 const migration = server('migrations/0017_generation_queue_pause.sql')

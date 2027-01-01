@@ -242,6 +242,15 @@ pub struct Worker<P, S = LocalArtifacts> {
     db: PgPool,
     provider: P,
     store: S,
+    preview_delay: Duration,
+}
+
+impl<S: ArtifactStore> Worker<crate::providers::MockProvider, S> {
+    /// Give the local preview a visible running stage in the interactive server.
+    pub fn with_simulated_progress(mut self) -> Self {
+        self.preview_delay = Duration::from_secs(1);
+        self
+    }
 }
 
 impl<P: LlmProvider + MusicProvider + ImageProvider> Worker<P> {
@@ -256,6 +265,7 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
             db,
             provider,
             store,
+            preview_delay: Duration::ZERO,
         }
     }
 
@@ -292,6 +302,11 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
     }
 
     async fn execute(&self, job: &QueueJob) -> Action {
+        // The claim and running event have committed. Hold no queue locks
+        // while simulating work. The ordinary lease still guards completion.
+        if job.kind == "music" && job.freeze_id.is_some() && !self.preview_delay.is_zero() {
+            sleep(self.preview_delay).await;
+        }
         let call = generate(&self.provider, job, &self.store);
         match timeout(PROVIDER_TIMEOUT, call).await {
             Ok(Ok(output)) => Action::Complete(output),
@@ -450,7 +465,8 @@ mod tests {
     fn preview_errors_share_the_queue_budget_and_do_not_charge() {
         use ProviderError::*;
         for (error, delays) in [
-            (Authentication, &[0][..]),
+            (SimulatedFailure, &[0][..]),
+            (Authentication, &[0]),
             (InvalidInput, &[0]),
             (InvalidOutput, &[0]),
             (RateLimited, &[1, 2, 0]),

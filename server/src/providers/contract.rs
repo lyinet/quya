@@ -16,6 +16,7 @@ pub struct Media {
 /// Never put raw upstream messages, request bodies or credentials in a job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderError {
+    SimulatedFailure,
     InvalidInput,
     InvalidOutput,
     Authentication,
@@ -42,6 +43,7 @@ impl ProviderError {
 
     pub fn code(self) -> &'static str {
         match self {
+            Self::SimulatedFailure => "simulated_failure",
             Self::InvalidInput => "invalid_input",
             Self::InvalidOutput => "invalid_output",
             Self::Authentication => "provider_auth",
@@ -258,6 +260,13 @@ mod tests {
             let plan = PreviewPlan::offline(Some(("demo", present)));
             assert_eq!((plan.route_model, plan.mock_reason), ("demo", reason));
         }
+    }
+
+    #[test]
+    fn simulated_failure_waits_for_an_explicit_retry() {
+        let error = ProviderError::SimulatedFailure;
+        assert_eq!(error.code(), "simulated_failure");
+        assert!(!error.retryable());
     }
 
     #[test]

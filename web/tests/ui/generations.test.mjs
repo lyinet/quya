@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { act, GenerationPanel, h, mount, useWorkspaceApi } from './render.mjs'
+import { act, DraftEditor, GenerationPanel, h, mount, useWorkspaceApi } from './render.mjs'
 
 const base = '/api/generations'
 const queuePath = base + '/queue'
@@ -60,11 +60,27 @@ function setup(t, initial, options = {}) {
         cancel() { signal.removeEventListener('abort', close) },
       })
     }
+    if (options.tree && path === '/api/songs/song/version-tree?limit=100&offset=0') {
+      state.treeReads = (state.treeReads ?? 0) + 1
+      return structuredClone(state.nodes)
+    }
+    if (options.tree && path.endsWith('/audio')) {
+      state.audioReads = (state.audioReads ?? 0) + 1
+      state.audio = path
+      return new globalThis.Blob(['synthetic'], { type: 'audio/wav' })
+    }
+    if (state.detail) return state.detail(path, signal)
     const detail = state.rows.find(item => path === base + '/' + item.id)
     assert.ok(detail, 'Unexpected detail request ' + path)
     return structuredClone(detail)
   }
-  const render = () => view.render(h(GenerationPanel, {
+  const render = () => options.tree ? view.render(h(DraftEditor, {
+    api, navigate: assert.fail, draft: {
+      ...draft, generation_id: null, version_id: 'original', version_number: 1,
+      song_title: 'Synthetic song', project_name: 'Synthetic project', direction: { title: 'Orbit', genre: 'folk' },
+      sections: [{ kind: 'verse', text: 'Test line' }], reuse: null,
+    },
+  })) : view.render(h(GenerationPanel, {
     api, draft: options.noPreview ? { ...draft, generation_id: null } : draft,
     dirty: !!options.dirty, onVersion: version => state.versions.push(version),
   }))
@@ -760,7 +776,7 @@ test('queue overview uses only accepted HTTP dates and replaces a different tab�
     const api = useWorkspaceApi({ session: {}, setSession: assert.fail })
     return h(GenerationPanel, { api, draft: { ...draft, generation_id: null }, dirty: false, onVersion: assert.fail })
   }
-  const revisit = () => act(async () => document.emit('visibilitychange'))
+  const revisit = () => act(async () => globalThis.document.emit('visibilitychange'))
   await render(h(Workspace))
   assert.match(overview(container).textContent, /1 min 30 s left/)
   snapshot = { ...snapshot, queue_version: 9 }
@@ -2117,4 +2133,432 @@ test('a history refresh error keeps the queue usable and a manual refresh reconc
   assert.doesNotMatch(container.textContent, /生成历史读取失败|取消排队|排队位置/)
   assert.match(container.textContent, /已取消，5 积分已退回/)
   assert.deepEqual(state.posts, [])
+})
+
+test('simulated provider submits a saved draft and publishes the committed child to the real version list', async t => {
+  const { render, container, click, state, language } = setup(t, [], { tree: true })
+  const original = { id: 'original', version_number: 1, parent_version_id: null, is_draft: true,
+    status: null, mock: null, favorite: false, is_release: false, rating: null, created_at: '2030-01-01T00:00:00Z' }
+  state.nodes = [original]
+  await render()
+  const reads = state.treeReads
+  const stage = () => container.findAll('PROGRESS')[0]
+  assert.match(container.textContent, /Simulated provider/)
+  assert.equal(stage(), undefined)
+  state.respond = () => {
+    state.rows = [{ ...job('test', 'queued'), mock_reason: 'missing_key' }]
+    return state.rows[0]
+  }
+  await click('Generate preview')
+  assert.deepEqual(state.posts, [[base, { draft_id: 'draft', revision: 2 }]])
+  assert.match(container.textContent, /Simulated provider · No provider key is configured/)
+  assert.equal(stage().getAttribute('value'), '1')
+  assert.equal(stage().getAttribute('max'), '3')
+  const stream = state.streams.at(-1)
+  state.rows = [{ ...job('test', 'running'), mock_reason: 'missing_key', queue_version: 2 }]
+  await act(async () => stream.send({ job_id: 'test', status: 'running', attempts: 1 }))
+  assert.equal(stage().getAttribute('value'), '2')
+  assert.equal(state.treeReads, reads)
+  for (const [lang, label, reason] of [
+    ['zh', '模拟供应商', '未配置供应商密钥。'],
+    ['zh-Hant', '模擬供應商', '未設定供應商金鑰。'],
+    ['en', 'Simulated provider', 'No provider key is configured.'],
+  ]) {
+    await language(lang)
+    assert.ok(container.textContent.includes(label + ' · ' + reason))
+    assert.ok(container.findAll('ARTICLE')[0].textContent.includes(label))
+  }
+  assert.equal(state.streams.at(-1), stream)
+  state.nodes.push({ ...original, id: 'child', version_number: 2, parent_version_id: 'original',
+    status: 'succeeded', is_draft: false, mock: true, change_summary: 'Synthetic child' })
+  state.rows = [{ ...state.rows[0], status: 'succeeded', version_number: 2, version_id: 'child',
+    cost_credits: 5, audio_url: '/api/generations/test/audio' }]
+  await act(async () => stream.send({ job_id: 'test', status: 'succeeded', attempts: 1 }))
+  assert.equal(stage().getAttribute('value'), '3')
+  assert.equal(state.treeReads, reads + 1)
+  assert.match(container.textContent, /V2 saved · 5 credits charged/)
+  assert.match(container.findAll('LI').find(row => row.textContent.includes('Synthetic child')).textContent,
+    /V2.*V1.*Succeeded.*Simulated provider/)
+  assert.equal(state.audio, '/api/generations/test/audio')
+  const players = container.findAll('AUDIO')
+  assert.equal(players.length, 1)
+  assert.notEqual(players[0].getAttribute('controls'), null)
+  assert.match(players[0].getAttribute('src'), /^blob:/)
+  await language('zh-Hant')
+  assert.match(container.textContent, /已儲存 V2 · 已扣 5 點積分/)
+  assert.match(container.findAll('LI').find(row => row.textContent.includes('Synthetic child')).textContent,
+    /已完成 · 模擬供應商/)
+  assert.equal(container.findAll('AUDIO')[0].getAttribute('aria-label'), '音樂試聽')
+  assert.equal(state.treeReads, reads + 1)
+})
+
+test('simulated provider failure is one-shot and batch retry tracks only its replacement', async t => {
+  const { render, container, click, state, language, button } = setup(t, [], { noPreview: true })
+  let snapshot = { paused: false, queued_count: 0, failed_count: 0, retryable_count: 0, queue_version: 0 }
+  state.account = () => snapshot
+  await render()
+  await language('zh-Hant')
+  assert.ok(button('模擬失敗一次'))
+  await language('zh')
+  assert.ok(button('模拟失败一次'))
+  await language('en')
+  state.respond = () => {
+    snapshot = { ...snapshot, queued_count: 1, queue_version: 1 }
+    state.rows = [job('first', 'queued')]
+    return state.rows[0]
+  }
+  await click('Simulate one failure')
+  assert.deepEqual(state.posts, [[base, { draft_id: 'draft', revision: 2, simulate_failure: true }]])
+  const first = state.streams.at(-1)
+  snapshot = { ...snapshot, queued_count: 0, queue_version: 2 }
+  state.rows = [{ ...job('first', 'running'), queue_version: 2 }]
+  await act(async () => first.send({ job_id: 'first', status: 'running', attempts: 1 }))
+  state.rows = [{ ...job('first', 'failed'), error_code: 'simulated_failure', queue_version: 3 }]
+  snapshot = { ...snapshot, queue_version: 3, failed_count: 1, retryable_count: 1 }
+  await act(async () => first.send({ job_id: 'first', status: 'failed', attempts: 1 }))
+  assert.deepEqual(state.versions, [])
+  assert.match(container.textContent, /Simulated failure.*credits were returned/)
+  assert.ok(button('Retry generation'))
+  assert.doesNotMatch(container.textContent, /Simulate one failure/)
+  await language('zh-Hant')
+  assert.match(container.textContent, /模擬失敗.*已退回/)
+  state.respond = () => {
+    snapshot = { ...snapshot, queued_count: 1, queue_version: 4, retryable_count: 0 }
+    state.rows = [job('second', 'queued'), ...state.rows].map(row => ({ ...row, queue_version: 4 }))
+    return { retried_count: 1, failed_count: 0, skipped_count: 0, retries: { first: 'second' }, queue_version: 4 }
+  }
+  await language('en')
+  await click('Retry all my failed jobs')
+  assert.deepEqual(state.posts[1], [retryFailedPath, { queue_version: 3 }])
+  assert.equal(first.signal.aborted, true)
+  const second = state.streams.at(-1)
+  assert.equal(second.path, '/api/jobs/second/events')
+  snapshot = { ...snapshot, queued_count: 0, queue_version: 5 }
+  state.rows = [{ ...job('second', 'succeeded'), version_number: 3, cost_credits: 5, queue_version: 5 },
+    { ...state.rows[1], queue_version: 5 }]
+  await act(async () => second.send({ job_id: 'second', status: 'succeeded', attempts: 1 }))
+  assert.deepEqual(state.versions, [3])
+  assert.equal(state.posts.length, 2)
+  assert.match(container.textContent, /V3 saved/)
+})
+
+test('simulated provider ignores stale terminal details after a newer account read and recovers by polling', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, container } = setup(t, [job('current', 'running')])
+  const detail = Promise.withResolvers()
+  await render()
+  state.detail = () => detail.promise
+  await act(async () => state.streams.at(-1).send({ job_id: 'current', status: 'succeeded', attempts: 1 }))
+  state.account = () => ({ queued_count: 0, queue_version: 5 })
+  await act(async () => t.mock.timers.tick(2000))
+  await act(async () => detail.resolve({ ...job('current', 'succeeded'), version_number: 99, queue_version: 2 }))
+  assert.deepEqual(state.versions, [])
+  assert.doesNotMatch(container.textContent, /V99 saved/)
+  state.rows = [{ ...job('current', 'succeeded'), version_number: 6, queue_version: 5 }]
+  await act(async () => t.mock.timers.tick(2000))
+  assert.deepEqual(state.versions, [6])
+})
+
+test('simulated provider cannot submit dirty drafts or describe a non-mock response as simulated', async t => {
+  const dirty = setup(t, [], { noPreview: true, dirty: true })
+  await dirty.render()
+  assert.notEqual(dirty.button('Simulate one failure').getAttribute('disabled'), null)
+  assert.notEqual(dirty.button('Generate preview').getAttribute('disabled'), null)
+  const live = setup(t, [{ ...job('current', 'running'), mock: false, mock_reason: null }])
+  await live.render()
+  assert.doesNotMatch(live.container.textContent, /Simulated provider|Simulate one failure|test tone/)
+  assert.equal(live.container.findAll('PROGRESS').length, 0)
+})
+
+test('simulated provider rechecks a late submit receipt without resubmitting the draft', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, container, click } = setup(t, [], { noPreview: true })
+  let version = 1
+  state.account = () => ({ queued_count: 1, queue_version: version })
+  await render()
+  const receipt = Promise.withResolvers()
+  state.respond = () => receipt.promise
+  await click('Generate preview')
+  version = 5
+  await act(async () => t.mock.timers.tick(2000))
+  const reads = []
+  state.rows = [{ ...job('new', 'succeeded'), version_number: 7, queue_version: 5, cost_credits: 5 }]
+  state.detail = path => { reads.push(path); return state.rows[0] }
+  await act(async () => receipt.resolve({ ...state.rows[0], version_number: 99, queue_version: 2 }))
+  assert.deepEqual(state.versions, [7])
+  assert.deepEqual(reads, [base + '/new'])
+  assert.equal(state.posts.length, 1)
+  assert.doesNotMatch(container.textContent, /V99 saved/)
+})
+
+test('simulated provider rejects unrelated stream details without moving the queue version', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, container } = setup(t, [job('current', 'running')])
+  await render()
+  state.detail = () => ({ ...job('other', 'succeeded'), version_number: 91, queue_version: 100 })
+  await act(async () => state.streams.at(-1).send({ job_id: 'current', status: 'succeeded', attempts: 1 }))
+  assert.deepEqual(state.versions, [])
+  state.rows = [{ ...job('current', 'succeeded'), version_number: 8, queue_version: 2 }]
+  await act(async () => t.mock.timers.tick(2000))
+  assert.deepEqual(state.versions, [8])
+  assert.doesNotMatch(container.textContent, /V91 saved|Retry history/)
+})
+
+test('simulated provider waits for a committed version number before reporting success', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, container } = setup(t, [job('current', 'running')])
+  await render()
+  const stream = state.streams.at(-1)
+  state.detail = () => ({ ...job('current', 'succeeded'), version_number: null, queue_version: 2 })
+  await act(async () => stream.send({ job_id: 'current', status: 'succeeded', attempts: 1 }))
+  assert.deepEqual(state.versions, [])
+  assert.doesNotMatch(container.textContent, /Vnull saved|Completed/)
+  assert.equal(container.findAll('PROGRESS')[0].getAttribute('value'), '2')
+  state.rows = [{ ...job('current', 'succeeded'), version_number: 4, queue_version: 2 }]
+  await act(async () => t.mock.timers.tick(2000))
+  assert.deepEqual(state.versions, [4])
+  assert.match(container.textContent, /V4 saved/)
+})
+
+test('simulated provider rechecks a late retry of an older revision before replacing the preview', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, click, container } = setup(t, [job('current', 'running'), job('old', 'failed', 1)])
+  const receipt = Promise.withResolvers()
+  state.respond = () => receipt.promise
+  await render()
+  await click('Retry generation · Revision 1')
+  state.account = () => ({ queued_count: 0, queue_version: 5 })
+  await act(async () => t.mock.timers.tick(2000))
+  const reads = []
+  state.detail = path => {
+    reads.push(path)
+    return { ...job('retry', 'succeeded', 1), queue_version: 5, version_number: 8, cost_credits: 5 }
+  }
+  state.history = () => new Promise(() => {})
+  await act(async () => receipt.resolve({ ...job('retry', 'queued', 1), queue_version: 2 }))
+  assert.deepEqual(reads, [base + '/retry'])
+  assert.deepEqual(state.posts, [[base + '/old/replay', undefined]])
+  assert.deepEqual(state.versions, [8])
+  assert.match(container.textContent, /Revision 1.*V8 saved/)
+  assert.ok(!state.streams.some(stream => stream.path === '/api/jobs/retry/events'))
+})
+
+test('simulated provider keeps a newer account version while retry history is being refreshed', async t => {
+  const { render, state, container, click } = setup(t, [job('current', 'failed')])
+  state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 1 })
+  await render()
+  state.respond = () => {
+    state.historyError = true
+    state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 0, queue_version: 5 })
+    return { retried_count: 1, failed_count: 0, skipped_count: 0, queue_version: 2, retries: { current: 'new' } }
+  }
+  await click('Retry all my failed jobs')
+  state.historyError = false
+  state.rows = [{ ...job('new', 'succeeded'), queue_version: 3, version_number: 99, cost_credits: 5 },
+    { ...job('current', 'failed'), queue_version: 3 }]
+  await click('Retry history')
+  assert.deepEqual(state.versions, [])
+  assert.match(container.textContent, /Waiting for the new preview/)
+  assert.doesNotMatch(container.textContent, /V99 saved/)
+  state.rows = state.rows.map(row => ({ ...row, queue_version: 5 }))
+  state.rows[0].version_number = 6
+  await click('Retry history')
+  assert.deepEqual(state.versions, [6])
+  assert.equal(state.posts.length, 1)
+})
+
+test('simulated provider keeps polling a running preview after stale history and a late detail', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, container } = setup(t, [job('current', 'running')])
+  await render()
+  const detail = Promise.withResolvers()
+  state.detail = () => detail.promise
+  await act(async () => state.streams.at(-1).send({ job_id: 'current', status: 'succeeded', attempts: 1 }))
+  state.account = () => ({ queued_count: 0, queue_version: 5 })
+  await act(async () => t.mock.timers.tick(2000))
+  await act(async () => detail.resolve({ ...job('current', 'succeeded'), queue_version: 2, version_number: 99 }))
+  await act(async () => t.mock.timers.tick(2000))
+  assert.deepEqual(state.versions, [])
+  assert.match(container.textContent, /Retry history/)
+  state.rows = [{ ...job('current', 'succeeded'), queue_version: 5, version_number: 7, cost_credits: 5 }]
+  await act(async () => t.mock.timers.tick(2000))
+  assert.deepEqual(state.versions, [7])
+  assert.doesNotMatch(container.textContent, /Retry history|Reconnect to progress|V99 saved/)
+  const reads = state.historyReads
+  await act(async () => t.mock.timers.tick(4000))
+  assert.equal(state.historyReads, reads)
+})
+
+test('simulated provider never adopts a queued detail in response to a terminal event', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, container } = setup(t, [job('current', 'running')])
+  await render()
+  state.detail = () => ({ ...job('current', 'queued'), attempts: 1, queue_version: 100 })
+  await act(async () => state.streams.at(-1).send({ job_id: 'current', status: 'failed', attempts: 1 }))
+  assert.equal(container.findAll('PROGRESS')[0].getAttribute('value'), '2')
+  state.rows = [{ ...job('current', 'failed'), queue_version: 2, error_code: 'simulated_failure' }]
+  await act(async () => t.mock.timers.tick(2000))
+  assert.match(container.textContent, /Simulated failure.*credits were returned/)
+  assert.deepEqual(state.versions, [])
+})
+
+test('simulated provider ignores an old attempt even after a new claim on the same stream', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, container } = setup(t, [job('current', 'running')])
+  await render()
+  const stream = state.streams.at(-1)
+  state.rows = [{ ...job('current', 'running'), attempts: 2, queue_version: 3 }]
+  await act(async () => t.mock.timers.tick(2000))
+  assert.equal(state.streams.at(-1), stream)
+  state.detail = () => ({ ...job('current', 'succeeded'), attempts: 1, queue_version: 100, version_number: 99 })
+  await act(async () => stream.send({ job_id: 'current', status: 'succeeded', attempts: 1 }))
+  assert.deepEqual(state.versions, [])
+  state.rows = [{ ...job('current', 'succeeded'), attempts: 2, queue_version: 3, version_number: 6, cost_credits: 5 }]
+  await act(async () => t.mock.timers.tick(2000))
+  assert.deepEqual(state.versions, [6])
+  assert.doesNotMatch(container.textContent, /V99 saved|Retry history/)
+})
+
+test('simulated provider reopens only the saved job and revision before publishing a version', async t => {
+  const { render, state, click, container } = setup(t, [job('current', 'running')])
+  const done = { ...job('current', 'succeeded'), version_number: 99, cost_credits: 5 }
+  state.detail = () => ({ ...done, id: 'other' })
+  await render()
+  assert.deepEqual(state.versions, [])
+  state.detail = () => ({ ...done, revision: 1 })
+  await click('Retry')
+  assert.deepEqual(state.versions, [])
+  state.detail = () => ({ ...done, version_number: 5 })
+  await click('Retry')
+  assert.deepEqual(state.versions, [5])
+  assert.match(container.textContent, /V5 saved/)
+  assert.deepEqual(state.posts, [])
+})
+
+test('simulated provider lets a saved draft switch language, fail once and retry without saving again', async t => {
+  const { render, state, language, click, button, container } = setup(t, [], { tree: true })
+  state.nodes = []
+  await render()
+  await language('zh-Hant')
+  assert.doesNotMatch(container.textContent, /Unsaved changes|請先儲存修改/)
+  assert.notEqual(button('Save draft').getAttribute('disabled'), null)
+  assert.equal(button('生成試聽').getAttribute('disabled'), null)
+  state.respond = () => {
+    state.rows = [{ ...job('once', 'queued'), mock_reason: 'missing_key' }]
+    return state.rows[0]
+  }
+  await click('模擬失敗一次')
+  const first = state.streams.at(-1)
+  state.rows = [{ ...job('once', 'failed'), error_code: 'simulated_failure', queue_version: 3 }]
+  await act(async () => first.send({ job_id: 'once', status: 'failed', attempts: 1 }))
+  assert.match(container.textContent, /模擬失敗.*積分已退回/)
+  await language('zh')
+  state.respond = () => {
+    state.rows = [job('single', 'queued'), ...state.rows].map(row => ({ ...row, queue_version: 4 }))
+    return state.rows[0]
+  }
+  await click('重试生成')
+  assert.deepEqual(state.posts, [
+    [base, { draft_id: draft.id, revision: 2, simulate_failure: true }],
+    [base, { draft_id: draft.id, revision: 2, retry_of: 'once' }],
+  ])
+  assert.equal(state.streams.at(-1).path, '/api/jobs/single/events')
+  assert.equal(first.signal.aborted, true)
+  assert.doesNotMatch(container.textContent, /Unsaved changes|模拟失败一次/)
+})
+
+test('simulated provider keeps draft edit protection when changing the queue schedule or language', async t => {
+  const { render, state, language, container, button } = setup(t, [], { tree: true })
+  state.nodes = []
+  state.account = () => emptyQueue
+  await render()
+  const schedule = container.findAll('SELECT').find(s => s.textContent.includes('In 1 hour'))
+  await act(async () => { schedule.value = 'hour'; schedule.emit('change') })
+  assert.equal(button('Generate preview').getAttribute('disabled'), null)
+  assert.notEqual(button('Save draft').getAttribute('disabled'), null)
+  const kind = container.findAll('SELECT').find(s => s.getAttribute('aria-label') === 'Section type 1')
+  await act(async () => { kind.value = 'chorus'; kind.emit('change') })
+  await language('zh-Hant')
+  assert.match(container.textContent, /Unsaved changes/)
+  assert.notEqual(button('生成試聽').getAttribute('disabled'), null)
+  assert.notEqual(button('模擬失敗一次').getAttribute('disabled'), null)
+  assert.equal(button('Save draft').getAttribute('disabled'), null)
+  assert.deepEqual(state.posts, [])
+})
+
+test('simulated provider reloads an undecodable preview without resubmitting or charging again', async t => {
+  const { render, state, container, click, language, button } = setup(t, [], { tree: true })
+  state.nodes = []
+  await render()
+  state.respond = () => {
+    state.rows = [{ ...job('saved', 'succeeded'), version_number: 2, version_id: 'child',
+      audio_url: base + '/saved/audio', cost_credits: 5 }]
+    return state.rows[0]
+  }
+  await click('Generate preview')
+  const player = container.findAll('AUDIO')[0]
+  const url = player.getAttribute('src')
+  // StrictMode may have started and aborted an initial read on mount.
+  const beforeRetry = state.audioReads
+  const reads = state.treeReads
+  await act(async () => player.emit('error'))
+  assert.ok(button('Reload audio'))
+  await language('zh')
+  assert.ok(button('重新加载音频'))
+  await language('zh-Hant')
+  await click('重新載入音訊')
+  assert.notEqual(container.findAll('AUDIO')[0].getAttribute('src'), url)
+  assert.equal(state.audioReads, beforeRetry + 1)
+  assert.equal(state.audio, base + '/saved/audio')
+  assert.equal(state.treeReads, reads)
+  assert.deepEqual(state.posts, [[base, { draft_id: 'draft', revision: 2 }]])
+  assert.match(container.textContent, /已儲存 V2 · 已扣 5 點積分/)
+})
+
+test('simulated provider keeps a committed result when a running receipt arrives at the same queue version', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, container, click } = setup(t, [], { noPreview: true })
+  const receipt = Promise.withResolvers()
+  state.account = () => ({ queued_count: 1, queue_version: 1 })
+  state.respond = () => receipt.promise
+  await render()
+  await click('Generate preview')
+  // A second tab already started this revision. Completing a running job
+  // does not change its position or increment the shared queue version.
+  const running = { ...job('shared', 'running'), queue_version: 2 }
+  state.account = () => ({ queued_count: 0, queue_version: 2 })
+  state.rows = [running]
+  await act(async () => t.mock.timers.tick(2000))
+  state.rows = [{ ...running, status: 'succeeded', version_number: 6, cost_credits: 5 }]
+  await act(async () => t.mock.timers.tick(2000))
+  assert.deepEqual(state.versions, [6])
+  state.history = () => new Promise(() => {})
+  await act(async () => receipt.resolve(running))
+  assert.match(container.textContent, /V6 saved/)
+  assert.equal(container.findAll('PROGRESS')[0].getAttribute('value'), '3')
+  assert.deepEqual(state.streams, [])
+  assert.deepEqual(state.versions, [6])
+  assert.equal(state.posts.length, 1)
+})
+
+test('simulated provider ignores an obsolete attempt of a batch retry on a different revision', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { render, state, container, click } = setup(t, [job('old', 'failed', 1)], { noPreview: true })
+  state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 1, queue_version: 1 })
+  await render()
+  state.respond = () => {
+    state.rows = [{ ...job('next', 'running', 1), attempts: 2, queue_version: 5 },
+      { ...job('old', 'failed', 1), queue_version: 5 }]
+    state.account = () => ({ queued_count: 0, failed_count: 1, retryable_count: 0, queue_version: 5 })
+    return { retried_count: 1, failed_count: 0, skipped_count: 0, queue_version: 2, retries: { old: 'next' } }
+  }
+  await click('Retry all my failed jobs')
+  state.rows[0] = { ...state.rows[0], status: 'succeeded', version_number: 99, attempts: 1 }
+  await act(async () => t.mock.timers.tick(2000))
+  assert.deepEqual(state.versions, [])
+  assert.match(container.textContent, /Generating/)
+  state.rows[0] = { ...state.rows[0], version_number: 7, attempts: 2 }
+  await click('Retry history')
+  assert.deepEqual(state.versions, [7])
+  assert.equal(state.posts.length, 1)
 })

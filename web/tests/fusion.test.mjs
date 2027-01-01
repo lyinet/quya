@@ -239,7 +239,7 @@ test('reopening after an edit shows both references and field choices offline, t
   assert.deepEqual(fieldSources(genes, fusion, 'en').map(item => item.source), ['V3', 'V2', 'V3 + V2', 'V3', 'V2'])
   assert.deepEqual(fieldSources(genes, fusion, 'zh')[2], { label: '乐器', source: 'V3 + V2' })
   assert.deepEqual(generationPayload(draft), { draft_id: 'child', revision: 2 })
-  assert.match(previewNotice({ mock: true, mock_reason: 'missing_key' }).mode, /Simulation mode/)
+  assert.match(previewNotice({ mock: true, mock_reason: 'missing_key' }).mode, /Simulated provider · No provider key is configured/)
 })
 
 test('all fusion controls, field names and errors default to English and include Simplified Chinese', () => {

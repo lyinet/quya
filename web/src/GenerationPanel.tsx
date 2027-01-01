@@ -1,4 +1,4 @@
-import { useContext, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { AudioPreview } from './AudioPreview'
 import { Load, useAction } from './WorkspaceApi'
 import type { RequestApi, ServerTimeSample } from './WorkspaceApi'
@@ -6,30 +6,37 @@ import type { Draft } from './drafts'
 import {
   applyProgress, cancelAllQueuedPath, cancelGenerationPath, createQueueClock, followGeneration, fusionGenerationLabel,
   generationHistoryCopy, generationHistoryLanguages, generationHistoryStatus, generationPayload,
-  generationQueuePath, hasQueuePosition, isActive, isGenerationHistory, isGenerationQueue, isQueueCancellation,
-  isQueuePause, isQueueRetry, localResumeTime, previewNotice, queueHint, queuePausePath, reorderGenerationPath,
-  replayGenerationPath, resumeCountdown, retryFailedPath,
+  generationQueuePath, hasQueuePosition, isActive, isGenerationHistory, isGenerationQueue, isGenerationSnapshot,
+  isQueueCancellation, isQueuePause, isQueueRetry, localResumeTime, previewNotice, queueHint, queuePausePath,
+  reorderGenerationPath, replayGenerationPath, resumeCountdown, retryFailedPath, savedVersion,
 } from './generations'
 import type {
   Generation, GenerationHistory, GenerationHistoryLanguage, GenerationQueue, QueueCancellation, QueuePause, QueueRetry,
 } from './generations'
 import { Locale, useText } from './locale'
 
-type Props = { api: RequestApi, draft: Draft, dirty: boolean, onVersion: (number: number) => void }
+type Props = {
+  api: RequestApi, draft: Draft, dirty: boolean, onVersion: (number: number) => void
+  language?: [GenerationHistoryLanguage | undefined, (lang: GenerationHistoryLanguage) => void]
+}
 
 export function GenerationPanel(props: Props) {
   const t = useText()
-  const id = props.draft.generation_id
+  const { generation_id: id, revision } = props.draft
+  const matchesDraft = useCallback((value: unknown): value is Generation =>
+    isGenerationSnapshot(value) && value.id === id && value.revision === revision, [id, revision])
   if (!id) return <Preview {...props} />
   return (
-    <Load<Generation> api={props.api} url={`/api/generations/${id}`} loading={t('Loading preview…', '正在读取试听…')}>
+    <Load<Generation> key={id} api={props.api} url={`/api/generations/${id}`} validate={matchesDraft}
+      loading={t('Loading preview…', '正在读取试听…')}>
       {job => <Preview {...props} initial={job} />}
     </Load>
   )
 }
 
 type PriorityAction = 'up' | 'down' | 'top'
-type Command = { id: string, kind: 'cancel' | 'retry' | 'replay' }
+type Command = { id: string, kind: 'cancel' }
+  | { id: string, kind: 'retry' | 'replay', revision: number }
   | { id: string, kind: PriorityAction, queueVersion: number }
 
 // A job's SSE stream has no events when another job leaves the queue. Refresh
@@ -39,10 +46,12 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
   onProgress: (item: Generation, replacing: boolean) => void,
   onVersion: Props['onVersion']) {
   const [history, setHistory] = useState<GenerationHistory[]>()
+  const lastHistory = useRef<GenerationHistory[]>([])
   const [account, setAccount] = useState<GenerationQueue>()
   const [accountFailed, setAccountFailed] = useState(false)
   const [clock] = useState(createQueueClock)
   const [resumeDue, setResumeDue] = useState<number>()
+  const previewActive = isActive(job)
   const [queueVersion, setQueueVersion] = useState(job?.queue_version ?? 0)
   // The account GET can finish before React commits the history update.
   const latestVersion = useRef(queueVersion)
@@ -53,7 +62,7 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
   const [attempt, setAttempt] = useState(0)
   const load = useEffectEvent((signal: AbortSignal) =>
     api<GenerationHistory[]>(`/api/songs/${songId}/generations`, { signal }))
-  function observeVersion(version: number, priority = false) {
+  const observeVersion = useCallback((version: number, priority = false) => {
     if (!Number.isSafeInteger(version) || version < latestVersion.current) return false
     if (priority) priorityVersion.current = version
     if (version > latestVersion.current) {
@@ -61,8 +70,8 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
       setQueueVersion(version)
     }
     return true
-  }
-  function reconcileQueue(next: GenerationQueue, serverTime?: ServerTimeSample) {
+  }, [])
+  const reconcileQueue = useCallback((next: GenerationQueue, serverTime?: ServerTimeSample) => {
     const previous = lastQueueSnapshot.current
     // A version identifies a single pause state and deadline. Keep the version
     // after resume too, so a stale GET cannot bring back an expired timer.
@@ -77,7 +86,7 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
     setResumeDue(due !== undefined && due > performance.now() ? due : undefined)
     lastQueueSnapshot.current = next
     return next
-  }
+  }, [clock, observeVersion])
   const loadAccount = useEffectEvent((signal: AbortSignal, onServerTime: (sample: ServerTimeSample) => void) =>
     api<unknown>(generationQueuePath, { signal, onServerTime }))
   // Different drafts can share the same revision number. Only switch to the
@@ -88,10 +97,17 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
     // A refresh can clear the account counts. A successful move still
     // confirms a rank and version even when the preview is a different job.
     const refreshing = !account && lastQueueSnapshot.current
-    const minimum = refreshing ? priorityVersion.current : latestVersion.current
     const previous = new Map(history?.map(item => [item.id, item]))
-    if (items.some(item => item.queue_version < minimum ||
-      (item.status === 'queued' && item.queue_version < (previous.get(item.id)?.queue_version ?? 0)))) {
+    if (items.some(item => {
+      const prior = previous.get(item.id)
+      if (item.status === 'queued' && prior && item.queue_version < prior.queue_version) return true
+      // Refresh may clear the counts after a conflict, but an older snapshot
+      // cannot finish a preview or reopen a terminal job.
+      if (prior && (item.revision !== prior.revision || item.attempts < prior.attempts ||
+        (!isActive(prior) && item.status !== prior.status))) return true
+      const finishing = !isActive(item) && (isActive(prior) || (item.id === job?.id && isActive(job)))
+      return item.queue_version < (refreshing && !finishing ? priorityVersion.current : latestVersion.current)
+    })) {
       throw new TypeError('Stale generation history')
     }
     const newIds = new Set<string>()
@@ -103,22 +119,28 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
         // A known local source can disappear from an incomplete refresh.
         if (!source && !next && job?.id !== id && !previous.has(id)) continue // Another song.
         // Only refreshed history can confirm the failure, even if the preview stream lags.
-        if (source?.status !== 'failed' || !next || next.queue_version < receipt.queue_version ||
-          source.revision !== next.revision) {
+        if (source?.status !== 'failed' || !next || source.revision !== next.revision ||
+          next.queue_version < Math.max(receipt.queue_version, latestVersion.current)) {
           throw new TypeError('History does not match the retry receipt')
         }
         newIds.add(nextId)
       }
     }
+    const current = items.find(item => item.id === (replacement ?? job?.id))
+    if (current && (current.revision !== job?.revision ||
+      (!replacement && !isActive(current) && current.attempts < job.attempts) ||
+      (current.status === 'succeeded' && !savedVersion(current) && (replacement || isActive(job))))) {
+      throw new TypeError('Unconfirmed generation history')
+    }
     for (const item of items) observeVersion(item.queue_version)
     setFailed(false)
+    lastHistory.current = items
     setHistory(items)
-    const current = items.find(item => item.id === (replacement ?? job?.id))
     if (current && (replacement || isActive(job))) onProgress(current, !!replacement)
     // A new retry can finish before the first poll, without an active row
     // in the previous history. Notify once, leaving the open preview to SSE.
     const finished = items.find(item => {
-      if (item.id === current?.id || item.status !== 'succeeded') return false
+      if (item.id === current?.id || !savedVersion(item)) return false
       const prior = previous.get(item.id)
       return prior ? isActive(prior) : newIds.has(item.id)
     })
@@ -200,7 +222,9 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
       // Poll an expired pause even with no jobs. Before stopping, check
       // whether pending history overtook the account with a newer version.
       const versionAtRead = latestVersion.current
-      if (accountActive || resumeDueNow() || await historyActive || latestVersion.current > versionAtRead) {
+      // Running previews no longer count as queued. Keep their fallback poll
+      // alive across transient errors even if the event stream has closed.
+      if (previewActive || accountActive || resumeDueNow() || await historyActive || latestVersion.current > versionAtRead) {
         if (!signal.aborted) timer = setTimeout(poll, 2000)
       }
     }
@@ -209,7 +233,7 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
       controller.abort()
       clearTimeout(timer)
     }
-  }, [songId, job?.id, job?.status, attempt, awaitingReceipt, clock])
+  }, [songId, job?.id, job?.status, previewActive, attempt, awaitingReceipt, clock, reconcileQueue])
 
   function reread() {
     polling.current?.abort()
@@ -245,21 +269,30 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
       if (due === clock.deadline(lastQueueSnapshot.current?.resume_at)) reread()
     },
     isCurrentVersion: (version: number) => version === latestVersion.current,
+    isStaleVersion: (version: number) => version < latestVersion.current,
+    // Running → succeeded leaves the queue version unchanged. A delayed
+    // submission can resolve after history has already published its child.
+    reconcileReceipt(next: Generation) {
+      const known = lastHistory.current.find(row => row.id === next.id)
+      if (!known || known.queue_version !== next.queue_version) return next
+      if (known.revision !== next.revision) throw new TypeError('Unrelated generation history')
+      return applyProgress(known, next)
+    },
     historyReady: history !== undefined && !failed,
     interruptPoll: () => polling.current?.abort(),
   }
 }
 
-function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: Generation }) {
-  const t = useText()
+function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { initial?: Generation }) {
   const locale = useContext(Locale)
-  const [selected, setSelected] = useState<GenerationHistoryLanguage>()
+  const localLanguage = useState<GenerationHistoryLanguage>()
+  const [selected, setSelected] = language ?? localLanguage
   const lang = selected ?? locale
   const copy = generationHistoryCopy[lang]
-  const fusionLabel = fusionGenerationLabel(draft.reuse, locale)
+  const fusionLabel = fusionGenerationLabel(draft.reuse, lang)
   const [job, setJob] = useState(initial)
   const [fromHistory, setFromHistory] = useState(false)
-  const notice = previewNotice(job, locale)
+  const notice = previewNotice(job, lang)
   const [disconnected, setDisconnected] = useState<string>()
   const [connection, setConnection] = useState(0)
   const [command, setCommand] = useState<Command | 'cancelAll' | 'retryAll' | 'pause'>()
@@ -272,43 +305,80 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
   const active = job && isActive(job) ? job.id : null
   const retryingAll = busy && command === 'retryAll'
   const changingPause = busy && command === 'pause'
+  const notifiedVersion = useRef<number | null>(null)
+  const notifyVersion = useCallback((version: number) => {
+    if (notifiedVersion.current === version) return
+    notifiedVersion.current = version
+    onVersion(version)
+  }, [onVersion])
   const queue = useSongQueue(api, draft.song_id, job, retrySummary, retryingAll || changingPause, (item, replacing) => {
     setJob(prev => replacing ? item : prev && applyProgress(prev, item))
-  }, onVersion)
+  }, notifyVersion)
 
   // On reopen, the first job detail can already be newer than the tree.
-  const completed = job?.status === 'succeeded' ? job.version_number : null
+  const completed = savedVersion(job)
   useEffect(() => {
-    if (completed !== null) onVersion(completed)
-  }, [completed, onVersion])
+    if (completed !== null) notifyVersion(completed)
+  }, [completed, notifyVersion])
   const watch = useEffectEvent((id: string, signal: AbortSignal) =>
     followGeneration(api, id, signal, progress => {
       if (!signal.aborted) setJob(prev => prev?.id === id ? applyProgress(prev, progress) : prev)
-    }).then(final => {
-      if (signal.aborted) return
-      queue.observeVersion(final.queue_version)
-      setJob(prev => prev && applyProgress(prev, final))
     }))
+  // A stream can span multiple attempts. Compare against the latest render
+  // before a late detail can raise the queue version and block the next poll.
+  const receiveFinal = useEffectEvent((final: Generation) => {
+    if (final.id !== job?.id || final.revision !== job.revision || final.attempts < job.attempts ||
+      (final.status === 'succeeded' && !savedVersion(final)) || !queue.observeVersion(final.queue_version)) {
+      throw new TypeError('Unconfirmed generation detail')
+    }
+    setJob(prev => prev && applyProgress(prev, final))
+  })
   useEffect(() => {
     if (!active) return
     const controller = new AbortController()
     const { signal } = controller
-    watch(active, signal).catch(() => {
+    watch(active, signal).then(final => {
+      if (!signal.aborted) receiveFinal(final)
+    }).catch(() => {
       if (!signal.aborted) setDisconnected(active)
     })
     return () => controller.abort()
   }, [active, connection])
 
-  function submit() {
+  // Both draft submission and replay can be overtaken by an account read.
+  // Recheck the accepted ID once, never repeat the POST or change revisions.
+  async function confirmReceipt(receipt: Generation, revision: number, signal: AbortSignal) {
+    signal.throwIfAborted()
+    if (!isGenerationSnapshot(receipt) || receipt.revision !== revision) {
+      throw new TypeError('Invalid generation receipt')
+    }
+    if (!queue.isStaleVersion(receipt.queue_version)) return receipt
+    const detail = await api<Generation>(`/api/generations/${receipt.id}`, { signal })
+    if (detail.id !== receipt.id || detail.revision !== revision) {
+      throw new TypeError('Unrelated generation detail')
+    }
+    return detail
+  }
+
+  function acceptPreview(next: Generation) {
+    if (!isGenerationSnapshot(next) || (next.status === 'succeeded' && !savedVersion(next)) ||
+      !queue.observeVersion(next.queue_version)) {
+      queue.refresh()
+      throw new TypeError('Unconfirmed generation receipt')
+    }
+    setJob(queue.reconcileReceipt(next))
+  }
+
+  function submit(simulateFailure = false) {
     // A replay can belong to an older revision or another draft of this song.
-    if (fromHistory && job) return execute({ id: job.id, kind: 'retry' })
+    if (fromHistory && job) return execute({ id: job.id, revision: job.revision, kind: 'retry' })
     setCommand(undefined)
-    void run(signal => api<Generation>('/api/generations', {
-      method: 'POST', signal, body: JSON.stringify(generationPayload(draft, job)),
-    }), next => {
-      queue.observeVersion(next.queue_version)
-      setJob(next)
-    })
+    void run(async signal => {
+      const receipt = await api<Generation>('/api/generations', {
+        method: 'POST', signal, body: JSON.stringify(generationPayload(draft, job, simulateFailure)),
+      })
+      return confirmReceipt(receipt, draft.revision, signal)
+    }, acceptPreview)
   }
 
   function execute(action: Command) {
@@ -321,26 +391,28 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
       : priority ? reorderGenerationPath(action.id) : replayGenerationPath(action.id)
     void run(async signal => {
       try {
-        return await api<Generation>(path, {
+        const next = await api<Generation>(path, {
           method: 'POST', signal,
           ...(priority ? {
             body: JSON.stringify({ action: action.kind, queue_version: action.queueVersion }),
           } : {}),
         })
+        if ('revision' in action) return await confirmReceipt(next, action.revision, signal)
+        if (!isGenerationSnapshot(next) || next.id !== action.id) throw new TypeError('Unrelated generation receipt')
+        return next
       } catch (reason) {
         // A claim may have won the race or an HTTP response may have been lost.
         if (!signal.aborted) queue.refresh()
         throw reason
       }
     }, next => {
-      const current = queue.observeVersion(next.queue_version, priority)
-      if (priority && !current) return queue.refresh()
       if (cancel || priority) {
+        if (!queue.observeVersion(next.queue_version, priority)) return queue.refresh()
         setJob(prev => prev?.id === action.id ? applyProgress(prev, next) : prev)
         queue.refresh(item => item.id === next.id ? { ...item, ...applyProgress(item, next) } : item)
       } else {
+        acceptPreview(next)
         setFromHistory(true)
-        setJob(next)
         queue.refresh()
       }
     })
@@ -407,7 +479,7 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
   }
 
   function retryAll(snapshot: GenerationQueue) {
-    if (busy || !queue.historyReady || !snapshot.retryable_count) return
+    if (busy || !queue.historyReady || !snapshot.retryable_count || !queue.isCurrentVersion(snapshot.queue_version)) return
     // Freeze the pre-retry baseline before the POST, even if an old read
     // completes before React runs the effect cleanup. SSE stays connected.
     queue.interruptPoll()
@@ -451,17 +523,22 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
     : command ? copy.actionFailed : error
   return (
     <section className="draft-target generation">
-      <h2>{t('Music preview', '音乐试听')}</h2>
-      {fusionLabel && <p className="generation-fusion" aria-label={fusionLabel}>{fusionLabel}</p>}
+      <h2 lang={lang}>{copy.preview}</h2>
+      {fusionLabel && <p lang={lang} className="generation-fusion" aria-label={fusionLabel}>{fusionLabel}</p>}
       {notice.mode && (
-        <div>
+        <div lang={lang}>
           <strong className="generation-mode">{notice.mode}</strong>
-          <p>{t('One-second test tone · 5 credits', '一秒测试音 · 5 积分')}</p>
+          <p>{copy.testTone}</p>
         </div>
       )}
-      {dirty && <p>{t('Save your edits to preview the new revision.', '请先保存修改，再为新修订生成试听。')}</p>}
-      <div role="status">
-        {submitting && t('Submitting…', '正在提交…')}
+      {dirty && <p lang={lang}>{copy.saveEdits}</p>}
+      {job?.mock && (isActive(job) || completed !== null) && (
+        <progress lang={lang} aria-label={copy.progress}
+          aria-valuetext={paused && job.status === 'queued' ? copy.pausedJob : generationHistoryStatus(job.status, lang)}
+          max={3} value={job.status === 'queued' ? 1 : job.status === 'running' ? 2 : 3} />
+      )}
+      <div role="status" lang={lang}>
+        {submitting && copy.submitting}
         {fromHistory && job && <p lang={lang}>{copy.revision} {job.revision}</p>}
         {(job?.status === 'queued' || job?.status === 'failed') && notice.error && <p>{notice.error}</p>}
         {job?.status === 'queued' && <>
@@ -474,8 +551,8 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
         {job?.status === 'cancelled' && <span lang={lang}>
           {summary?.queue_version === job.queue_version ? copy.cancelled : copy.refunded}
         </span>}
-        {job?.status === 'succeeded' && t(`V${job.version_number} saved · ${job.cost_credits} credits charged`,
-          `已保存 V${job.version_number} · 已扣 ${job.cost_credits} 积分`)}
+        {job?.status === 'succeeded' && (completed === null ? copy.missingVersion : copy.saved
+          .replace('{version}', String(completed)).replace('{credits}', String(job.cost_credits)))}
       </div>
       {active && disconnected === active && <button type="button" lang={lang} className="secondary-button" onClick={() => {
         setDisconnected(undefined)
@@ -486,14 +563,17 @@ function Preview({ api, draft, dirty, initial, onVersion }: Props & { initial?: 
         {pending?.id === job.id && pending.kind === 'cancel' ? copy.cancelling : copy.cancel}
       </button>}
       {!queue.replacement && (!job || job.status === 'failed' || job.status === 'cancelled') && (
-        <button type="button" className="primary-button" lang={job ? lang : locale} disabled={busy || dirty} onClick={submit}>
-          {!job ? t('Generate preview', '生成试听')
-            : retrying ? copy.retrying
-            : job.status === 'failed' ? copy.retryGeneration : copy.resubmit}
-        </button>
+        <div className="generation-submit" lang={lang}>
+          <button type="button" className="primary-button" disabled={busy || dirty} onClick={() => submit()}>
+            {!job ? copy.generate : retrying ? copy.retrying : job.status === 'failed' ? copy.retryGeneration : copy.resubmit}
+          </button>
+          {!job && <button type="button" className="secondary-button" disabled={busy || dirty} onClick={() => submit(true)}>
+            {copy.simulateFailure}
+          </button>}
+        </div>
       )}
       {error && !batch && <p role="alert" className="form-error">{actionError}</p>}
-      {job?.audio_url && <AudioPreview key={job.audio_url} api={api} path={job.audio_url} />}
+      {job?.audio_url && <AudioPreview key={job.audio_url} api={api} path={job.audio_url} lang={lang} />}
       <section className="generation-history-shell" lang={lang}>
         <div className="generation-history-toolbar">
           <label>{copy.language}
@@ -732,7 +812,8 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
             {item.status !== 'running' && (
               <button type="button" className="secondary-button" disabled={busy || awaitingHistory}
                 aria-label={`${label} · ${copy.revision} ${item.revision}`}
-                onClick={() => execute({ id: item.id, kind })}>{label}</button>
+                onClick={() => execute(kind === 'cancel' ? { id: item.id, kind }
+                  : { id: item.id, revision: item.revision, kind })}>{label}</button>
             )}
           </article>
         )

@@ -506,7 +506,8 @@ async fn run(
         channels,
         ..AppState::new(pool, jwt_secret)
     };
-    let worker = Worker::with_store(state.db.clone(), MockProvider, state.artifacts.clone());
+    let worker = Worker::with_store(state.db.clone(), MockProvider, state.artifacts.clone())
+        .with_simulated_progress();
     let server = axum::serve(listener, app_with_state(state)).with_graceful_shutdown(async {
         if let Err(error) = tokio::signal::ctrl_c().await {
             tracing::error!(%error, "无法监听退出信号");
@@ -536,7 +537,7 @@ mod tests {
         let response = app().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
-        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let body = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
         serde_json::from_slice(&body).unwrap()
     }
 

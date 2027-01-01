@@ -63,7 +63,8 @@ class Element {
   removeEventListener(type) { delete this.listeners[type] }
   emit(type, details = {}) {
     const event = { type, target: this, ...details, preventDefault() { this.defaultPrevented = true } }
-    for (let node = this; node; node = node.parentNode) node.listeners[type]?.(event)
+    this.listeners[type]?.(event)
+    for (let parent = this.parentNode; parent; parent = parent.parentNode) parent.listeners[type]?.(event)
     return event
   }
   findAll(tag) {
@@ -87,6 +88,7 @@ export const { Locale } = require('../../src/locale')
 export const { LyricLines } = require('../../src/LyricComparison')
 export const { useWorkspaceApi } = require('../../src/WorkspaceApi')
 export const { GenerationPanel } = require('../../src/GenerationPanel')
+export const { DraftEditor } = require('../../src/DraftSpace')
 export const { VersionTree } = require('../../src/VersionTree')
 
 export function mount(t) {

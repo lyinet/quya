@@ -114,6 +114,8 @@
 
 .generation { gap: .75rem; }
 .generation h2 { font-size: 1.1rem; }
+.generation-submit { display: flex; flex-wrap: wrap; gap: .5rem; }
+.generation progress { width: 100%; min-width: 0; height: .65rem; accent-color: var(--focus-ink); }
 .generation p, .generation [role="status"] { font-size: .9rem; }
 .generation [role="status"] { color: var(--focus-ink); }
 .generation [role="status"]:empty { display: none; }
