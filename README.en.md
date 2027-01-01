@@ -65,6 +65,10 @@ The simulation picker offers **Fast**, **Balanced**, and **High quality**. They 
 
 In **Music preview**, select a built-in profile or one of your copies and choose **Set as default**. A **Default** badge marks the only default for your account. Setting another profile as default moves the badge. New previews start with your default selected. You can still choose a different profile for the current preview. Deleting the default copy clears the default and selects its built-in tier. Without a default, the browser restores your previous choice or starts with **Balanced**. See [S40 · Default profile](docs/development.md#s40).
 
+In **Search copies by name**, type part of a displayed name. Search ignores case and surrounding whitespace. **Matching copies** shows the number of matches and the total copies in your account. Built-in profiles stay available. A default or selected copy that doesn’t match stays visible separately and keeps its badge or selection. It doesn’t count as a match.
+
+The picker distinguishes between having no copies and finding no matches. If a reload fails, results and counts use the last confirmed list. **Clear search** restores all your copies in their original order. See [S42 · Search profile copies](docs/development.md#s42).
+
 ## Credits, channels, and models
 
 Each account exposes a credit balance and ledger. Preview generation uses a five-credit reservation with settlement or refund, and the queue keeps those accounting outcomes with the job history. The service also contains administrator-only channel and model management APIs. An administrator can create, update, enable, disable, and delete channels, store channel credentials encrypted with `QUYA_CHANNEL_ENCRYPTION_KEY`, manage model names, capabilities, priority, and weight, check an upstream model-list health endpoint, and preview route selection. See [S4 · Credits](docs/development.md#6-s4-积分系统) and [S5 · Channels and model capabilities](docs/development.md#7-s5-渠道与模型能力管理).
@@ -100,7 +104,7 @@ Useful source checks are `make lint` and `QUYA_RUN_DB_TESTS=1 make test`. The da
 
 ## Status and scope
 
-The working tree includes **S41 generation history filters**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
+The working tree includes **S42 provider profile copy search**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
 
 This is a source repository for a personal open-source project. There is no claim here that the planned multi-device studio, external provider generation, production audio pipeline, hosted storage, or other product-vision items are available in the current slice.
 

@@ -188,6 +188,9 @@ const historyTranslations = {
     retryNeedsHistory: 'Batch retry is unavailable. “Retry history” only reloads records and never submits jobs.',
     revision: 'Revision',
     profileChoice: 'Provider profile for new previews', taskProfile: 'Task profile',
+    searchCopies: 'Search copies by name', clearCopySearch: 'Clear search', matchingCopies: 'Matching copies',
+    noSavedCopies: 'No saved copies yet.', noMatchingCopies: 'No copies match your search.',
+    outsideCopySearch: 'Outside search results',
     defaultProfile: 'Default', setDefaultProfile: 'Set as default', settingDefaultProfile: 'Setting default…',
     defaultProfileSaved: 'New previews will use “{name}” unless you choose another profile.',
     defaultProfileFailed: 'Could not confirm the default. Reload copies to check which profile is marked as default.',
@@ -209,6 +212,7 @@ const historyTranslations = {
     loadingCopies: 'Loading saved copies…',
     copiesFailed: 'Saved copies are unavailable. You can still use a built-in profile.',
     reloadCopies: 'Reload copies',
+    reloadCopiesFailed: 'Could not reload copies. Results and counts use the last confirmed list.',
     fast: 'Fast', balanced: 'Balanced', high_quality: 'High quality',
     profileHint: 'Simulated processing takes {seconds} s. Retries and replays keep the original profile.',
     simulation: 'Simulated provider', preview: 'Music preview', generate: 'Generate preview',
@@ -276,6 +280,9 @@ const historyTranslations = {
     retryNeedsHistory: '批量重试暂不可用。「重试读取历史」只会重新读取记录，不会提交任务。',
     revision: '修订',
     profileChoice: '新试听的供应商档位', taskProfile: '任务档位',
+    searchCopies: '按名称搜索副本', clearCopySearch: '清空搜索', matchingCopies: '匹配副本',
+    noSavedCopies: '还没有保存的副本。', noMatchingCopies: '没有匹配的副本。',
+    outsideCopySearch: '未匹配但保留的副本',
     defaultProfile: '默认', setDefaultProfile: '设为默认档位', settingDefaultProfile: '正在设置默认档位…',
     defaultProfileSaved: '已将「{name}」设为默认档位。新试听时仍可手动选择其他档位。',
     defaultProfileFailed: '无法确认默认档位。请重新加载副本，查看默认标记。',
@@ -296,6 +303,7 @@ const historyTranslations = {
     profileCreated: '已创建「{name}」。', duplicateFailed: '无法确认是否已复制。请先重新加载副本，再决定是否重试。',
     loadingCopies: '正在加载副本…',
     copiesFailed: '暂时无法加载副本，仍可使用内置档位。', reloadCopies: '重新加载副本',
+    reloadCopiesFailed: '暂时无法加载副本，搜索结果和计数沿用上次确认的列表。',
     fast: '快速', balanced: '均衡', high_quality: '高质量',
     profileHint: '模拟处理耗时 {seconds} 秒。重试与复刻沿用原档位。',
     simulation: '模拟供应商', preview: '音乐试听', generate: '生成试听',
@@ -363,6 +371,9 @@ const historyTranslations = {
     retryNeedsHistory: '批次重試暫不可用。「重試讀取歷史」只會重新讀取紀錄，不會提交任務。',
     revision: '修訂',
     profileChoice: '新試聽的供應商檔位', taskProfile: '任務檔位',
+    searchCopies: '依名稱搜尋副本', clearCopySearch: '清除搜尋', matchingCopies: '符合的副本',
+    noSavedCopies: '尚未儲存任何副本。', noMatchingCopies: '沒有符合的副本。',
+    outsideCopySearch: '未符合但保留的副本',
     defaultProfile: '預設', setDefaultProfile: '設為預設檔位', settingDefaultProfile: '正在設定預設檔位…',
     defaultProfileSaved: '已將「{name}」設為預設檔位。新試聽時仍可手動選擇其他檔位。',
     defaultProfileFailed: '無法確認預設檔位。請重新載入副本，查看預設標記。',
@@ -383,6 +394,7 @@ const historyTranslations = {
     profileCreated: '已建立「{name}」。', duplicateFailed: '無法確認是否已複製。請先重新載入副本，再決定是否重試。',
     loadingCopies: '正在載入副本…',
     copiesFailed: '暫時無法載入副本，仍可使用內建檔位。', reloadCopies: '重新載入副本',
+    reloadCopiesFailed: '暫時無法載入副本，搜尋結果和計數沿用上次確認的清單。',
     fast: '快速', balanced: '均衡', high_quality: '高品質',
     profileHint: '模擬處理耗時 {seconds} 秒。重試與復刻沿用原檔位。',
     simulation: '模擬供應商', preview: '音樂試聽', generate: '生成試聽',
@@ -482,6 +494,8 @@ export function profileId(item: ProfileSelection) {
 export const profilesPath = '/api/provider-profiles'
 export const defaultProfilePath = '/api/provider-profiles/default'
 export const deleteProfilePath = '/api/provider-profiles/delete'
+export const duplicateProfilePath = '/api/provider-profiles/duplicate'
+export const renameProfilePath = '/api/provider-profiles/rename'
 
 // Names are display data. Copy operations and submissions use the stable reference.
 export function profileReference({ provider_profile, provider_profile_copy }: ProfileSelection) {

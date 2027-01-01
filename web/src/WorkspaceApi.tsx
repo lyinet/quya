@@ -5,7 +5,8 @@ import type { ReactNode } from 'react'
 import { apiError, clearSession, refreshSession } from './auth'
 import type { AuthSession } from './auth'
 import {
-  cancelAllQueuedPath, defaultProfilePath, deleteProfilePath, profilesPath, queuePausePath, retryFailedPath,
+  cancelAllQueuedPath, defaultProfilePath, deleteProfilePath, duplicateProfilePath, profilesPath, queuePausePath,
+  renameProfilePath, retryFailedPath,
 } from './generations'
 
 export type ServerTimeSample = { utc: number, receivedAt: number }
@@ -96,8 +97,9 @@ export function useWorkspaceApi({ session, setSession }: {
     if (response.status !== 200 && /^\/api\/songs\/[^/]+\/generations$/.test(url)) {
       throw new TypeError('Incomplete generation history')
     }
-    // Neither an accepted request nor a partial list confirms a profile change.
-    if ((url === deleteProfilePath || url === profilesPath || url === defaultProfilePath) && response.status !== 200) {
+    // Only confirmed writes and complete lists can change the displayed copies and their counts.
+    if ((url === duplicateProfilePath && response.status !== 201) ||
+      ([profilesPath, defaultProfilePath, deleteProfilePath, renameProfilePath].includes(url) && response.status !== 200)) {
       throw new TypeError('Incomplete profile response')
     }
     if (onServerTime) {

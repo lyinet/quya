@@ -1431,3 +1431,25 @@ The browser uses the signed-in account’s `GET /api/songs/{song_id}/generations
 浏览器使用当前账号的 `GET /api/songs/{song_id}/generations` 响应，先按任务 ID 合并实时进度，再计数和筛选。只有完整的 HTTP 200 响应才能替换列表。等待重试的任务在下一次尝试开始后才重新计入「生成中」。切换筛选条件不发请求。批量取消和重试仍覆盖当前账号所有歌曲中符合条件的任务。
 
 瀏覽器使用目前帳號的 `GET /api/songs/{song_id}/generations` 回應，先依任務 ID 合併即時進度，再計數及篩選。只有完整的 HTTP 200 回應才能取代清單。等待重試的任務在下一次嘗試開始後才重新計入「生成中」。切換篩選條件不會傳送請求。批次取消和重試仍涵蓋目前帳號所有歌曲中符合條件的任務。
+
+<a id="s42"></a>
+
+### S42 · Search provider profile copies / 搜索供应商档位副本 / 搜尋供應商檔位副本
+
+In **Music preview**, enter part of a name in **Search copies by name**. Search ignores letter case and surrounding whitespace. It matches the displayed name, including automatic names in the current language. **Matching copies** shows matches out of all your copies. The picker distinguishes an empty account from a search with no results. Choose **Clear search** to restore the original order.
+
+在「音乐试听」的「按名称搜索副本」中输入部分名称。搜索忽略大小写和首尾空白，按显示名称匹配，包括当前语言下的自动名称。「匹配副本」显示匹配数和副本总数。账号还没有副本时，页面会提示「还没有保存的副本」。已有副本但搜索无结果时，页面会提示「没有匹配的副本」。点击「清空搜索」可按原顺序恢复全部副本。
+
+在「音樂試聽」的「依名稱搜尋副本」中輸入部分名稱。搜尋會忽略大小寫和前後空白，依顯示名稱比對，包含目前語言的自動名稱。「符合的副本」顯示符合的數量和副本總數。帳號尚無副本時，畫面會提示「尚未儲存任何副本」。已有副本但搜尋無結果時，畫面會提示「沒有符合的副本」。按「清除搜尋」可依原順序顯示所有副本。
+
+The browser filters the signed-in account’s `GET /api/provider-profiles` response locally. Switching accounts clears the search. Built-in profiles stay available and never count toward the total. If your default or selected copy doesn’t match, it appears separately under **Outside search results** and is excluded from the match count. Searching sends no requests and leaves the default badge and the profile for your next preview unchanged.
+
+浏览器在本地筛选当前账号的 `GET /api/provider-profiles` 响应，切换账号会清空搜索。内置档位始终可用，不计入总数。默认标记和手动选择保持不变。默认或选中的副本未匹配时会单独显示，不计入匹配数。搜索不发送请求，也不会改变下次试听提交的档位。
+
+瀏覽器在本機篩選目前帳號的 `GET /api/provider-profiles` 回應，切換帳號時會清除搜尋。內建檔位隨時可用，不計入總數。預設標記和手動選擇維持不變。若預設或選取的副本不符合條件，會另外顯示，不計入符合的數量。搜尋不會傳送請求，也不會變更下次試聽使用的檔位。
+
+Counts appear after the first valid HTTP 200 list. If a reload fails, results and counts use the last confirmed list. You can still edit or clear your search, even when you have zero copies. Duplicating a profile requires a valid HTTP 201 response to update the count. Renaming requires a valid HTTP 200 response. After an uncertain result, **Reload copies** reads the list without repeating the change.
+
+首次收到有效的 HTTP 200 列表后才显示计数。重新加载失败时，搜索结果和计数沿用上次确认的列表。即使副本数为零，也能继续搜索和清空关键词。复制档位需收到有效的 HTTP 201 响应，重命名需收到有效的 HTTP 200 响应，才会更新计数。操作结果未确认时，点击「重新加载副本」只会读取列表，不会重复提交。
+
+首次收到有效的 HTTP 200 清單後才顯示計數。重新載入失敗時，搜尋結果和計數沿用上次確認的清單。即使副本數為零，仍可繼續搜尋和清除關鍵字。複製檔位須收到有效的 HTTP 201 回應，重新命名須收到有效的 HTTP 200 回應，才會更新計數。操作結果未確認時，按「重新載入副本」只會讀取清單，不會重複送出。

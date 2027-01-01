@@ -2,9 +2,9 @@ import { createContext, useContext, useEffect, useEffectEvent, useId, useRef, us
 import { RequestError, useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import {
-  defaultProfilePath, deleteProfilePath, generationHistoryCopy, profileId, profileName, profileNameIssue,
+  defaultProfilePath, deleteProfilePath, duplicateProfilePath, generationHistoryCopy, profileId, profileName, profileNameIssue,
   profileReference, profilesPath, profileSeconds, providerProfile, providerProfiles, readDefaultProfileId,
-  readProfileCopies, readProviderProfiles, trimProfileName,
+  readProfileCopies, readProviderProfiles, renameProfilePath, trimProfileName,
 } from './generations'
 import type { ProfileSelection } from './generations'
 
@@ -27,7 +27,9 @@ export function useProviderProfiles(api: RequestApi) {
   const key = account ? `${profileKey}:${account}` : profileKey
   const [choice, setChoice] = useState(() => ({ id: savedProfile(key), manual: false }))
   const [defaultId, setDefaultId] = useState<string>()
-  const [copies, setCopies] = useState<ProfileSelection[]>([])
+  // A confirmed empty list remains searchable during a reload, even if that reload fails.
+  const [confirmedCopies, setCopies] = useState<ProfileSelection[]>()
+  const copies = confirmedCopies ?? []
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [reload, setReload] = useState(0)
   const [needsReload, setNeedsReload] = useState(false)
@@ -135,7 +137,7 @@ export function useProviderProfiles(api: RequestApi) {
     const version = latestChoice.current
     beginChange('duplicate')
     void run(async signal => {
-      const response = await api<unknown>('/api/provider-profiles/duplicate', {
+      const response = await api<unknown>(duplicateProfilePath, {
         method: 'POST', signal, body: JSON.stringify(profileReference(selected)),
       })
       const [item] = readProfileCopies([response])
@@ -171,7 +173,7 @@ export function useProviderProfiles(api: RequestApi) {
     }
     beginChange('rename')
     void run(async signal => {
-      const response = await api<unknown>('/api/provider-profiles/rename', {
+      const response = await api<unknown>(renameProfilePath, {
         method: 'POST', signal, body: JSON.stringify({ ...profileReference(selected), name }),
       })
       const [item] = readProfileCopies([response])
@@ -181,7 +183,7 @@ export function useProviderProfiles(api: RequestApi) {
       return item
     }, item => {
       // Keep a later selection intact, even when the response arrives out of order.
-      setCopies(current => current.map(c => profileId(c) === id ? item : c))
+      setCopies(current => current?.map(c => profileId(c) === id ? item : c))
       setDraft(undefined)
       setSaved(item)
     })
@@ -233,7 +235,7 @@ export function useProviderProfiles(api: RequestApi) {
   }
   const failure = failureMessage()
   const canReload = status === 'failed' || (status === 'ready' && !busy && (needsReload || !!failure))
-  return { options, selected, choose, duplicate, operation, saved, busy, status, retryLoad, defaultId, setDefault,
+  return { copies: confirmedCopies, selected, choose, duplicate, operation, saved, busy, status, retryLoad, defaultId, setDefault,
     awaitingDefault: status === 'loading' && !choice.manual,
     draft, editName, rename, issue: issue ?? failure, canReload, confirming, setConfirming, confirmDelete,
     deleteTarget, selectedPendingDeletion: !!deleteTarget && profileId(deleteTarget) === profileId(selected) }
@@ -243,9 +245,22 @@ export function ProfilePicker({ profiles, lang }: {
   profiles: ReturnType<typeof useProviderProfiles>, lang: keyof typeof generationHistoryCopy
 }) {
   const copy = generationHistoryCopy[lang]
-  const { selected, busy, operation, draft, saved, issue, confirming, deleteTarget } = profiles
+  const { copies, selected, busy, operation, draft, saved, issue, confirming, deleteTarget } = profiles
   const disabled = busy || profiles.status !== 'ready' || !!deleteTarget
-  const isDefault = profiles.defaultId === profileId(selected)
+  const selectedId = profileId(selected)
+  const isDefault = profiles.defaultId === selectedId
+  const [query, setQuery] = useState('')
+  const search = useRef<HTMLInputElement>(null)
+  const resultsId = useId()
+  const retainedId = useId()
+  const keyword = trimProfileName(query).toLowerCase()
+  // Filter only the rendered copies. Selection, validation and submission use the full account list.
+  const matches: ProfileSelection[] = []
+  const retained: ProfileSelection[] = []
+  for (const item of copies ?? []) {
+    if (!keyword || profileName(item, lang).toLowerCase().includes(keyword)) matches.push(item)
+    else if (profileId(item) === selectedId || profileId(item) === profiles.defaultId) retained.push(item)
+  }
   const success = {
     rename: copy.profileRenamed, duplicate: copy.profileCreated, delete: copy.profileDeleted,
     default: copy.defaultProfileSaved,
@@ -255,17 +270,52 @@ export function ProfilePicker({ profiles, lang }: {
   const hintId = useId()
   const errorId = useId()
   const invalid = issue === 'invalidProfileName' || issue === 'profileNameTaken'
+
+  function profileButton(item: ProfileSelection) {
+    const id = profileId(item)
+    return (
+      <button type="button" className="secondary-button" key={id}
+        aria-pressed={selectedId === id} onClick={() => profiles.choose(item)}>
+        {profileName(item, lang)}
+        {profiles.defaultId === id && <span className="profile-default"> {copy.defaultProfile}</span>}
+      </button>
+    )
+  }
+
   return (
     <fieldset className="generation-profiles" lang={lang}>
       <legend>{copy.profileChoice}</legend>
+      <div>{builtIns.map(profileButton)}</div>
+      {copies && (
+        <>
+          <div className="profile-search" role="search" aria-label={copy.searchCopies}>
+            <label>{copy.searchCopies}
+              <input type="search" ref={search} value={query} autoComplete="off" aria-describedby={resultsId}
+                onChange={event => setQuery(event.currentTarget.value)}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.preventDefault()
+                }} />
+            </label>
+            <button type="button" className="secondary-button" disabled={!query}
+              onClick={() => {
+                setQuery('')
+                search.current?.focus()
+              }}>{copy.clearCopySearch}</button>
+          </div>
+          <p id={resultsId} className="profile-results" role="status">
+            {copy.matchingCopies} · {matches.length} / {copies.length}
+            {!matches.length && ' · ' + (copies.length ? copy.noMatchingCopies : copy.noSavedCopies)}
+          </p>
+          {matches.length > 0 && <div>{matches.map(profileButton)}</div>}
+          {retained.length > 0 && (
+            <div className="profile-retained" role="group" aria-labelledby={retainedId}>
+              <span id={retainedId}>{copy.outsideCopySearch}</span>
+              {retained.map(profileButton)}
+            </div>
+          )}
+        </>
+      )}
       <div>
-        {profiles.options.map(item => (
-          <button type="button" className="secondary-button" key={profileId(item)}
-            aria-pressed={profileId(selected) === profileId(item)} onClick={() => profiles.choose(item)}>
-            {profileName(item, lang)}
-            {profiles.defaultId === profileId(item) && <span className="profile-default"> {copy.defaultProfile}</span>}
-          </button>
-        ))}
         <button type="button" className="secondary-button" onClick={profiles.setDefault}
           disabled={disabled || isDefault || draft !== undefined || confirming}>
           {busy && operation === 'default' ? copy.settingDefaultProfile : copy.setDefaultProfile}
@@ -333,7 +383,7 @@ export function ProfilePicker({ profiles, lang }: {
       {issue && <p id={errorId} role="alert">
         {deleteTarget && <strong>{profileName(deleteTarget, lang)} · </strong>}{copy[issue]}
       </p>}
-      {profiles.status === 'failed' && <p role="alert">{copy.copiesFailed}</p>}
+      {profiles.status === 'failed' && <p role="alert">{copies ? copy.reloadCopiesFailed : copy.copiesFailed}</p>}
       {profiles.canReload && (
         <button type="button" className="secondary-button" onClick={profiles.retryLoad}>{copy.reloadCopies}</button>
       )}
