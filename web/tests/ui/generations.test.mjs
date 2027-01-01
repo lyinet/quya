@@ -274,8 +274,9 @@ test('history date rolls over at local midnight without polling or keeping stale
   assert.deepEqual([state.historyReads, state.accountReads], reads)
 })
 
-test('history date counts combine with live status, search, provider and model for all four copy formats', async t => {
+test('history date counts combine with live status, search, provider and model for all copies and CSV downloads', async t => {
   const { writes, texts } = historyClipboard(t)
+  const downloads = historyDownloads(t)
   const stamp = days => new Date(2027, 0, 3 - days, 12).toISOString()
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse(stamp(0)) })
   const rows = [
@@ -309,8 +310,12 @@ test('history date counts combine with live status, search, provider and model f
   const csvFeedback = () => button('Copy CSV').closest('DIV').findAll('SPAN')[0].textContent
   const checkCSV = async (...rows) => {
     assert.equal(csvFeedback(), '')
+    assert.equal(downloadFeedback(button).textContent, '')
     await click('Copy CSV')
     assert.equal(texts.at(-1), [historyCSVHeader, ...rows.map(row => Object.values(row).join(','))].join('\r\n'))
+    assert.equal(csvFeedback(), 'CSV copied · ' + rows.length)
+    await checkCSVDownload(click, downloads, texts)
+    assert.equal(downloadFeedback(button).textContent, 'CSV download started · ' + rows.length)
     assert.equal(csvFeedback(), 'CSV copied · ' + rows.length)
   }
   assert.deepEqual(historyRevisions(container), [2, 7])
@@ -336,12 +341,16 @@ test('history date counts combine with live status, search, provider and model f
   // Title order now differs from both time orders. Equal titles keep their API order.
   assert.deepEqual(historyRevisions(container), [7, 8, 9, 2])
   await checkCSV(a, { ...older, created_at: stamp(10) }, older, z)
+  assert.deepEqual(downloads.revoked, [])
+  t.mock.timers.tick(0)
+  assert.deepEqual(downloads.revoked, downloads.links.map(link => link.href))
   assert.deepEqual([state.historyReads, state.accountReads], reads)
   assert.deepEqual(state.posts, [])
 })
 
 test('history date zero matches, empty history, clearing and account reset in all languages', async t => {
   const { texts } = historyClipboard(t)
+  const downloads = historyDownloads(t)
   const options = { noPreview: true, accountId: 'first' }
   const { render, state, container, click, language, button } = setup(t, [], options)
   const labels = [
@@ -358,6 +367,8 @@ test('history date zero matches, empty history, clearing and account reset in al
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2027, 0, 2).getTime() })
   await render()
   await click('Today (0)')
+  await click('Download CSV')
+  assert.equal(downloadFeedback(button).textContent, 'No history to download.')
   for (const [lang, dates, empty] of labels) {
     await language(lang)
     assertHistoryDates(container, [0, 0, 0, 0, 0], 1, dates)
@@ -369,6 +380,8 @@ test('history date zero matches, empty history, clearing and account reset in al
   ]
   await act(async () => globalThis.document.emit('visibilitychange'))
   await language('en')
+  // The visible list is still empty, but the reason has changed since the refresh.
+  assert.equal(downloadFeedback(button).textContent, '')
   await click('Last 7 days (2)')
   await click('Title A–Z')
   await searchHistory(container, 'Z')
@@ -376,6 +389,10 @@ test('history date zero matches, empty history, clearing and account reset in al
   await chooseHistory(container, 'Provider', 'alpha')
   await chooseHistory(container, 'Model', 'Mix')
   await click('Today (0)')
+  await click('Download CSV')
+  assert.equal(downloadFeedback(button).textContent, 'No matching jobs to download.')
+  assert.deepEqual(downloads.files, [])
+  assert.deepEqual(downloads.links, [])
   for (const [lang, dates, , message, json, md, tsv, csv, nothing] of labels) {
     await language(lang)
     assertHistoryDates(container, [1, 0, 1, 1, 0], 1, dates)
@@ -680,8 +697,47 @@ test('history Markdown guards repeated clicks and ignores late callbacks after f
 const historyTSVHeader = 'title\tstatus\tprovider\tmodel\tcreated_at'
 const historyCSVHeader = 'title,status,provider,model,created_at'
 
+function historyDownloads(t) {
+  const downloads = { files: [], links: [], revoked: [] }
+  t.mock.method(globalThis.URL, 'createObjectURL', file => {
+    if (downloads.fail === 'url') throw new Error('Synthetic URL failure')
+    downloads.files.push(file)
+    return 'blob:history-' + downloads.files.length
+  })
+  t.mock.method(globalThis.URL, 'revokeObjectURL', url => downloads.revoked.push(url))
+  const create = globalThis.document.createElement
+  t.mock.method(globalThis.document, 'createElement', name => {
+    const element = create(name)
+    if (name === 'a') element.click = () => {
+      downloads.links.push({ download: element.download, href: element.href })
+      if (downloads.fail === 'click') throw new Error('Synthetic click failure')
+    }
+    return element
+  })
+  return downloads
+}
+
+function downloadFeedback(button, label = 'Download CSV') {
+  return button(label).closest('DIV').findAll('SPAN')[0]
+}
+
+async function checkCSVDownload(click, downloads, texts) {
+  const count = downloads.files.length + 1
+  const writes = texts.length
+  await click('Download CSV')
+  assert.equal(texts.length, writes)
+  assert.equal(downloads.files.length, count)
+  assert.equal(downloads.links.length, count)
+  assert.deepEqual(downloads.links.at(-1), { download: 'quya-generation-history.csv', href: 'blob:history-' + count })
+  const file = downloads.files.at(-1)
+  assert.equal(file.type, 'text/csv;charset=utf-8')
+  // Blob.text() strips a leading BOM. Compare the complete file bytes with the last S52 copy.
+  assert.deepEqual(new Uint8Array(await file.arrayBuffer()), new globalThis.TextEncoder().encode('\uFEFF' + texts.at(-1)))
+}
+
 test('history CSV preserves commas, quotes, embedded line breaks, blank cells and exact timestamps', async t => {
   const { texts } = historyClipboard(t)
+  const downloads = historyDownloads(t)
   const created_at = '2026-12-31T20:00:00.123456789+02:00'
   const rows = [
     { title: ' 星,月 🎶 ', provider: 'a"b', route_model: 'first\r\nsecond', model: 'unused' },
@@ -689,7 +745,7 @@ test('history CSV preserves commas, quotes, embedded line breaks, blank cells an
     { title: 'A "quote", then\n"another"', provider: 'left\tright', model: ' ' },
     { title: ' ', lyrics: 'omit me' },
   ].map((params, i) => ({ ...job('row' + i, 'failed'), mock: false, params, created_at }))
-  const { render, container, click, button } = setup(t, rows, { noPreview: true })
+  const { render, container, click, button, language } = setup(t, rows, { noPreview: true })
   await render()
   assert.equal(button('Copy CSV').getAttribute('type'), 'button')
   assert.equal(button('Copy CSV').getAttribute('aria-describedby'), historySearch(container).getAttribute('aria-describedby'))
@@ -702,10 +758,24 @@ test('history CSV preserves commas, quotes, embedded line breaks, blank cells an
     `,failed,,,${created_at}`,
   ].join('\r\n')])
   assert.match(container.textContent, /CSV copied · 4/)
+  assert.equal(button('Download CSV').getAttribute('type'), 'button')
+  assert.equal(button('Download CSV').getAttribute('aria-describedby'), historySearch(container).getAttribute('aria-describedby'))
+  await checkCSVDownload(click, downloads, texts)
+  // Count jobs even when a single record spans several physical lines.
+  assert.equal(downloadFeedback(button).textContent, 'CSV download started · 4')
+  await language('zh')
+  assert.equal(downloadFeedback(button, '下载 CSV').textContent, '已开始下载 CSV · 4')
+  await language('zh-TW')
+  assert.equal(downloadFeedback(button, '下載 CSV').textContent, '已開始下載 CSV · 4')
+  assert.equal(downloads.links.length, 1)
+  assert.equal(texts.length, 1)
+  await new Promise(resolve => globalThis.setTimeout(resolve, 0))
+  assert.deepEqual(downloads.revoked, ['blob:history-1'])
 })
 
 test('history CSV guards formula prefixes before quoting and leaves the other formats unchanged', async t => {
   const { texts, writes } = historyClipboard(t)
+  const downloads = historyDownloads(t)
   const rows = [
     { title: '  =SUM(1,2) ', provider: '+plus', route_model: '-minus' },
     { direction: { title: '@name' }, provider: ' =say("hi")', model: '+one\ntwo' },
@@ -720,12 +790,69 @@ test('history CSV guards formula prefixes before quoting and leaves the other fo
     `'@name,failed,"'=say(""hi"")","'+one\ntwo",2026-12-31T20:00:00Z`,
     `already=plain,failed,'@text,model-2,2026-12-31T20:00:00Z`,
   ].join('\r\n'))
+  await checkCSVDownload(click, downloads, texts)
   await click('Copy JSON')
   assert.equal(writes[0][0].title, '=SUM(1,2)')
   await click('Copy Markdown')
   assert.ok(texts.at(-1).includes('  - provider: +plus'))
   await click('Copy TSV')
   assert.ok(texts.at(-1).includes('=SUM(1,2)\tfailed\t+plus\t-minus\t'))
+  await new Promise(resolve => globalThis.setTimeout(resolve, 0))
+  assert.deepEqual(downloads.revoked, ['blob:history-1'])
+})
+
+test('history CSV download distinguishes empty and filtered results, reports failures and retries in all languages', async t => {
+  const { texts } = historyClipboard(t)
+  const downloads = historyDownloads(t)
+  const { render, state, container, language, button, click } = setup(t, [], { noPreview: true })
+  const labels = [
+    ['en', 'Download CSV', 'No history to download.', 'No matching jobs to download.',
+      'Could not start the CSV download. Check browser permissions and try again.', 'CSV download started · 1'],
+    ['zh', '下载 CSV', '没有可下载的生成历史。', '没有符合条件的任务可下载。',
+      '无法开始下载 CSV，请检查浏览器权限后重试。', '已开始下载 CSV · 1'],
+    ['zh-TW', '下載 CSV', '沒有可下載的生成歷史。', '沒有符合條件的任務可下載。',
+      '無法開始下載 CSV，請檢查瀏覽器權限後重試。', '已開始下載 CSV · 1'],
+  ]
+  await render()
+  assert.ok(button('Download CSV'))
+  for (const [lang, label, empty] of labels) {
+    await language(lang)
+    await click(label)
+    assert.equal(downloadFeedback(button, label).textContent, empty)
+  }
+  state.rows = [job('one', 'failed')]
+  await act(async () => globalThis.document.emit('visibilitychange'))
+  await searchHistory(container, 'missing')
+  for (const [lang, label, , noMatches] of labels) {
+    await language(lang)
+    await click(label)
+    assert.equal(downloadFeedback(button, label).textContent, noMatches)
+  }
+  assert.deepEqual(downloads.files, [])
+  assert.deepEqual(downloads.links, [])
+  await searchHistory(container, '')
+  for (const [lang, label, , , failed, started] of labels) {
+    await language(lang)
+    const count = downloads.files.length
+    for (const fail of ['url', 'click']) {
+      downloads.fail = fail
+      await click(label)
+      assert.equal(downloadFeedback(button, label).getAttribute('role'), 'alert')
+      assert.equal(downloadFeedback(button, label).textContent, failed)
+      assert.doesNotMatch(container.textContent, /Synthetic .* failure/)
+    }
+    assert.equal(downloads.files.length, count + 1)
+    downloads.fail = undefined
+    await click(label)
+    assert.equal(downloadFeedback(button, label).getAttribute('role'), 'status')
+    assert.equal(downloadFeedback(button, label).textContent, started)
+    assert.equal(downloads.files.length, count + 2)
+    assert.equal(await downloads.files.at(-1).text(), historyCSVHeader + '\r\n,failed,mock,,2026-12-31T20:00:00Z')
+  }
+  await new Promise(resolve => globalThis.setTimeout(resolve, 0))
+  assert.equal(downloads.files.length, 6)
+  assert.deepEqual(downloads.revoked, downloads.links.map(link => link.href))
+  assert.deepEqual(texts, [])
 })
 
 test('history TSV follows live status, all four filters and the visible sort order', async t => {

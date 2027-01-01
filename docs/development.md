@@ -1640,3 +1640,19 @@ Records use CRLF separators. A leading `=`, `+`, `-` or `@` gets an apostrophe (
 记录之间用 CRLF 分隔。为防止表格软件将值当作公式，先给以 `=`、`+`、`-` 或 `@` 开头的值加上前导单引号（`'`），再按 CSV 规则转义。含逗号、双引号、CR 或 LF 的字段用双引号包裹，内部双引号写两次，保留原有换行。成功条数不含表头。结果区分别提示历史为空和没有匹配任务，两种情况下都不会写入剪贴板，连表头也不会复制。
 
 紀錄之間用 CRLF 分隔。為避免試算表將值當成公式，先在以 `=`、`+`、`-` 或 `@` 開頭的值前加上單引號（`'`），再依 CSV 規則轉義。含逗號、雙引號、CR 或 LF 的欄位用雙引號包住，內部雙引號寫兩次，保留原有換行。成功筆數不含表頭。結果區分別提示歷史為空和沒有符合的任務，兩種情況下都不會寫入剪貼簿，連表頭也不會複製。
+
+<a id="s53"></a>
+
+### S53 · Download visible generation history as CSV / 下载可见生成历史为 CSV 文件 / 下載可見生成歷史為 CSV 檔案
+
+Select **Download CSV** beside **Copy CSV** to save `quya-generation-history.csv`. The file contains only jobs matching the current search, status, provider, model and [creation date](#s51), in [display order](#s46). It uses the live status at click time and the original timestamp. The browser adds a UTF-8 byte order mark (BOM) for Excel before the exact [S52 CSV](#s52) text, including its header, CRLF separators, quoting and formula protection. The clipboard stays unchanged.
+
+点击「复制 CSV」旁的「下载 CSV」，将符合当前搜索、状态、供应商、模型和[创建日期](#s51)条件的可见任务按[显示顺序](#s46)保存为 `quya-generation-history.csv`。文件保留点击时的实时状态和原始时间戳。为方便 Excel 识别编码，浏览器在 [S52 的 CSV 文本](#s52)前加上 UTF-8 字节顺序标记（BOM）。表头、CRLF 分隔符、转义和公式前缀防护保持一致。下载不会改写剪贴板。
+
+點選「複製 CSV」旁的「下載 CSV」，將符合目前搜尋、狀態、供應商、模型和[建立日期](#s51)條件的可見任務依[顯示順序](#s46)儲存為 `quya-generation-history.csv`。檔案保留點選當下的即時狀態和原始時間戳記。為方便 Excel 辨識編碼，瀏覽器會在 [S52 的 CSV 文字](#s52)前加上 UTF-8 位元組順序標記（BOM）。標頭、CRLF 分隔符號、跳脫處理和公式前綴防護均相同。下載不會變更剪貼簿。
+
+**CSV download started** shows the job count, excluding the header. A job with line breaks still counts once. Check the browser’s downloads for completion. If the download fails to start, check browser permissions and try again. An empty history and no matching jobs have separate messages. In either case, no file is created.
+
+「已开始下载 CSV」显示任务条数，不含表头，字段内有换行的任务也只计一条。可在浏览器的下载列表中查看保存结果。若无法开始下载，请检查浏览器权限后重试。历史为空和没有符合条件的任务时，页面会分别提示，均不生成文件。
+
+「已開始下載 CSV」顯示任務筆數，不含標頭，欄位內有換行的任務也只計一筆。可在瀏覽器的下載清單中查看儲存結果。若無法開始下載，請檢查瀏覽器權限後重試。歷史為空和沒有符合條件的任務時，頁面會分別提示，均不產生檔案。

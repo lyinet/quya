@@ -1,3 +1,4 @@
+import { downloadBlob } from './download'
 import { kinds } from './drafts'
 import type { Section } from './drafts'
 import { fusionCopy, geneFields } from './fusion'
@@ -62,13 +63,5 @@ export function releaseMarkdown(sheet: ReleaseSheet, lang: Language = 'en') {
 }
 
 export function downloadSheet(markdown: string, version: number) {
-  const link = document.createElement('a')
-  link.download = `quya-release-v${version}.md`
-  const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }))
-  try {
-    link.href = url
-    link.click()
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 0)
-  }
+  downloadBlob(`quya-release-v${version}.md`, new Blob([markdown], { type: 'text/markdown;charset=utf-8' }))
 }

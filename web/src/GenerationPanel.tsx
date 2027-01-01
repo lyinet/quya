@@ -3,6 +3,7 @@ import { ProfileAccount, ProfilePicker, useProviderProfiles } from './ProviderPr
 import { AudioPreview } from './AudioPreview'
 import { Load, useAction } from './WorkspaceApi'
 import type { RequestApi, ServerTimeSample } from './WorkspaceApi'
+import { downloadBlob } from './download'
 import type { Draft } from './drafts'
 import {
   applyProgress, cancelAllQueuedPath, cancelGenerationPath, createQueueClock, followGeneration, fusionGenerationLabel,
@@ -958,7 +959,7 @@ function HistorySelect({ label, all, choices, value, onChange, resultsId }: {
 }
 
 function historyExportRow({ item: { status, created_at }, title, provider, model }: HistoryRow) {
-  // Never copy whole snapshots. Prompts and other parameters stay on the page.
+  // Never export whole snapshots. Prompts and other parameters stay on the page.
   return { title, status, provider, model, created_at }
 }
 
@@ -1037,6 +1038,34 @@ function CopyHistory({ rows, lang, resultsId, format }: {
   )
 }
 
+function DownloadHistoryCSV({ rows, hasHistory, lang, resultsId }: {
+  rows: HistoryExportRow[], hasHistory: boolean, lang: GenerationHistoryLanguage, resultsId: string
+}) {
+  const copy = generationHistoryCopy[lang]
+  const [result, setResult] = useState<'csvDownloadStarted' | 'downloadCSVFailed' | 'downloadEmpty' | 'downloadNoMatches'>()
+
+  function downloadVisible() {
+    if (!rows.length) return setResult(hasHistory ? 'downloadNoMatches' : 'downloadEmpty')
+    try {
+      // Only the file needs a BOM for Excel to recognize UTF-8.
+      const file = new Blob(['\uFEFF', historyCSV(rows)], { type: 'text/csv;charset=utf-8' })
+      downloadBlob('quya-generation-history.csv', file)
+      setResult('csvDownloadStarted')
+    } catch {
+      setResult('downloadCSVFailed')
+    }
+  }
+
+  return (
+    <div className="history-copy">
+      <button type="button" className="secondary-button" aria-describedby={resultsId}
+        onClick={downloadVisible}>{copy.downloadCSV}</button>
+      {result === 'downloadCSVFailed' ? <span role="alert" className="form-error">{copy[result]}</span>
+        : <span role="status">{result && copy[result]}{result === 'csvDownloadStarted' && ` · ${rows.length}`}</span>}
+    </div>
+  )
+}
+
 function HistoryItems({ history, current, lang, receipt, queueVersion, paused, busy, pending, execute }: {
   history: GenerationHistory[], current?: Generation, lang: GenerationHistoryLanguage, receipt?: QueueRetry,
   queueVersion: number, paused: boolean, busy: boolean, pending?: Command, execute: (action: Command) => void
@@ -1101,7 +1130,7 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
   // Drop pending feedback when the visible export changes, but keep it through
   // polls that return the same rows and export fields.
   const exportRows = visible.map(historyExportRow)
-  const copyKey = JSON.stringify([query, filter, date, provider, model, order, !history.length, exportRows])
+  const exportKey = JSON.stringify([query, filter, date, provider, model, order, !history.length, exportRows])
   return (
     <section className="generation-history" aria-label={copy.title}>
       <h3>{copy.title}</h3>
@@ -1174,8 +1203,9 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
           {!visible.length && ' · ' + emptyMessage}
         </p>
         {historyCopyFormats.map(format => (
-          <CopyHistory key={copyKey + format.label} rows={exportRows} lang={lang} resultsId={resultsId} format={format} />
+          <CopyHistory key={exportKey + format.label} rows={exportRows} lang={lang} resultsId={resultsId} format={format} />
         ))}
+        <DownloadHistoryCSV key={exportKey} rows={exportRows} hasHistory={history.length > 0} lang={lang} resultsId={resultsId} />
       </div>
       {visible.map(({ item, match }) => {
         const ready = positionReady(item, queueVersion)
