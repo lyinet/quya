@@ -1015,6 +1015,21 @@ function historyMarkdownTable(rows: HistoryExportRow[]) {
   return [line(historyColumns), line(historyColumns.map(() => '---')), ...lines].join('\n')
 }
 
+function historyHTMLTableCell(value: string) {
+  return guardHistoryFormula(historySingleLine(value))
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&#39;')
+}
+
+function historyHTMLTable(rows: HistoryExportRow[]) {
+  const header = historyColumns.map(name => `<th>${name}</th>`).join('')
+  const lines = rows.map(row => {
+    const cells = historyColumns.map(name => `<td>${historyHTMLTableCell(row[name] ?? '')}</td>`)
+    return `<tr>${cells.join('')}</tr>`
+  })
+  return ['<table>', `<thead><tr>${header}</tr></thead>`, '<tbody>', ...lines, '</tbody>', '</table>'].join('\n')
+}
+
 function historyTSV(rows: HistoryExportRow[]) {
   const lines = rows.map(row => historyColumns.map(name => historySingleLine(row[name] ?? '')).join('\t'))
   return [historyColumns.join('\t'), ...lines].join('\n')
@@ -1040,6 +1055,10 @@ const historyCopyFormats = [
   {
     serialize: historyMarkdownTable, label: 'copyMarkdownTable', copying: 'copyingMarkdownTable',
     success: 'markdownTableCopied', failure: 'copyMarkdownTableFailed', empty: 'copyEmpty', noMatches: 'copyNoMatches',
+  },
+  {
+    serialize: historyHTMLTable, label: 'copyHTMLTable', copying: 'copyingHTMLTable',
+    success: 'htmlTableCopied', failure: 'copyHTMLTableFailed', empty: 'copyEmpty', noMatches: 'copyNoMatches',
   },
   { serialize: historyTSV, label: 'copyTSV', copying: 'copyingTSV', success: 'tsvCopied', failure: 'copyTSVFailed' },
   { serialize: historyCSV, label: 'copyCSV', copying: 'copyingCSV', success: 'csvCopied', failure: 'copyCSVFailed' },
@@ -1080,6 +1099,10 @@ const historyDownloadFormats = [
   {
     serialize: historyJSON, filename: 'quya-generation-history.json', type: 'application/json;charset=utf-8',
     label: 'downloadJSON', success: 'jsonDownloadStarted', failure: 'downloadJSONFailed',
+  },
+  {
+    serialize: historyPlainText, filename: 'quya-generation-history.txt', type: 'text/plain;charset=utf-8',
+    label: 'downloadPlainText', success: 'plainTextDownloadStarted', failure: 'downloadPlainTextFailed',
   },
   {
     serialize: historyMarkdown, filename: 'quya-generation-history-list.md', type: 'text/markdown;charset=utf-8',

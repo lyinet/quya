@@ -1787,3 +1787,50 @@ All languages use the five labels above. Missing values appear as `—`. Tabs an
 「已复制纯文本」显示任务条数。历史为空时提示「没有可复制的生成历史，剪贴板未更改。」筛选后无匹配时提示「没有符合条件的任务可复制，剪贴板未更改。」两种情况均不写入剪贴板。复制失败时，请检查剪贴板权限后重试。
 
 「已複製純文字」顯示任務筆數。歷史為空時提示「沒有可複製的生成歷史，剪貼簿未變更。」篩選後沒有符合條件的任務時提示「沒有符合條件的任務可複製，剪貼簿未變更。」兩種情況均不寫入剪貼簿。複製失敗時，請檢查剪貼簿權限後重試。
+
+<a id="s60"></a>
+
+### S60 · Download visible generation history as a plain text list file / 下载可见生成历史为纯文本列表文件 / 下載可見生成歷史為純文字清單檔案
+
+Select **Download plain text** to save `quya-generation-history.txt` without changing the clipboard. The file contains the jobs matching the search, status, provider, model and creation date when you click, in [display order](#s46). Its UTF-8 bytes match [**Copy plain text**](#s59) for the same view. Each job takes one line, with a single LF between jobs and no BOM, header or trailing newline.
+
+点击「下载纯文本」保存 `quya-generation-history.txt`，剪贴板内容不变。文件按[显示顺序](#s46)列出点击时符合搜索、状态、供应商、模型和创建日期条件的任务。UTF-8 文件与同一视图下[「复制纯文本」](#s59)的内容逐字节一致。每条任务一行，任务之间用一个 LF 分隔，无 BOM、表头或末尾换行。
+
+點選「下載純文字」儲存 `quya-generation-history.txt`，剪貼簿內容不變。檔案依[顯示順序](#s46)列出點選當下符合搜尋、狀態、供應商、模型和建立日期條件的任務。UTF-8 檔案與相同畫面下[「複製純文字」](#s59)的內容逐位元組一致。每筆任務一行，以一個 LF 分隔，沒有 BOM、表頭或結尾換行。
+
+**Plain text download started** shows the number of jobs. An empty history shows “No history to download.” Filters with no matches show “No matching jobs to download.” Neither creates a file. If the download fails to start, check browser permissions and try again.
+
+「已开始下载纯文本」显示任务条数。历史为空时提示「没有可下载的生成历史。」筛选后无匹配时提示「没有符合条件的任务可下载。」两种情况均不生成文件。若无法开始下载，请检查浏览器权限后重试。
+
+「已開始下載純文字」顯示任務筆數。歷史為空時提示「沒有可下載的生成歷史。」篩選後沒有符合條件的任務時提示「沒有符合條件的任務可下載。」兩種情況均不產生檔案。若無法開始下載，請檢查瀏覽器權限後重試。
+
+<a id="s61"></a>
+
+### S61 · Copy visible generation history as an HTML table / 复制可见生成历史为 HTML 表格文本 / 複製可見生成歷史為 HTML 表格文字
+
+Select **Copy HTML table** to copy the table source as plain text. The search, status, provider, model and creation date filters apply at click time. Each visible job gets one row in [display order](#s46). The five columns preserve the live status and original timestamp. Missing values leave blank cells. Prompts and lyrics stay out of the table, even when a prompt matches the search.
+
+点击「复制 HTML 表格」，将表格源码以纯文本形式复制到剪贴板。点击时符合搜索、状态、供应商、模型和创建日期条件的任务按[显示顺序](#s46)排列，每条一行。五列中保留实时状态和原始时间戳，缺失值留空。即使搜索命中提示词，表格也不包含提示词或歌词。
+
+點選「複製 HTML 表格」，將表格原始碼以純文字形式複製到剪貼簿。點選當下符合搜尋、狀態、供應商、模型和建立日期條件的任務依[顯示順序](#s46)排列，每筆一列。五個欄位保留即時狀態與原始時間戳記，缺少的值留空。即使搜尋符合提示詞，表格也不包含提示詞或歌詞。
+
+```html
+<table>
+<thead><tr><th>title</th><th>status</th><th>provider</th><th>model</th><th>created_at</th></tr></thead>
+<tbody>
+<tr><td>Sun &amp; Moon</td><td>running</td><td>mock</td><td></td><td>2027-01-01T12:00:00.000006+02:00</td></tr>
+</tbody>
+</table>
+```
+
+As in the [Markdown table](#s54), tabs and line breaks (CRLF, CR or LF) become spaces, and values starting with `=`, `+`, `-` or `@` get a leading apostrophe. The copy escapes `&`, `<`, `>`, double quotes and apostrophes as `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&#39;`. Text such as `</td><td>` stays in one cell.
+
+与 [Markdown 表格](#s54) 一样，制表符和换行（CRLF、CR 或 LF）替换为空格，以 `=`、`+`、`-` 或 `@` 开头的值加上前导单引号。`&`、`<`、`>`、双引号和单引号分别转义为 `&amp;`、`&lt;`、`&gt;`、`&quot;` 和 `&#39;`。`</td><td>` 这样的文本会留在同一单元格内。
+
+與 [Markdown 表格](#s54) 相同，定位字元和換行（CRLF、CR 或 LF）替換為空格，以 `=`、`+`、`-` 或 `@` 開頭的值加上前導單引號。`&`、`<`、`>`、雙引號和單引號分別跳脫為 `&amp;`、`&lt;`、`&gt;`、`&quot;` 和 `&#39;`。`</td><td>` 這類文字會留在同一儲存格內。
+
+**HTML table copied** counts only job rows. An empty history shows “No history to copy. Clipboard unchanged.” Filters with no matches show “No matching jobs to copy. Clipboard unchanged.” Neither copies even a header. If copying fails, check clipboard access and try again.
+
+「已复制 HTML 表格」只统计任务行，不含表头。历史为空时提示「没有可复制的生成历史，剪贴板未更改。」筛选后无匹配时提示「没有符合条件的任务可复制，剪贴板未更改。」两种情况均不写入剪贴板，连表头也不会复制。若复制失败，请检查剪贴板权限后重试。
+
+「已複製 HTML 表格」只計算任務筆數，不含表頭。歷史為空時提示「沒有可複製的生成歷史，剪貼簿未變更。」篩選後沒有符合條件的任務時提示「沒有符合條件的任務可複製，剪貼簿未變更。」兩種情況均不寫入剪貼簿，連表頭也不會複製。若複製失敗，請檢查剪貼簿權限後重試。

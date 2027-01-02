@@ -320,6 +320,11 @@ test('history date counts combine with live status, search, provider and model f
     const lines = rows.map(row => '| ' + Object.values(row).join(' | ') + ' |')
     assert.equal(texts.at(-1), [historyMarkdownTableHeader, ...lines].join('\n'))
     assert.equal(feedback('Copy Markdown table'), 'Markdown table copied · ' + rows.length)
+    assert.equal(feedback('Copy HTML table'), '')
+    await click('Copy HTML table')
+    const htmlRows = rows.map(row => '<tr><td>' + Object.values(row).join('</td><td>') + '</td></tr>')
+    assert.equal(texts.at(-1), [historyHTMLTableHeader, ...htmlRows, '</tbody>', '</table>'].join('\n'))
+    assert.equal(feedback('Copy HTML table'), 'HTML table copied · ' + rows.length)
     assert.equal(feedback('Download TSV'), '')
     await click('Copy TSV')
     assert.equal(texts.at(-1), [historyTSVHeader, ...rows.map(row => Object.values(row).join('\t'))].join('\n'))
@@ -639,6 +644,7 @@ test('history JSON copies only visible fields in screen order after search, stat
 
 test('history plain text uses live status, all five filters and each display order', async t => {
   const { clipboard, texts } = historyClipboard(t)
+  const downloads = historyDownloads(t)
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2027-01-03T12:00:00Z') })
   const params = { title: 'Moon', provider: 'alpha', model: 'Slate' }
   const rows = [
@@ -654,8 +660,11 @@ test('history plain text uses live status, all five filters and each display ord
   const { render, state, container, click, button } = setup(t, rows)
   await render()
   const label = 'Copy plain text'
-  assert.equal(button(label).getAttribute('type'), 'button')
-  assert.equal(button(label).getAttribute('aria-describedby'), historySearch(container).getAttribute('aria-describedby'))
+  const download = 'Download plain text'
+  for (const action of [label, download]) {
+    assert.equal(button(action).getAttribute('type'), 'button')
+    assert.equal(button(action).getAttribute('aria-describedby'), historySearch(container).getAttribute('aria-describedby'))
+  }
   const queued = clipboard.pending = Promise.withResolvers()
   await click(label)
   assert.match(texts[0], /^title: J \*Moon\* · status: queued/u)
@@ -682,14 +691,18 @@ test('history plain text uses live status, all five filters and each display ord
     await click(label)
     assert.equal(texts.at(-1), revisions.map(revision => lines[revision]).join('\n'))
     assert.equal(historyExportFeedback(button, label).textContent, 'Plain text copied · 3')
+    assert.equal(downloadFeedback(button, download).textContent, '')
+    await checkHistoryDownload(click, downloads, texts, 'plain text')
+    assert.equal(downloadFeedback(button, download).textContent, 'Plain text download started · 3')
   }
   assert.equal(texts.length, 4)
   assert.deepEqual([state.historyReads, state.accountReads], reads)
   assert.deepEqual(state.posts, [])
 })
 
-test('history plain text keeps identical UTF-8 bytes and one line per job in all languages', async t => {
+test('history plain text download matches Copy plain text bytes and one line per job in all languages', async t => {
   const { texts } = historyClipboard(t)
+  const downloads = historyDownloads(t)
   const rows = [
     { ...job('literal', 'failed'), params: { title: '  +曲芽\tA\r\nB\rC\nD\u2028E\u2029F\vG\fH\u0085🎵  ',
       provider: 'a|b\tc', route_model: 'x\\y\n"z"', prompt: 'hidden prompt', lyrics: 'hidden lyrics' } },
@@ -702,10 +715,10 @@ test('history plain text keeps identical UTF-8 bytes and one line per job in all
     'title: — · status: failed · provider: — · model: — · created_at: 2026-12-31T20:00:00Z',
   )
   await render()
-  for (const [lang, label, success] of [
-    ['en', 'Copy plain text', 'Plain text copied · 2'],
-    ['zh', '复制纯文本', '已复制纯文本 · 2'],
-    ['zh-TW', '複製純文字', '已複製純文字 · 2'],
+  for (const [lang, label, success, download, started] of [
+    ['en', 'Copy plain text', 'Plain text copied · 2', 'Download plain text', 'Plain text download started · 2'],
+    ['zh', '复制纯文本', '已复制纯文本 · 2', '下载纯文本', '已开始下载纯文本 · 2'],
+    ['zh-TW', '複製純文字', '已複製純文字 · 2', '下載純文字', '已開始下載純文字 · 2'],
   ]) {
     await language(lang)
     const count = texts.length
@@ -713,6 +726,8 @@ test('history plain text keeps identical UTF-8 bytes and one line per job in all
     assert.equal(texts.length, count + 1)
     assert.deepEqual(encoder.encode(texts.at(-1)), expected)
     assert.equal(historyExportFeedback(button, label).textContent, success)
+    await checkHistoryDownload(click, downloads, texts, 'plain text', download)
+    assert.equal(downloadFeedback(button, download).textContent, started)
   }
 })
 
@@ -905,6 +920,129 @@ test('history Markdown table distinguishes empty history and no matches, then re
     zhSuffix: ' Markdown 表格', emptyFeedback: historyCopyEmptyFeedback,
   }))
 
+const historyHTMLTableHeader = [
+  '<table>',
+  '<thead><tr><th>title</th><th>status</th><th>provider</th><th>model</th><th>created_at</th></tr></thead>',
+  '<tbody>',
+].join('\n')
+
+test('history HTML table escapes cells, leaves missing values blank and counts only visible jobs in all languages', async t => {
+  const { texts } = historyClipboard(t)
+  const created_at = '2026-12-31T20:00:00.123456789+02:00'
+  const rows = [
+    { title: `星</td><td> "O'Neil" &amp;\r\n月 🎶`, provider: '<alpha> & "beta"', route_model: "x'y\tz", model: 'unused' },
+    { direction: { title: '=1+2' }, provider: '+a\rb', model: '-mix\ntwo' },
+    { title: '@Moon', provider: '&#39;', model: 'A|B' },
+    {},
+  ].map((params, index) => ({
+    ...job('html' + index, 'failed', index + 1), mock: false, created_at,
+    params: { ...params, prompt: 'needle in prompt', lyrics: 'hidden lyrics' },
+  }))
+  rows.push({ ...job('excluded', 'failed', 5), params: { title: 'Excluded' } })
+  const { render, container, click, button, language } = setup(t, rows, { noPreview: true })
+  await render()
+  await searchHistory(container, 'needle')
+  assert.equal(historyResults(container), 'Matching jobs · 4 / 5')
+  assert.deepEqual(historyRevisions(container), [1, 2, 3, 4])
+  const expected = [
+    historyHTMLTableHeader,
+    '<tr><td>星&lt;/td&gt;&lt;td&gt; &quot;O&#39;Neil&quot; &amp;amp; 月 🎶</td><td>failed</td>' +
+      `<td>&lt;alpha&gt; &amp; &quot;beta&quot;</td><td>x&#39;y z</td><td>${created_at}</td></tr>`,
+    `<tr><td>&#39;=1+2</td><td>failed</td><td>&#39;+a b</td><td>&#39;-mix two</td><td>${created_at}</td></tr>`,
+    `<tr><td>&#39;@Moon</td><td>failed</td><td>&amp;#39;</td><td>A|B</td><td>${created_at}</td></tr>`,
+    `<tr><td></td><td>failed</td><td></td><td></td><td>${created_at}</td></tr>`,
+    '</tbody>', '</table>',
+  ].join('\n')
+  for (const [lang, label, success] of [
+    ['en', 'Copy HTML table', 'HTML table copied · 4'],
+    ['zh', '复制 HTML 表格', '已复制 HTML 表格 · 4'],
+    ['zh-TW', '複製 HTML 表格', '已複製 HTML 表格 · 4'],
+  ]) {
+    await language(lang)
+    assert.equal(button(label).getAttribute('type'), 'button')
+    assert.equal(button(label).getAttribute('aria-describedby'), historySearch(container).getAttribute('aria-describedby'))
+    await click(label)
+    assert.equal(texts.at(-1), expected)
+    assert.equal(historyExportFeedback(button, label).textContent, success)
+  }
+  assert.equal(texts.length, 3)
+})
+
+test('history HTML table distinguishes empty history and no matches, then retries in all languages', t =>
+  checkHistoryCopyFeedback(t, 'HTML table', historyHTMLTableHeader + '\n', {
+    zhSuffix: ' HTML 表格', emptyFeedback: historyCopyEmptyFeedback,
+  }))
+
+test('history plain text download and HTML table count identical rows separately across refreshes', async t => {
+  const { texts } = historyClipboard(t)
+  const downloads = historyDownloads(t)
+  const rows = [2, 1].map(revision => ({
+    ...job('duet-' + revision, 'failed', revision),
+    params: { title: 'A & B', prompt: 'duet take ' + revision },
+  }))
+  const { render, state, container, button, click } = setup(t, rows, { noPreview: true })
+  const line = 'title: A & B · status: failed · provider: mock · model: — · created_at: 2026-12-31T20:00:00Z'
+  const html = '<tr><td>A &amp; B</td><td>failed</td><td>mock</td><td></td><td>2026-12-31T20:00:00Z</td></tr>'
+  const feedback = label => historyExportFeedback(button, label).textContent
+  await render()
+  await searchHistory(container, 'duet')
+  for (const visible of [rows, rows.slice(1), rows]) {
+    state.rows = visible
+    await act(async () => globalThis.document.emit('visibilitychange'))
+    assert.equal(historySearch(container).value, 'duet')
+    assert.deepEqual(historyRevisions(container), visible.map(row => row.revision))
+    assert.equal(feedback('Download plain text'), '')
+    assert.equal(feedback('Copy HTML table'), '')
+    await click('Copy plain text')
+    assert.equal(texts.at(-1), visible.map(() => line).join('\n'))
+    await checkHistoryDownload(click, downloads, texts, 'plain text')
+    assert.equal(feedback('Download plain text'), 'Plain text download started · ' + visible.length)
+    await click('Copy HTML table')
+    assert.equal(texts.at(-1), [historyHTMLTableHeader, ...visible.map(() => html), '</tbody>', '</table>'].join('\n'))
+    assert.equal(feedback('Copy HTML table'), 'HTML table copied · ' + visible.length)
+  }
+  assert.equal(texts.length, 6)
+  assert.equal(downloads.files.length, 3)
+})
+
+test('history plain text download follows the current view during a pending HTML table copy', async t => {
+  const { clipboard, texts } = historyClipboard(t)
+  const downloads = historyDownloads(t)
+  const rows = ['Sun', 'Moon'].map((title, i) => ({ ...job(title, 'failed', i + 1), params: { title } }))
+  const { render, state, container, button, click } = setup(t, rows, { noPreview: true })
+  const copy = 'Copy HTML table'
+  const download = 'Download plain text'
+  const feedback = label => historyExportFeedback(button, label).textContent
+  await render()
+  clipboard.pending = Promise.withResolvers()
+  await click(copy)
+  assert.equal(feedback(copy), 'Copying HTML table…')
+  await searchHistory(container, 'Moon')
+  await click(download)
+  assert.equal(feedback(download), 'Plain text download started · 1')
+  assert.equal(await downloads.files[0].text(),
+    'title: Moon · status: failed · provider: mock · model: — · created_at: 2026-12-31T20:00:00Z')
+
+  await searchHistory(container, 'absent')
+  await click(copy)
+  await click(download)
+  assert.equal(feedback(copy), historyCopyEmptyFeedback.en.noMatches)
+  assert.equal(feedback(download), 'No matching jobs to download.')
+  state.rows = []
+  await act(async () => globalThis.document.emit('visibilitychange'))
+  assert.equal(historySearch(container).value, 'absent')
+  assert.equal(feedback(copy), '')
+  assert.equal(feedback(download), '')
+  await click(copy)
+  await click(download)
+  await act(async () => clipboard.pending.reject(new Error('Synthetic late denial')))
+  assert.equal(feedback(copy), historyCopyEmptyFeedback.en.empty)
+  assert.equal(feedback(download), 'No history to download.')
+  assert.equal(texts.length, 1)
+  assert.equal(downloads.files.length, 1)
+  assert.equal(downloads.links.length, 1)
+})
+
 const historyTSVHeader = 'title\tstatus\tprovider\tmodel\tcreated_at'
 const historyCSVHeader = 'title,status,provider,model,created_at'
 
@@ -936,20 +1074,22 @@ function downloadFeedback(button, label = 'Download CSV') {
   return historyExportFeedback(button, label)
 }
 
-async function checkHistoryDownload(click, downloads, texts, format) {
+async function checkHistoryDownload(click, downloads, texts, format, label = 'Download ' + format) {
   const count = downloads.files.length + 1
   const writes = texts.length
-  await click('Download ' + format)
+  await click(label)
   assert.equal(texts.length, writes)
   assert.equal(downloads.files.length, count)
   assert.equal(downloads.links.length, count)
   const filenames = {
-    JSON: 'quya-generation-history.json', Markdown: 'quya-generation-history-list.md',
+    JSON: 'quya-generation-history.json', 'plain text': 'quya-generation-history.txt', Markdown: 'quya-generation-history-list.md',
     CSV: 'quya-generation-history.csv', TSV: 'quya-generation-history.tsv',
   }
   assert.deepEqual(downloads.links.at(-1), { download: filenames[format], href: 'blob:history-' + count })
   const file = downloads.files.at(-1)
-  const types = { JSON: 'application/json', Markdown: 'text/markdown', CSV: 'text/csv', TSV: 'text/tab-separated-values' }
+  const types = {
+    JSON: 'application/json', 'plain text': 'text/plain', Markdown: 'text/markdown', CSV: 'text/csv', TSV: 'text/tab-separated-values',
+  }
   assert.equal(file.type, types[format] + ';charset=utf-8')
   // Blob.text() strips a leading BOM. Only CSV should add one to the copied text.
   const expected = (format === 'CSV' ? '\uFEFF' : '') + texts.at(-1)
@@ -1032,17 +1172,23 @@ for (const [format, record] of [
     t => checkHistoryDownloadFeedback(t, format, record))
 }
 
-async function checkHistoryDownloadFeedback(t, format, record) {
+test('history plain text download distinguishes empty and filtered results, reports failures and retries in all languages', t =>
+  checkHistoryDownloadFeedback(t, 'plain text', 'title: — · status: failed · provider: mock · model: — · created_at: 2026-12-31T20:00:00Z', {
+    zhSuffix: '纯文本', twSuffix: '純文字',
+  }))
+
+async function checkHistoryDownloadFeedback(t, format, record, { zhSuffix = ' ' + format, twSuffix = zhSuffix } = {}) {
   const { texts } = historyClipboard(t)
   const downloads = historyDownloads(t)
   const { render, state, container, language, button, click } = setup(t, [], { noPreview: true })
+  const name = format[0].toUpperCase() + format.slice(1)
   const labels = [
     ['en', `Download ${format}`, 'No history to download.', 'No matching jobs to download.',
-      `Could not start the ${format} download. Check browser permissions and try again.`, `${format} download started · 1`],
-    ['zh', `下载 ${format}`, '没有可下载的生成历史。', '没有符合条件的任务可下载。',
-      `无法开始下载 ${format}，请检查浏览器权限后重试。`, `已开始下载 ${format} · 1`],
-    ['zh-TW', `下載 ${format}`, '沒有可下載的生成歷史。', '沒有符合條件的任務可下載。',
-      `無法開始下載 ${format}，請檢查瀏覽器權限後重試。`, `已開始下載 ${format} · 1`],
+      `Could not start the ${format} download. Check browser permissions and try again.`, `${name} download started · 1`],
+    ['zh', `下载${zhSuffix}`, '没有可下载的生成历史。', '没有符合条件的任务可下载。',
+      `无法开始下载${zhSuffix}，请检查浏览器权限后重试。`, `已开始下载${zhSuffix} · 1`],
+    ['zh-TW', `下載${twSuffix}`, '沒有可下載的生成歷史。', '沒有符合條件的任務可下載。',
+      `無法開始下載${twSuffix}，請檢查瀏覽器權限後重試。`, `已開始下載${twSuffix} · 1`],
   ]
   await render()
   assert.ok(button('Download ' + format))
@@ -1061,6 +1207,7 @@ async function checkHistoryDownloadFeedback(t, format, record) {
   }
   assert.deepEqual(downloads.files, [])
   assert.deepEqual(downloads.links, [])
+  assert.deepEqual(texts, [])
   await searchHistory(container, '')
   for (const [lang, label, , , failed, started] of labels) {
     await language(lang)
