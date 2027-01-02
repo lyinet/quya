@@ -1071,6 +1071,10 @@ const historyDownloadFormats = [
     label: 'downloadJSON', success: 'jsonDownloadStarted', failure: 'downloadJSONFailed',
   },
   {
+    serialize: historyMarkdown, filename: 'quya-generation-history-list.md', type: 'text/markdown;charset=utf-8',
+    label: 'downloadMarkdown', success: 'markdownDownloadStarted', failure: 'markdownDownloadFailed',
+  },
+  {
     // Only the CSV file needs a BOM for Excel to recognize UTF-8.
     serialize: (rows: HistoryExportRow[]) => '\uFEFF' + historyCSV(rows),
     filename: 'quya-generation-history.csv', type: 'text/csv;charset=utf-8',

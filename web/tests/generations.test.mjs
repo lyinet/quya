@@ -519,12 +519,15 @@ test('queue hints are one-based, localized, and hidden for invalid or stale data
   }
 })
 
-test('history JSON download uses English by default and resolves both Chinese locale tags', () => {
+test('history downloads use English by default and resolve both Chinese locale tags', () => {
   assert.equal(generationHistoryCopy[generationLanguage('')].downloadJSON, 'Download JSON')
+  assert.equal(generationHistoryCopy[generationLanguage('')].downloadMarkdown, 'Download Markdown')
   for (const [tag, label] of [['zh-CN', '下载 JSON'], ['zh-TW', '下載 JSON']]) {
     assert.equal(generationHistoryCopy[tag], generationHistoryCopy[generationLanguage(tag)])
     assert.equal(generationHistoryCopy[tag].downloadJSON, label)
   }
+  assert.equal(generationHistoryCopy[generationLanguage('zh-CN')].downloadMarkdown, '下载 Markdown')
+  assert.equal(generationHistoryCopy[generationLanguage('zh-TW')].downloadMarkdown, '下載 Markdown')
 })
 
 test('cancelled snapshots support explicit resubmission and stay terminal across SSE reconnects', async () => {

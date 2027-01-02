@@ -1738,3 +1738,25 @@ UTF-8 檔案內容與[複製 JSON](#s47) 的位元組完全一致，採用兩個
 「已开始下载 JSON」显示数组中的任务条数。历史为空时提示「没有可下载的生成历史。」筛选后无匹配时提示「没有符合条件的任务可下载。」两种情况均不发起下载。若无法开始下载，请检查浏览器权限后重试。
 
 「已開始下載 JSON」顯示陣列中的任務筆數。歷史為空時提示「沒有可下載的生成歷史。」篩選後沒有符合條件的任務時提示「沒有符合條件的任務可下載。」兩種情況均不啟動下載。若無法開始下載，請檢查瀏覽器權限後重試。
+
+<a id="s58"></a>
+
+### S58 · Download visible generation history as a Markdown list file / 下载可见生成历史为 Markdown 列表文件 / 下載可見生成歷史為 Markdown 清單檔案
+
+Select **Download Markdown** to save the visible jobs as `quya-generation-history-list.md`. The current search, status, provider, model and [creation date](#s51) filters apply at click time, and jobs follow the [display order](#s46). The download uses the same live status, original timestamp and omitted fields as [Copy Markdown](#s49).
+
+点击「下载 Markdown」，将点击时符合当前搜索、状态、供应商、模型和[创建日期](#s51)条件的可见任务按[显示顺序](#s46)保存为 `quya-generation-history-list.md`。下载沿用[复制 Markdown](#s49)的实时状态、原始时间戳和字段省略规则。
+
+點選「下載 Markdown」，將點選當下符合目前搜尋、狀態、供應商、模型和[建立日期](#s51)條件的可見任務依[顯示順序](#s46)儲存為 `quya-generation-history-list.md`。下載沿用[複製 Markdown](#s49)的即時狀態、原始時間戳記和欄位省略規則。
+
+The UTF-8 file is byte-for-byte identical to [Copy Markdown](#s49). It has no BOM or trailing newline. Titles, providers and models use the same Markdown escaping, and line breaks remain the literal `\\n`. Prompts and lyrics stay out of the file. Downloading never writes to the clipboard, including when a prompt matches the search.
+
+UTF-8 文件内容与[复制 Markdown](#s49)逐字节一致，不添加 BOM 或末尾换行。标题、供应商和模型使用相同的 Markdown 转义，换行保留为文字 `\\n`。文件不包含提示词或歌词，即使搜索命中提示词也一样。下载不会写入剪贴板。
+
+UTF-8 檔案內容與[複製 Markdown](#s49)逐位元組一致，不加入 BOM 或結尾換行。標題、供應商和模型使用相同的 Markdown 跳脫處理，換行保留為文字 `\\n`。檔案不包含提示詞或歌詞，即使搜尋符合提示詞也一樣。下載不會寫入剪貼簿。
+
+**Markdown download started** shows the number of jobs. An empty history shows “No history to download.” A filter with no matches shows “No matching jobs to download.” Neither starts a file or changes the clipboard. If the download fails to start, check browser permissions and try again.
+
+「已开始下载 Markdown」显示任务条数。历史为空时提示「没有可下载的生成历史。」筛选后无匹配时提示「没有符合条件的任务可下载。」两种情况均不生成文件，也不会改写剪贴板。若无法开始下载，请检查浏览器权限后重试。
+
+「已開始下載 Markdown」顯示任務筆數。歷史為空時提示「沒有可下載的生成歷史。」篩選後沒有符合條件的任務時提示「沒有符合條件的任務可下載。」兩種情況均不產生檔案，也不會變更剪貼簿。若無法開始下載，請檢查瀏覽器權限後重試。

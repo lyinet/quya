@@ -821,9 +821,13 @@ async function checkHistoryDownload(click, downloads, texts, format) {
   assert.equal(texts.length, writes)
   assert.equal(downloads.files.length, count)
   assert.equal(downloads.links.length, count)
-  assert.deepEqual(downloads.links.at(-1), { download: 'quya-generation-history.' + format.toLowerCase(), href: 'blob:history-' + count })
+  const filenames = {
+    JSON: 'quya-generation-history.json', Markdown: 'quya-generation-history-list.md',
+    CSV: 'quya-generation-history.csv', TSV: 'quya-generation-history.tsv',
+  }
+  assert.deepEqual(downloads.links.at(-1), { download: filenames[format], href: 'blob:history-' + count })
   const file = downloads.files.at(-1)
-  const types = { JSON: 'application/json', CSV: 'text/csv', TSV: 'text/tab-separated-values' }
+  const types = { JSON: 'application/json', Markdown: 'text/markdown', CSV: 'text/csv', TSV: 'text/tab-separated-values' }
   assert.equal(file.type, types[format] + ';charset=utf-8')
   // Blob.text() strips a leading BOM. Only CSV should add one to the copied text.
   const expected = (format === 'CSV' ? '\uFEFF' : '') + texts.at(-1)
@@ -898,6 +902,7 @@ test('history CSV guards formula prefixes before quoting and leaves the other fo
 
 for (const [format, record] of [
   ['JSON', JSON.stringify([{ title: '', status: 'failed', provider: 'mock', created_at: '2026-12-31T20:00:00Z' }], null, 2)],
+  ['Markdown', '- title:\n  - status: failed\n  - provider: mock\n  - created_at: 2026-12-31T20:00:00Z'],
   ['CSV', historyCSVHeader + '\r\n,failed,mock,,2026-12-31T20:00:00Z'],
   ['TSV', historyTSVHeader + '\n\tfailed\tmock\t\t2026-12-31T20:00:00Z'],
 ]) {
@@ -987,6 +992,109 @@ test('history JSON download matches Copy JSON bytes for escapes, Unicode, missin
   assert.equal(downloads.links.length, 2)
   assert.deepEqual(new Uint8Array(await downloads.files[1].arrayBuffer()), new TextEncoder().encode(JSON.stringify([dawn], null, 2)))
   assert.equal(downloadFeedback(button, 'Download JSON').textContent, 'JSON download started · 1')
+})
+
+test('history Markdown list download matches Copy Markdown bytes in filtered display order', async t => {
+  const { texts } = historyClipboard(t)
+  const downloads = historyDownloads(t)
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2027, 0, 2, 12).getTime() })
+  const stamp = days => new Date(2027, 0, 2 - days, 12).toISOString()
+  const rows = [
+    { ...job('newer', 'running', 3), created_at: stamp(0), params: { title: 'Z *Moon*', provider: 'alpha', route_model: 'Slate' } },
+    { ...job('older', 'running', 2), created_at: stamp(3), params: { title: 'M [Moon]', provider: 'alpha', route_model: 'Slate' } },
+    { ...job('other', 'failed', 1), created_at: stamp(10), params: { title: 'Moon', provider: 'beta', route_model: 'Slate' } },
+  ]
+  const { render, container, click, button, language } = setup(t, rows, { noPreview: true })
+  await render()
+  await searchHistory(container, 'moon')
+  await click('Last 7 days (2)')
+  await click('Generating (2)')
+  await chooseHistory(container, 'Provider', 'alpha')
+  await chooseHistory(container, 'Model', 'Slate')
+  const expected = {
+    'Newest first': [
+      String.raw`- title: Z \*Moon\*
+  - status: running
+  - provider: alpha
+  - model: Slate
+  - created_at: ${stamp(0)}`,
+      String.raw`- title: M \[Moon\]
+  - status: running
+  - provider: alpha
+  - model: Slate
+  - created_at: ${stamp(3)}`,
+    ],
+    'Oldest first': [
+      String.raw`- title: M \[Moon\]
+  - status: running
+  - provider: alpha
+  - model: Slate
+  - created_at: ${stamp(3)}`,
+      String.raw`- title: Z \*Moon\*
+  - status: running
+  - provider: alpha
+  - model: Slate
+  - created_at: ${stamp(0)}`,
+    ],
+    'Title A–Z': [
+      String.raw`- title: M \[Moon\]
+  - status: running
+  - provider: alpha
+  - model: Slate
+  - created_at: ${stamp(3)}`,
+      String.raw`- title: Z \*Moon\*
+  - status: running
+  - provider: alpha
+  - model: Slate
+  - created_at: ${stamp(0)}`,
+    ],
+  }
+  for (const [order, lines] of Object.entries(expected)) {
+    await click(order)
+    await click('Copy Markdown')
+    const copied = texts.at(-1)
+    assert.equal(copied, lines.join('\n\n'))
+    await click('Download Markdown')
+    const count = downloads.files.length
+    assert.deepEqual(downloads.links.at(-1), { download: 'quya-generation-history-list.md', href: 'blob:history-' + count })
+    assert.equal(downloads.files.at(-1).type, 'text/markdown;charset=utf-8')
+    assert.deepEqual(new Uint8Array(await downloads.files.at(-1).arrayBuffer()), new TextEncoder().encode(copied))
+    assert.equal(downloadFeedback(button, 'Download Markdown').textContent, 'Markdown download started · 2')
+  }
+  assert.equal(texts.length, 3)
+  assert.equal(downloadFeedback(button, 'Download Markdown').textContent, 'Markdown download started · 2')
+  await language('zh')
+  assert.equal(downloadFeedback(button, '下载 Markdown').textContent, '已开始下载 Markdown · 2')
+  await language('zh-TW')
+  assert.equal(downloadFeedback(button, '下載 Markdown').textContent, '已開始下載 Markdown · 2')
+})
+
+test('history Markdown list download distinguishes empty history and no matches in all languages', async t => {
+  const { texts } = historyClipboard(t)
+  const downloads = historyDownloads(t)
+  const { render, state, container, language, button, click } = setup(t, [], { noPreview: true })
+  const labels = [
+    ['en', 'Download Markdown', 'No history to download.', 'No matching jobs to download.'],
+    ['zh', '下载 Markdown', '没有可下载的生成历史。', '没有符合条件的任务可下载。'],
+    ['zh-TW', '下載 Markdown', '沒有可下載的生成歷史。', '沒有符合條件的任務可下載。'],
+  ]
+  await render()
+  for (const [lang, label, empty] of labels) {
+    await language(lang)
+    await click(label)
+    assert.equal(downloadFeedback(button, label).textContent, empty)
+  }
+  state.rows = [job('one', 'failed')]
+  await act(async () => globalThis.document.emit('visibilitychange'))
+  await searchHistory(container, 'missing')
+  for (const [lang, label, , noMatches] of labels) {
+    await language(lang)
+    await click(label)
+    assert.equal(downloadFeedback(button, label).textContent, noMatches)
+  }
+  assert.deepEqual(downloads.files, [])
+  assert.deepEqual(downloads.links, [])
+  assert.deepEqual(texts, [])
 })
 
 test('history TSV download matches Copy TSV bytes for formula prefixes, whitespace, Unicode and blank cells', async t => {
