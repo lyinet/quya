@@ -1694,3 +1694,25 @@ Select **Download Markdown table** beside **Copy Markdown table** to save the vi
 「已开始下载 Markdown 表格」显示任务条数，不含表头和分隔行。若无法开始下载，请检查浏览器权限后重试。历史为空和没有符合条件的任务时分别提示，均不生成文件，也不改写剪贴板。
 
 「已開始下載 Markdown 表格」顯示任務筆數，不含標頭和分隔列。若無法開始下載，請檢查瀏覽器權限後重試。歷史為空和沒有符合條件的任務時分別提示，均不產生檔案，也不變更剪貼簿。
+
+<a id="s56"></a>
+
+### S56 · Download visible generation history as TSV / 下载可见生成历史为 TSV 文件 / 下載可見生成歷史為 TSV 檔案
+
+Select **Download TSV** to save the visible jobs as `quya-generation-history.tsv`. The current search, status, provider, model and [creation date](#s51) filters apply. Jobs follow the [display order](#s46), with their live status at click time and original timestamps. The file contains exactly the UTF-8 bytes of [Copy TSV](#s50), with no BOM or trailing newline. Downloading leaves the clipboard unchanged.
+
+点击「下载 TSV」，将符合当前搜索、状态、供应商、模型和[创建日期](#s51)条件的可见任务按[显示顺序](#s46)保存为 `quya-generation-history.tsv`。保留点击时的实时状态和原始时间戳。文件内容与[复制 TSV](#s50) 的 UTF-8 字节完全一致，不加 BOM 或末尾换行。下载不会写入剪贴板。
+
+點選「下載 TSV」，將符合目前搜尋、狀態、供應商、模型和[建立日期](#s51)條件的可見任務依[顯示順序](#s46)儲存為 `quya-generation-history.tsv`。保留點選當下的即時狀態和原始時間戳記。檔案內容與[複製 TSV](#s50) 的 UTF-8 位元組完全一致，不加 BOM 或結尾換行。下載不會寫入剪貼簿。
+
+The header lists `title`, `status`, `provider`, `model` and `created_at`. Tabs separate fields and LF separates rows. Missing values stay blank. Each tab or line break (CRLF, CR or LF) within a field becomes one space. Both TSV actions preserve leading `=`, `+`, `-` and `@` characters without adding an apostrophe.
+
+表头依次为 `title`、`status`、`provider`、`model` 和 `created_at`。列间用制表符分隔，行间用 LF 分隔。缺失值留空。字段内的每个制表符或换行（CRLF、CR 或 LF）替换为一个空格。两种 TSV 操作都原样保留开头的 `=`、`+`、`-` 和 `@`，不加单引号。
+
+標頭依序為 `title`、`status`、`provider`、`model` 和 `created_at`。欄位間以定位字元分隔，列間以 LF 分隔。缺少的值留空。欄位內的每個定位字元或換行（CRLF、CR 或 LF）替換為一個空格。兩種 TSV 操作都原樣保留開頭的 `=`、`+`、`-` 和 `@`，不加單引號。
+
+**TSV download started** shows the number of jobs, excluding the header. An empty history shows “No history to download.” A filter with no matches shows “No matching jobs to download.” Neither starts a download. If the download fails to start, check browser permissions and try again.
+
+「已开始下载 TSV」显示任务条数，不含表头。历史为空时，页面提示「没有可下载的生成历史。」筛选后无匹配时，页面提示「没有符合条件的任务可下载。」两种情况均不发起下载。若无法开始下载，请检查浏览器权限后重试。
+
+「已開始下載 TSV」顯示任務筆數，不含標頭。歷史為空時，頁面提示「沒有可下載的生成歷史。」篩選後沒有符合條件的任務時，頁面提示「沒有符合條件的任務可下載。」兩種情況均不啟動下載。若無法開始下載，請檢查瀏覽器權限後重試。

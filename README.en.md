@@ -48,6 +48,8 @@ Select **Download Markdown table** to save the same filtered jobs in display ord
 
 To paste generation history into a spreadsheet, select **Copy TSV**. A header row precedes the visible jobs in the current filter and sort order. Each row contains the title, live status, provider, model and original creation time. Missing values leave cells blank. Tabs and line breaks inside cells become spaces. An empty history or no matches leaves the clipboard unchanged. See [S50 · Copy visible generation history as TSV](docs/development.md#s50).
 
+Select **Download TSV** to save the jobs matching the current search, status, provider, model and creation date in display order as `quya-generation-history.tsv`. The UTF-8 file matches **Copy TSV** byte for byte, including all five columns and the handling of tabs and line breaks. Both preserve leading `=`, `+`, `-` and `@` characters without adding an apostrophe. **TSV download started** counts jobs only. An empty history and a search or filter with no matches show different messages and skip the download. The clipboard stays unchanged. See [S56 · Download visible generation history as TSV](docs/development.md#s56).
+
 Select **Copy CSV** to copy the jobs that match the current search, status, provider, model and creation date, in the order shown. The header is `title,status,provider,model,created_at`. Missing values leave cells blank. The copied count excludes the header. CSV quoting preserves commas, double quotes and line breaks within cells. Values starting with `=`, `+`, `-` or `@` get a leading apostrophe (`'`) to guard against spreadsheet formulas. An empty history and a search or filter with no matches show different messages. Neither writes to the clipboard. See [S52 · Copy visible generation history as CSV](docs/development.md#s52).
 
 Select **Download CSV** to save the filtered jobs in display order as `quya-generation-history.csv`. The file uses the **Copy CSV** header, escaping and formula protection, with a UTF-8 byte order mark (BOM) so Excel recognizes the encoding. **CSV download started** shows the job count, excluding the header. A job with line breaks still counts once. If the download fails to start, check browser permissions and try again. An empty history and no matches have separate messages. Neither starts a download. Downloading leaves the clipboard unchanged. See [S53 · Download visible generation history as CSV](docs/development.md#s53).
@@ -132,7 +134,7 @@ Useful source checks are `make lint` and `QUYA_RUN_DB_TESTS=1 make test`. The da
 
 ## Status and scope
 
-The working tree includes **S55 · Download visible generation history as a Markdown table file**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
+The working tree includes **S56 · Download visible generation history as TSV**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
 
 This is a source repository for a personal open-source project. There is no claim here that the planned multi-device studio, external provider generation, production audio pipeline, hosted storage, or other product-vision items are available in the current slice.
 

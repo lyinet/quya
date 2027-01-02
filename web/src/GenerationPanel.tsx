@@ -1065,53 +1065,46 @@ function CopyHistory({ rows, hasHistory, lang, resultsId, format }: HistoryExpor
   )
 }
 
-function DownloadHistoryCSV({ rows, hasHistory, lang, resultsId }: HistoryExportProps) {
+const historyDownloadFormats = [
+  {
+    // Only the CSV file needs a BOM for Excel to recognize UTF-8.
+    serialize: (rows: HistoryExportRow[]) => '\uFEFF' + historyCSV(rows),
+    filename: 'quya-generation-history.csv', type: 'text/csv;charset=utf-8',
+    label: 'downloadCSV', success: 'csvDownloadStarted', failure: 'downloadCSVFailed',
+  },
+  {
+    serialize: historyTSV, filename: 'quya-generation-history.tsv', type: 'text/tab-separated-values;charset=utf-8',
+    label: 'downloadTSV', success: 'tsvDownloadStarted', failure: 'downloadTSVFailed',
+  },
+  {
+    serialize: historyMarkdownTable, filename: 'quya-generation-history.md', type: 'text/markdown;charset=utf-8',
+    label: 'downloadMarkdownTable', success: 'markdownTableDownloadStarted', failure: 'markdownTableDownloadFailed',
+  },
+] as const
+
+function DownloadHistory({ rows, hasHistory, lang, resultsId, format }: HistoryExportProps & {
+  format: typeof historyDownloadFormats[number]
+}) {
   const copy = generationHistoryCopy[lang]
-  const [result, setResult] = useState<'csvDownloadStarted' | 'downloadCSVFailed' | 'downloadEmpty' | 'downloadNoMatches'>()
+  const [result, setResult] = useState<typeof format.success | typeof format.failure | 'downloadEmpty' | 'downloadNoMatches'>()
 
   function downloadVisible() {
     if (!rows.length) return setResult(hasHistory ? 'downloadNoMatches' : 'downloadEmpty')
     try {
-      // Only the file needs a BOM for Excel to recognize UTF-8.
-      const file = new Blob(['\uFEFF', historyCSV(rows)], { type: 'text/csv;charset=utf-8' })
-      downloadBlob('quya-generation-history.csv', file)
-      setResult('csvDownloadStarted')
+      const file = new Blob([format.serialize(rows)], { type: format.type })
+      downloadBlob(format.filename, file)
+      setResult(format.success)
     } catch {
-      setResult('downloadCSVFailed')
+      setResult(format.failure)
     }
   }
 
   return (
     <div className="history-copy">
       <button type="button" className="secondary-button" aria-describedby={resultsId}
-        onClick={downloadVisible}>{copy.downloadCSV}</button>
-      {result === 'downloadCSVFailed' ? <span role="alert" className="form-error">{copy[result]}</span>
-        : <span role="status">{result && copy[result]}{result === 'csvDownloadStarted' && ` · ${rows.length}`}</span>}
-    </div>
-  )
-}
-
-function DownloadHistoryMarkdownTable({ rows, hasHistory, lang, resultsId }: HistoryExportProps) {
-  const copy = generationHistoryCopy[lang]
-  const [result, setResult] = useState<'markdownTableDownloadStarted' | 'markdownTableDownloadFailed' | 'downloadEmpty' | 'downloadNoMatches'>()
-
-  function downloadVisible() {
-    if (!rows.length) return setResult(hasHistory ? 'downloadNoMatches' : 'downloadEmpty')
-    try {
-      const file = new Blob([historyMarkdownTable(rows)], { type: 'text/markdown;charset=utf-8' })
-      downloadBlob('quya-generation-history.md', file)
-      setResult('markdownTableDownloadStarted')
-    } catch {
-      setResult('markdownTableDownloadFailed')
-    }
-  }
-
-  return (
-    <div className="history-copy">
-      <button type="button" className="secondary-button" aria-describedby={resultsId}
-        onClick={downloadVisible}>{copy.downloadMarkdownTable}</button>
-      {result === 'markdownTableDownloadFailed' ? <span role="alert" className="form-error">{copy[result]}</span>
-        : <span role="status">{result && copy[result]}{result === 'markdownTableDownloadStarted' && ` · ${rows.length}`}</span>}
+        onClick={downloadVisible}>{copy[format.label]}</button>
+      {result === format.failure ? <span role="alert" className="form-error">{copy[result]}</span>
+        : <span role="status">{result && copy[result]}{result === format.success && ` · ${rows.length}`}</span>}
     </div>
   )
 }
@@ -1256,8 +1249,9 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
         {historyCopyFormats.map(format => (
           <CopyHistory key={exportKey + format.label} {...exportProps} format={format} />
         ))}
-        <DownloadHistoryCSV key={exportKey} {...exportProps} />
-        <DownloadHistoryMarkdownTable key={exportKey + '-markdown-table'} {...exportProps} />
+        {historyDownloadFormats.map(format => (
+          <DownloadHistory key={exportKey + format.label} {...exportProps} format={format} />
+        ))}
       </div>
       {visible.map(({ item, match }) => {
         const ready = positionReady(item, queueVersion)
