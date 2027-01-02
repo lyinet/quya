@@ -89,7 +89,7 @@ export const { LyricLines } = require('../../src/LyricComparison')
 export const { useWorkspaceApi, RequestError } = require('../../src/WorkspaceApi')
 export const { GenerationPanel } = require('../../src/GenerationPanel')
 export const { ProfileAccount } = require('../../src/ProviderProfiles')
-export const { DraftEditor } = require('../../src/DraftSpace')
+export const { DraftEditor, DraftSpace } = require('../../src/DraftSpace')
 export const { ProjectLibrary } = require('../../src/ProjectLibrary')
 export const { VersionTree } = require('../../src/VersionTree')
 

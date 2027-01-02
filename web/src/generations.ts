@@ -40,8 +40,12 @@ export interface GenerationHistory extends Generation {
   created_at: string
 }
 
+type QueuedPreview = {
+  id: string, song_title: string, revision: number, queue_position: number, estimated_wait_seconds: number | null,
+}
 export type GenerationQueue = {
   queued_count: number, queue_version: number,
+  items?: QueuedPreview[],
   // Older servers omit pause support or supply cancellation counts only.
   paused?: boolean,
   // Missing on S29. Null means there is no scheduled resume.
@@ -107,9 +111,26 @@ export function createQueueClock() {
   }
 }
 
+function validQueueItems(items: unknown, count: number, paused: unknown) {
+  if (!Array.isArray(items) || items.length !== count || typeof paused !== 'boolean') return false
+  const ids = new Set<string>()
+  let previous = 0
+  for (const item of items) {
+    if (!item || typeof item.id !== 'string' || !/^[a-z0-9_-]+$/i.test(item.id) || ids.has(item.id) ||
+      typeof item.song_title !== 'string' || !item.song_title.trim() ||
+      !nonNegativeInteger(item.revision) || !item.revision ||
+      !nonNegativeInteger(item.queue_position) || item.queue_position <= previous ||
+      (paused ? item.estimated_wait_seconds !== null : !nonNegativeInteger(item.estimated_wait_seconds))) return false
+    ids.add(item.id)
+    previous = item.queue_position
+  }
+  return true
+}
+
 export function isGenerationQueue(value: unknown): value is GenerationQueue {
   return !!value && typeof value === 'object' &&
     'queued_count' in value && nonNegativeInteger(value.queued_count) &&
+    (!('items' in value) || ('paused' in value && validQueueItems(value.items, value.queued_count, value.paused))) &&
     (!('paused' in value) || typeof value.paused === 'boolean') &&
     (!('resume_at' in value) || ('paused' in value &&
       (value.resume_at === null || (value.paused === true && isResumeTime(value.resume_at))))) &&
@@ -130,6 +151,8 @@ export function isQueuePause(value: unknown, snapshot: GenerationQueue,
   return typeof snapshot.paused === 'boolean' && isGenerationQueue(value) &&
     value.paused === change.paused && sameResumeTime(value.resume_at, change.resume_at) &&
     (snapshot.resume_at === undefined || value.resume_at !== undefined) &&
+    (!snapshot.items || snapshot.items.every((item, index) => item.id === value.items?.[index]?.id &&
+      item.queue_position === value.items[index].queue_position)) &&
     value.queue_version === snapshot.queue_version + Number(changed) &&
     value.queued_count === snapshot.queued_count && value.failed_count === snapshot.failed_count &&
     value.retryable_count === snapshot.retryable_count
@@ -289,6 +312,9 @@ const historyTranslations = {
     resumeRemaining: '{minutes} min {seconds} s left', resumeSoon: 'Less than 1 minute left',
     resumeDue: 'Waiting for the server to confirm resumption…',
     queueOverview: 'My queue', queueCount: '{count} queued',
+    queuePriority: 'Queue priority', raisePriority: 'Raise priority', lowerPriority: 'Lower priority',
+    priorityHint: 'Swap places with your previous or next job across songs. Waits use the average duration of up to 20 recent successful previews.',
+    priorityMissing: 'This job is unavailable in your queue. Refreshing the list.',
     setResume: 'Set resume time', clearResume: 'Remove timer and stay paused',
     invalidResume: 'Choose a future date and time in your local time zone.',
     queueActive: 'My queue is active across all songs.',
@@ -433,6 +459,9 @@ const historyTranslations = {
     resumeRemaining: '剩余 {minutes} 分 {seconds} 秒', resumeSoon: '剩余不足 1 分钟',
     resumeDue: '已到恢复时间，等待服务端确认…',
     queueOverview: '我的队列', queueCount: '{count} 个任务排队中',
+    queuePriority: '队列优先级', raisePriority: '提升优先级', lowerPriority: '降低优先级',
+    priorityHint: '与本账号所有歌曲中的上一个或下一个任务交换位置。等待时间按最近最多 20 次成功试听的平均耗时估算。',
+    priorityMissing: '我的队列中没有可调整的这项任务，正在刷新列表。',
     setResume: '设置恢复时间', clearResume: '取消定时并保持暂停',
     invalidResume: '请按本地时区选择未来的日期和时间。',
     queueActive: '我的所有歌曲均已开启队列调度。',
@@ -577,6 +606,9 @@ const historyTranslations = {
     resumeRemaining: '剩餘 {minutes} 分 {seconds} 秒', resumeSoon: '剩餘不足 1 分鐘',
     resumeDue: '已到恢復時間，等待伺服器確認…',
     queueOverview: '我的佇列', queueCount: '{count} 個任務排隊中',
+    queuePriority: '佇列優先順序', raisePriority: '提高優先順序', lowerPriority: '降低優先順序',
+    priorityHint: '與本帳號所有歌曲中的上一個或下一個任務交換位置。等待時間依最近最多 20 次成功試聽的平均耗時估算。',
+    priorityMissing: '我的佇列中沒有可調整的這項任務，正在重新整理清單。',
     setResume: '設定恢復時間', clearResume: '取消定時並保持暫停',
     invalidResume: '請依本機時區選擇未來的日期和時間。',
     queueActive: '我的所有歌曲均已啟用佇列排程。',
@@ -818,7 +850,7 @@ export function isGenerationSnapshot(value: unknown): value is Generation {
     generationStatuses.some(status => status === item.status)
 }
 
-function isHistoryTimestamp(value: unknown) {
+export function isHistoryTimestamp(value: unknown) {
   // The API sends RFC 3339. Date.parse alone accepts bare numbers, 24:00 and
   // impossible days such as February 30. Check the written day before applying the offset.
   if (typeof value !== 'string' ||

@@ -47,6 +47,44 @@ test('template SQL isolates lookup, name conflicts, rename, deletion and remaini
   assert.deepEqual(list.all({ $1: 'b', $2: 21, $3: 0 }).map(row => row.id), ['other'])
 })
 
+test('version comparison SQL preserves A/B order and returns no content for cross-song or inaccessible pairs', t => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec(`
+    CREATE TABLE songs(id TEXT PRIMARY KEY, user_id TEXT);
+    CREATE TABLE song_versions(id TEXT PRIMARY KEY, song_id TEXT, version_number INTEGER,
+      created_at TEXT, cost_credits INTEGER, model TEXT, params TEXT);
+    CREATE TABLE lyrics(version_id TEXT PRIMARY KEY, sections TEXT);
+    INSERT INTO songs VALUES ('one','owner'), ('two','owner'), ('three','another');
+    CREATE VIEW active_songs AS SELECT * FROM songs;
+    INSERT INTO song_versions VALUES
+      ('draft','one',1,'2027-01-01T01:00:00Z',0,NULL,'{}'),
+      ('preview','one',2,'2027-01-01T02:00:00Z',5,'mock','{"tempo":100}'),
+      ('other','two',1,'2027-01-02T02:00:00Z',3,'mock','{}'),
+      ('foreign','three',1,'2027-01-01T03:00:00Z',3,'mock','{}');
+    INSERT INTO lyrics VALUES ('preview','[{"text":"echo"}]'), ('foreign','[{"text":"other"}]');
+  `)
+  const statement = db.prepare(readFileSync(new URL('../../server/src/drafts/comparison.sql', import.meta.url), 'utf8'))
+  const compare = (a, b, user = 'owner') => statement.all({ $1: user, $2: a, $3: b })
+  const [a, b] = compare('preview', 'draft')
+  assert.deepEqual({ ...a }, { id: 'preview', song_id: 'one', same_song: 1, version_number: 2,
+    created_at: '2027-01-01T02:00:00Z', cost_credits: 5, model: 'mock', params: '{"tempo":100}', sections: '[{"text":"echo"}]' })
+  assert.equal(b.sections, null)
+  assert.equal(b.cost_credits, 0)
+  assert.deepEqual(compare('draft', 'preview'), [b, a])
+  assert.deepEqual(compare('preview', 'preview'), [])
+  assert.deepEqual(compare('draft', 'preview', 'another'), [])
+  for (const outside of ['foreign', 'absent']) {
+    assert.deepEqual(compare('draft', outside), [])
+    assert.deepEqual(compare(outside, 'preview'), [])
+  }
+  const cross = compare('preview', 'other')
+  assert.equal(cross.length, 1)
+  const { same_song, ...data } = cross[0]
+  assert.equal(same_song, 0)
+  assert.ok(Object.values(data).every(value => value === null))
+})
+
 test('version batch SQL checks the whole song, referenced drafts and mixed ownership', t => {
   const db = new DatabaseSync(':memory:')
   t.after(() => db.close())
@@ -64,12 +102,13 @@ test('version batch SQL checks the whole song, referenced drafts and mixed owner
     CREATE TABLE lyrics(version_id TEXT, draft_id TEXT);
     CREATE TABLE generation_jobs(source_draft_id TEXT);
     INSERT INTO songs VALUES ('song','owner'), ('other','outsider');
+    CREATE VIEW active_songs AS SELECT * FROM songs;
     INSERT INTO song_versions(id,song_id,parent_version_id) VALUES
       ('root','song',NULL),('child','song','root'),('draft','song',NULL),('leaf','song','root'),('foreign','other',NULL);
     INSERT INTO lyrics VALUES ('draft','source');
     INSERT INTO generation_jobs VALUES ('source');
   `)
-  const lock = query('SELECT id FROM songs')
+  const lock = query('SELECT id FROM active_songs')
   const classify = query('SELECT v.id,')
   const edit = query('UPDATE song_versions SET favorite')
   const remove = query('DELETE FROM song_versions')

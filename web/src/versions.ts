@@ -95,6 +95,14 @@ export const versionCopy = {
     restoreEmpty: 'This version has no saved lyrics to restore.', restoreConflict: 'Could not confirm the restored version. Refresh the version tree before trying again.',
     restoreCreated: 'Restored lyrics as a new version.',
     comparison: 'A/B comparison', created: 'Created', status: 'Status', mode: 'Mode',
+    compareVersions: 'Compare versions', closeDiff: 'Close version comparison', selectVersion: 'Choose version',
+    compareEmpty: 'No saved versions to compare.', needTwo: 'Save another version of this song to compare.',
+    sameVersion: 'Choose two different versions.', differentSongs: 'Choose versions of the same song.',
+    compareLoading: 'Loading saved versions…', compareRetry: 'Retry comparison',
+    compareFailed: 'Could not load this comparison.', compareMissing: 'A version is unavailable. Reload the version tree.',
+    spent: 'Credits spent', model: 'Model', parameters: 'Generation parameters', lyrics: 'Lyrics',
+    noParameters: 'No saved generation parameters.', sameParameters: 'Generation parameters are identical.',
+    changedParameters: 'Changed parameters · {count}',
     source: 'Source', preview: 'Generated preview', same: 'Same', different: 'Different', missing: 'Not set',
     play: 'Play', noAudio: 'No preview', free: 'Plays saved audio at no extra cost.',
     blocked: 'Press play in the audio controls to start playback.',
@@ -133,6 +141,14 @@ export const versionCopy = {
     restoreEmpty: '此版本没有可恢复的已保存歌词。', restoreConflict: '无法确认恢复后的版本，请刷新版本树后再试。',
     restoreCreated: '已将歌词恢复为新版本。',
     comparison: 'A/B 版本对比', created: '创建时间', status: '状态', mode: '模式',
+    compareVersions: '版本对比', closeDiff: '关闭版本对比', selectVersion: '选择版本',
+    compareEmpty: '没有可对比的已保存版本。', needTwo: '再保存一个同曲版本即可对比。',
+    sameVersion: '请选择两个不同版本。', differentSongs: '请选择同一首歌的版本。',
+    compareLoading: '正在读取已保存版本…', compareRetry: '重试版本对比',
+    compareFailed: '无法读取版本对比。', compareMissing: '版本不可用，请重新加载版本树。',
+    spent: '消耗积分', model: '模型', parameters: '生成参数', lyrics: '歌词',
+    noParameters: '没有已保存的生成参数。', sameParameters: '生成参数完全相同。',
+    changedParameters: '有差异的参数 · {count}',
     source: '来源', preview: '生成试听', same: '相同', different: '不同', missing: '未设置',
     play: '试听', noAudio: '暂无试听音频', free: '播放已保存的音频，不额外扣积分。',
     blocked: '请点击音频控件中的播放按钮开始试听。',
@@ -171,6 +187,14 @@ export const versionCopy = {
     restoreEmpty: '此版本沒有可恢復的已儲存歌詞。', restoreConflict: '無法確認恢復後的版本，請重新整理版本樹後再試。',
     restoreCreated: '已將歌詞恢復為新版本。',
     comparison: 'A/B 版本比較', created: '建立時間', status: '狀態', mode: '模式',
+    compareVersions: '版本比較', closeDiff: '關閉版本比較', selectVersion: '選擇版本',
+    compareEmpty: '沒有可比較的已儲存版本。', needTwo: '再儲存一個同曲版本即可比較。',
+    sameVersion: '請選擇兩個不同版本。', differentSongs: '請選擇同一首歌的版本。',
+    compareLoading: '正在讀取已儲存版本…', compareRetry: '重試版本比較',
+    compareFailed: '無法讀取版本比較。', compareMissing: '版本無法使用，請重新載入版本樹。',
+    spent: '消耗點數', model: '模型', parameters: '生成參數', lyrics: '歌詞',
+    noParameters: '沒有已儲存的生成參數。', sameParameters: '生成參數完全相同。',
+    changedParameters: '有差異的參數 · {count}',
     source: '來源', preview: '生成試聽', same: '相同', different: '不同', missing: '未設定',
     play: '試聽', noAudio: '尚無試聽音訊', free: '播放已儲存的音訊，不額外扣除積分。',
     blocked: '請點選音訊控制項中的播放按鈕開始試聽。',
@@ -266,11 +290,15 @@ export function visibleVersionRows(
 export const sides = ['A', 'B'] as const
 export type Side = typeof sides[number]
 type Selection = Record<Side, string | null>
-type ComparisonAction = { side: Side, id: string } | 'clear'
+type ComparisonAction = { side: Side, id: string } | { removed: ReadonlySet<string> } | 'clear'
 export const emptyComparison: Selection = { A: null, B: null }
 
 export function comparisonReducer(selection: Selection, action: ComparisonAction): Selection {
   if (action === 'clear') return emptyComparison
+  // A/B can change while the deletion request is in flight.
+  if ('removed' in action) {
+    return sides.some(side => action.removed.has(selection[side] ?? '')) ? emptyComparison : selection
+  }
   const { side, id } = action
   if (selection[side === 'A' ? 'B' : 'A'] === id) return selection
   return { ...selection, [side]: selection[side] === id ? null : id }

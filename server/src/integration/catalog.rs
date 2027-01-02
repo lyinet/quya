@@ -144,12 +144,21 @@ fn openapi_declares_catalog_security_and_payloads() {
         }
     }
     for (path, method, status) in [
+        ("/api/projects/trash", "get", "200"),
+        ("/api/projects/{project_id}", "delete", "204"),
+        ("/api/projects/{project_id}/restore", "post", "204"),
+        ("/api/projects/{project_id}/purge", "delete", "204"),
         ("/api/project-templates/{template_id}", "delete", "204"),
         ("/api/songs/{song_id}/version-tree", "get", "200"),
         ("/api/songs/{song_id}/versions/batch", "post", "200"),
         ("/api/songs/{song_id}/version-search", "post", "200"),
         ("/api/versions/{version_id}/tags", "put", "204"),
         ("/api/songs/{song_id}/release-sheet", "get", "200"),
+        (
+            "/api/versions/{version_id}/compare/{other_id}",
+            "get",
+            "200",
+        ),
         (
             "/api/versions/{version_id}/lyrics-diff/{other_id}",
             "get",
@@ -218,6 +227,12 @@ fn openapi_declares_catalog_security_and_payloads() {
         );
     }
     assert_eq!(schemas["SetVersionTags"]["required"], json!(["tags"]));
+    assert_eq!(
+        schemas["PurgeProject"]["required"],
+        json!(["deleted_at", "confirm"])
+    );
+    assert_eq!(schemas["RestoreProject"]["required"], json!(["deleted_at"]));
+    assert!(schemas["TrashedProject"]["properties"]["deleted_at"].is_object());
     assert_eq!(schemas["VersionSearch"]["required"], json!(["query"]));
     assert_eq!(
         schemas["VersionNode"]["properties"]["change_summary"]["type"],
@@ -237,6 +252,33 @@ fn openapi_declares_catalog_security_and_payloads() {
     }
     for status in ["400", "401", "404"] {
         assert!(pair[status].is_object());
+    }
+    let comparison =
+        &doc["paths"]["/api/versions/{version_id}/compare/{other_id}"]["get"]["responses"];
+    assert_eq!(
+        comparison["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/VersionComparison"
+    );
+    for code in ["400", "401", "404", "409"] {
+        assert!(comparison[code].is_object());
+    }
+    for side in ["a", "b"] {
+        assert_eq!(
+            schemas["VersionComparison"]["properties"][side]["$ref"],
+            "#/components/schemas/ComparedVersion"
+        );
+    }
+    for key in [
+        "id",
+        "song_id",
+        "version_number",
+        "lyrics",
+        "params",
+        "model",
+        "cost_credits",
+        "created_at",
+    ] {
+        assert!(schemas["ComparedVersion"]["properties"][key].is_object());
     }
     let sheet = &doc["paths"]["/api/songs/{song_id}/release-sheet"]["get"]["responses"];
     assert_eq!(
@@ -1137,6 +1179,25 @@ async fn lyric_pair_is_read_only_and_scoped_to_one_owned_song() {
             json!({"a": ["new"], "b": text})
         );
         assert_eq!(repo.lyrics(a).await.unwrap().sections, sections);
+        let compare = |x: Uuid, y: Uuid| format!("/api/versions/{x}/compare/{y}");
+        request(&app, "", &compare(a, b), None, S::UNAUTHORIZED).await;
+        request(&app, &second, &compare(a, b), None, S::NOT_FOUND).await;
+        for outside in [foreign, Uuid::new_v4()] {
+            request(&app, &access, &compare(a, outside), None, S::NOT_FOUND).await;
+            request(&app, &access, &compare(outside, b), None, S::NOT_FOUND).await;
+        }
+        let same = request(&app, &access, &compare(a, a), None, S::BAD_REQUEST).await;
+        assert_eq!(same["error"]["code"], "same_version");
+        let cross = request(&app, &access, &compare(c, b), None, S::CONFLICT).await;
+        assert_eq!(cross["error"]["code"], "different_songs");
+        let result = request(&app, &access, &compare(b, a), None, S::OK).await;
+        assert_eq!(result["a"]["id"], json!(b));
+        assert_eq!(result["a"]["lyrics"], json!(["new"]));
+        assert_eq!(result["b"]["lyrics"], text);
+        assert_eq!(
+            result["b"]["cost_credits"],
+            repo.version(a).await.unwrap().cost_credits
+        );
     })
     .await;
 }

@@ -63,7 +63,7 @@ export function useWorkspaceApi({ session, setSession }: {
         if (url === deleteProfilePath) {
           throw new RequestError('Reload copies to check the list.', '请重新加载副本以核对列表。', 401)
         }
-        if ((options.method === 'DELETE' && url.startsWith('/api/project-templates/')) ||
+        if ((options.method === 'DELETE' && (url.startsWith('/api/project-templates/') || url.startsWith('/api/projects/'))) ||
           (url.endsWith('/versions/batch') && typeof options.body === 'string' && JSON.parse(options.body).action === 'delete')) {
           throw new RequestError('Confirm deletion again.', '请再次确认删除。', 401)
         }
@@ -75,6 +75,10 @@ export function useWorkspaceApi({ session, setSession }: {
       }
     }
     if (!response.ok) {
+      if (response.status === 409 && url.startsWith('/api/projects/')) {
+        const conflict = await response.json().catch(() => null)
+        throw new RequestError('Project changed.', '项目已变更。', response.status, conflict?.error?.code)
+      }
       if (url.startsWith('/api/generations') && response.status === 402) {
         throw new RequestError('You need 5 available credits to generate a preview.', '生成试听需要 5 个可用积分。', response.status)
       }
@@ -98,6 +102,8 @@ export function useWorkspaceApi({ session, setSession }: {
       throw new RequestError('Request failed. Check your input and try again.', await apiError(response), response.status)
     }
     // Only a full song snapshot can establish the history counts, including zero.
+    if (url.startsWith('/api/projects/') && (options.method === 'DELETE' || url.endsWith('/restore')) &&
+      response.status !== 204) throw new TypeError('Unconfirmed project change')
     if (response.status !== 200 && /^\/api\/songs\/[^/]+\/generations$/.test(url)) {
       throw new TypeError('Incomplete generation history')
     }
@@ -126,7 +132,7 @@ export function message(reason: unknown, fallback = '暂时无法连接服务，
 // Each list query or detail route mounts its own load, so a late result cannot replace a newer one.
 export function Load<T>({ api, url, loading, errorCopy, validate, children }: {
   loading: string
-  errorCopy?: { failed: string, retry: string }
+  errorCopy?: { failed: string, retry: string, byStatus?: Partial<Record<number, string>> }
   validate?: (value: unknown) => value is T
   api: RequestApi
   url: string
@@ -134,7 +140,7 @@ export function Load<T>({ api, url, loading, errorCopy, validate, children }: {
 }) {
   const t = useText()
   const [value, setValue] = useState<T>()
-  const [error, setError] = useState<[string, string] | null>(null)
+  const [error, setError] = useState<{ messages: [string, string], status?: number } | null>(null)
   const [attempt, setAttempt] = useState(0)
   // Refreshing credentials during a PATCH must not start a GET that can overwrite its result.
   const load = useEffectEvent((path: string, signal: AbortSignal) => api<T>(path, { signal }))
@@ -146,14 +152,15 @@ export function Load<T>({ api, url, loading, errorCopy, validate, children }: {
       if (validate && !validate(result)) throw new TypeError('Invalid response shape')
       setValue(result)
     }).catch(reason => {
-      if (!signal.aborted) setError(requestMessages(reason))
+      if (!signal.aborted) setError({ messages: requestMessages(reason),
+        status: reason instanceof RequestError ? reason.status : undefined })
     })
     return () => controller.abort()
   }, [url, attempt, validate])
 
   if (error) return (
     <div className="workspace-state">
-      <p role="alert">{errorCopy?.failed ?? t(...error)}</p>
+      <p role="alert">{errorCopy?.byStatus?.[error.status ?? 0] ?? errorCopy?.failed ?? t(...error.messages)}</p>
       <button type="button" className="secondary-button" onClick={() => { setError(null); setAttempt(attempt + 1) }}>
         {errorCopy?.retry ?? t('Retry', '重试')}
       </button>

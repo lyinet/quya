@@ -45,7 +45,7 @@ export function GenerationPanel(props: Props) {
   )
 }
 
-type PriorityAction = 'up' | 'down' | 'top'
+type PriorityAction = 'up' | 'down' | 'top' | 'raise' | 'lower'
 type Command = { id: string, kind: 'cancel' }
   | { id: string, kind: 'retry' | 'replay', revision: number }
   | { id: string, kind: PriorityAction, queueVersion: number }
@@ -415,7 +415,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
     const cancel = action.kind === 'cancel'
     const priority = 'queueVersion' in action
     // A newer read can arrive before React commits the disabled buttons.
-    if (priority && !queue.isCurrentVersion(action.queueVersion)) return
+    if (busy || (priority && !queue.isCurrentVersion(action.queueVersion))) return
     setCommand(action)
     const path = cancel ? cancelGenerationPath(action.id)
       : priority ? reorderGenerationPath(action.id) : replayGenerationPath(action.id)
@@ -429,6 +429,10 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
         })
         if ('revision' in action) return await confirmReceipt(next, action.revision, signal)
         if (!isGenerationSnapshot(next) || next.id !== action.id) throw new TypeError('Unrelated generation receipt')
+        if ((action.kind === 'raise' || action.kind === 'lower') &&
+          (!hasQueuePosition(next) || next.queue_version !== action.queueVersion + 1)) {
+          throw new TypeError('Invalid priority receipt')
+        }
         return next
       } catch (reason) {
         // A claim may have won the race or an HTTP response may have been lost.
@@ -551,6 +555,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
   const actionError = errorStatus === 402 ? copy.insufficient
     : single?.kind === 'cancel' && errorStatus === 409 ? copy.notQueued
     : priorityCommand && errorCode === 'generation_not_reorderable' ? copy.notQueued
+    : priorityCommand && (errorStatus === 404 || errorStatus === 403) ? copy.priorityMissing
     : priorityCommand && errorStatus === 409 ? copy.priorityConflict
     : command ? copy.actionFailed : error
   return (
@@ -625,6 +630,8 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
         </div>
         {pauseSnapshot && <QueueOverview account={pauseSnapshot} lang={lang}
           lastConfirmed={queue.accountStale || account === null} due={queue.resumeDue} onDeadline={queue.onDeadline} />}
+        {account?.items && account.items.length > 0 &&
+          <QueuePriority account={account} lang={lang} busy={busy} pending={pending} execute={execute} />}
         <div className="generation-account-queue" aria-busy={changingPause}>
           {pauseSnapshot?.paused !== undefined && <PauseControls key={pauseSnapshot.resume_at ?? String(paused)}
             account={pauseSnapshot} lang={lang} now={queue.now} busy={busy || queue.accountStale} changing={changingPause}
@@ -755,6 +762,7 @@ function QueueOverview({ account, lang, lastConfirmed, due, onDeadline }: {
   const total = paused === undefined ? copy.queueScope : copy.queueCount
   return (
     <section className="generation-queue-overview" aria-label={copy.queueOverview}>
+      {account.items?.length === 0 && <strong>{copy.queuePriority}</strong>}
       <p role="status">
         {lastConfirmed && <span>{copy.lastConfirmed} · </span>}
         <strong>{count ? total.replace('{count}', String(count)) : copy.queueEmpty}</strong>
@@ -767,6 +775,43 @@ function QueueOverview({ account, lang, lastConfirmed, due, onDeadline }: {
         <strong role="timer">{due === undefined ? copy.resumeDue
           : <ResumeCountdown key={due} due={due} lang={lang} onDeadline={onDeadline} />}</strong>
       </p>}
+    </section>
+  )
+}
+
+function QueuePriority({ account, lang, busy, pending, execute }: {
+  account: GenerationQueue, lang: GenerationHistoryLanguage, busy: boolean, pending?: Command,
+  execute: (action: Command) => void,
+}) {
+  const copy = generationHistoryCopy[lang]
+  const items = account.items ?? []
+  return (
+    <section className="queue-priority" aria-label={copy.queuePriority}>
+      <h3>{copy.queuePriority}</h3>
+      <p>{copy.priorityHint}</p>
+      <ol>
+          {items.map((item, index) => {
+            const title = `${item.song_title} · ${copy.revision} ${item.revision}`
+            return <li key={item.id}>
+              <div>
+                <strong>{title}</strong>
+                <p>{queueHint({ ...item, status: 'queued' }, lang, account.paused)}</p>
+              </div>
+              <div className="generation-priority-actions">
+                {(['raise', 'lower'] as const).map(kind => {
+                  const working = pending?.id === item.id && pending.kind === kind
+                  const label = working ? copy.moving : kind === 'raise' ? copy.raisePriority : copy.lowerPriority
+                  return <button type="button" key={kind} className="secondary-button"
+                    aria-label={`${label} · ${title} · #${item.queue_position}`}
+                    disabled={busy || (kind === 'raise' ? index === 0 : index === items.length - 1)}
+                    onClick={() => execute({ id: item.id, kind, queueVersion: account.queue_version })}>
+                    {label}
+                  </button>
+                })}
+              </div>
+            </li>
+          })}
+      </ol>
     </section>
   )
 }

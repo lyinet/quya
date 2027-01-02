@@ -80,6 +80,8 @@ pub enum QueueMove {
     Up,
     Down,
     Top,
+    Raise,
+    Lower,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -88,6 +90,16 @@ pub struct ReorderGeneration {
     pub(crate) action: QueueMove,
     #[schema(minimum = 0)]
     pub(crate) queue_version: i64,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+pub struct QueuedPreview {
+    pub id: Uuid,
+    pub song_title: String,
+    pub revision: i32,
+    pub queue_position: i64,
+    #[schema(required = true)]
+    pub estimated_wait_seconds: Option<i64>,
 }
 
 #[derive(FromRow, Serialize, ToSchema)]
@@ -100,6 +112,9 @@ pub struct GenerationQueue {
     pub resume_at: Option<OffsetDateTime>,
     /// Cancellable previews across all songs owned by this account.
     pub queued_count: i64,
+    /// Only this account's queued previews, ordered by shared position.
+    #[sqlx(json)]
+    pub items: Vec<QueuedPreview>,
     /// All historical failed previews, including superseded attempts.
     pub failed_count: i64,
     /// Latest failures that have no active replacement for their revision.
@@ -246,12 +261,12 @@ pub enum GenerationError {
 // Keep the account count and the batch selection identical. A later success
 // or cancellation also supersedes a failure, even after it leaves the queue.
 const FAILED_PREVIEWS: &str = "SELECT j.id, j.created_at, NOT EXISTS (
-        SELECT 1 FROM generation_jobs n
+        SELECT 1 FROM active_generation_jobs n
         WHERE n.user_id=j.user_id AND n.source_draft_id=j.source_draft_id
           AND n.source_revision=j.source_revision
           AND (n.status IN ('queued','running') OR (n.created_at,n.id) > (j.created_at,j.id))
      ) AS retryable
-     FROM generation_jobs j
+     FROM active_generation_jobs j
      WHERE j.user_id=$1 AND j.status='failed' AND j.freeze_id IS NOT NULL";
 
 const DETAIL: &str =
@@ -263,7 +278,7 @@ const DETAIL: &str =
             (j.params->>'provider_profile_copy')::integer AS provider_profile_copy,
             j.params->>'provider_profile_name' AS provider_profile_name,
             q.queue_position, q.estimated_wait_seconds, qs.version AS queue_version
-     FROM generation_jobs j LEFT JOIN song_versions v ON v.generation_job_id = j.id
+     FROM active_generation_jobs j LEFT JOIN song_versions v ON v.generation_job_id = j.id
      LEFT JOIN generation_queue_positions q ON q.id = j.id
      CROSS JOIN generation_queue_state qs
      WHERE j.user_id = $1 AND j.id = $2 AND j.freeze_id IS NOT NULL";
@@ -389,7 +404,7 @@ impl Workspace {
                     j.params->>'provider_profile_name' AS provider_profile_name,
                     q.queue_position, q.estimated_wait_seconds, qs.version AS queue_version,
                     j.params - 'sections' AS params, j.created_at
-             FROM generation_jobs j
+             FROM active_generation_jobs j
              LEFT JOIN song_versions v ON v.generation_job_id = j.id
              LEFT JOIN generation_queue_positions q ON q.id = j.id
              CROSS JOIN generation_queue_state qs
@@ -418,7 +433,7 @@ impl Workspace {
         let source: Source = sqlx::query_as(
             "SELECT s.id AS song_id, l.revision, v.params, l.sections
              FROM lyrics l JOIN song_versions v ON v.id = l.version_id
-             JOIN songs s ON s.id = v.song_id WHERE s.user_id=$1 AND l.draft_id=$2
+             JOIN active_songs s ON s.id = v.song_id WHERE s.user_id=$1 AND l.draft_id=$2
              FOR UPDATE OF l",
         )
         .bind(self.user_id)
@@ -432,7 +447,7 @@ impl Workspace {
             "SELECT id, status, params->>'provider_profile' AS profile,
                     (params->>'provider_profile_copy')::integer AS copy_number,
                     params->>'provider_profile_name' AS custom_name
-             FROM generation_jobs
+             FROM active_generation_jobs
              WHERE user_id=$1 AND source_draft_id=$2 AND source_revision=$3
              ORDER BY created_at DESC, id DESC LIMIT 1",
         )
@@ -496,11 +511,22 @@ impl Workspace {
         // One statement gives even an empty account a consistent state and version.
         sqlx::query_as(&format!(
             "SELECT p.user_id IS NOT NULL AS paused, p.resume_at,
-                    (SELECT count(*) FROM generation_jobs
-                     WHERE user_id=$1 AND status='queued' AND freeze_id IS NOT NULL) AS queued_count,
+                    queued_count, items,
                     failed_count, retryable_count, version AS queue_version
              FROM generation_queue_state
              LEFT JOIN generation_queue_pauses p ON p.user_id=$1
+             CROSS JOIN (
+                 SELECT count(*) AS queued_count,
+                        COALESCE(jsonb_agg(jsonb_build_object(
+                            'id', j.id, 'song_title', s.title, 'revision', j.source_revision,
+                            'queue_position', q.queue_position,
+                            'estimated_wait_seconds', q.estimated_wait_seconds
+                        ) ORDER BY q.queue_position), '[]'::jsonb) AS items
+                 FROM active_generation_jobs j
+                 JOIN active_songs s ON s.id=j.song_id AND s.user_id=j.user_id
+                 JOIN generation_queue_positions q ON q.id=j.id
+                 WHERE j.user_id=$1 AND j.status='queued' AND j.freeze_id IS NOT NULL
+             ) AS previews
              CROSS JOIN (
                  SELECT count(*) AS failed_count,
                         count(*) FILTER (WHERE retryable) AS retryable_count
@@ -623,7 +649,7 @@ impl Workspace {
         let source: ReplaySource = sqlx::query_as(
             "SELECT j.source_draft_id AS draft_id, j.song_id, j.source_revision AS revision,
                     j.params
-             FROM generation_jobs j JOIN credit_ledger r
+             FROM active_generation_jobs j JOIN credit_ledger r
                ON r.user_id=j.user_id AND r.freeze_id=j.freeze_id AND r.kind='refund'
                   AND r.frozen_delta < 0 AND r.balance_delta = -r.frozen_delta
              WHERE j.user_id=$1 AND j.id=$2 AND j.status='failed'
@@ -661,7 +687,7 @@ impl Workspace {
         // As with a single cancel, lock the queue before the jobs and their holds.
         // Include retries in backoff. Never skip a locked row or partially commit.
         let jobs: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM generation_jobs
+            "SELECT id FROM active_generation_jobs
              WHERE user_id=$1 AND status='queued' AND freeze_id IS NOT NULL
              ORDER BY queue_priority, available_at, created_at, id FOR UPDATE",
         )
@@ -685,8 +711,8 @@ impl Workspace {
         })
     }
 
-    // Both callers hold the queue lock and have verified the locked job is queued or running.
-    async fn cancel_locked_generation(
+    // Callers hold the queue lock and have verified the locked job is queued or running.
+    pub(crate) async fn cancel_locked_generation(
         &self,
         conn: &mut PgConnection,
         id: Uuid,
@@ -709,7 +735,7 @@ impl Workspace {
         lock_queue(&mut tx).await?;
         // A worker claim locks this same row. Recheck the status after acquiring it.
         let status: JobStatus = sqlx::query_scalar(
-            "SELECT status FROM generation_jobs
+            "SELECT status FROM active_generation_jobs
              WHERE user_id=$1 AND id=$2 AND freeze_id IS NOT NULL FOR UPDATE",
         )
         .bind(self.user_id)
@@ -746,7 +772,7 @@ impl Workspace {
         let version = lock_queue(&mut tx).await?;
         let current: QueueRow = sqlx::query_as(
             "SELECT id, status, queue_priority, available_at, created_at
-             FROM generation_jobs
+             FROM active_generation_jobs
              WHERE user_id=$1 AND id=$2 AND freeze_id IS NOT NULL
              FOR UPDATE",
         )
@@ -761,22 +787,27 @@ impl Workspace {
             return Err(GenerationError::QueueConflict);
         }
 
+        // Raise/lower swap two of this account's slots, leaving other owners'
+        // priorities intact. The existing shared ordering controls remain available.
+        let owner =
+            matches!(input.action, QueueMove::Raise | QueueMove::Lower).then_some(self.user_id);
         let neighbor: Option<QueueRow> = match input.action {
             QueueMove::Top => {
                 sqlx::query_as(
                     "SELECT id, status, queue_priority, available_at, created_at
-                     FROM generation_jobs WHERE status='queued'
+                     FROM active_generation_jobs WHERE status='queued'
                      ORDER BY queue_priority, available_at, created_at, id
                      LIMIT 1 FOR UPDATE",
                 )
                 .fetch_optional(&mut *tx)
                 .await?
             }
-            QueueMove::Up => {
+            QueueMove::Up | QueueMove::Raise => {
                 sqlx::query_as(
                     "SELECT id, status, queue_priority, available_at, created_at
-                     FROM generation_jobs
+                     FROM active_generation_jobs
                      WHERE status='queued'
+                       AND ($5::uuid IS NULL OR (user_id=$5 AND freeze_id IS NOT NULL))
                        AND (queue_priority, available_at, created_at, id)
                            < ($1, $2, $3, $4)
                      ORDER BY queue_priority DESC, available_at DESC, created_at DESC, id DESC
@@ -786,14 +817,16 @@ impl Workspace {
                 .bind(current.available_at)
                 .bind(current.created_at)
                 .bind(current.id)
+                .bind(owner)
                 .fetch_optional(&mut *tx)
                 .await?
             }
-            QueueMove::Down => {
+            QueueMove::Down | QueueMove::Lower => {
                 sqlx::query_as(
                     "SELECT id, status, queue_priority, available_at, created_at
-                     FROM generation_jobs
+                     FROM active_generation_jobs
                      WHERE status='queued'
+                       AND ($5::uuid IS NULL OR (user_id=$5 AND freeze_id IS NOT NULL))
                        AND (queue_priority, available_at, created_at, id)
                            > ($1, $2, $3, $4)
                      ORDER BY queue_priority, available_at, created_at, id
@@ -803,6 +836,7 @@ impl Workspace {
                 .bind(current.available_at)
                 .bind(current.created_at)
                 .bind(current.id)
+                .bind(owner)
                 .fetch_optional(&mut *tx)
                 .await?
             }
@@ -810,11 +844,16 @@ impl Workspace {
         let changed = match neighbor {
             Some(neighbor) if neighbor.id != current.id => {
                 let new_priority = match input.action {
-                    QueueMove::Top => neighbor
-                        .queue_priority
-                        .checked_sub(1)
-                        .ok_or(GenerationError::QueueConflict)?,
-                    QueueMove::Up | QueueMove::Down => neighbor.queue_priority,
+                    QueueMove::Top => {
+                        // Hidden queue slots must still be unique on restore.
+                        let first: i64 = sqlx::query_scalar(
+                            "SELECT MIN(queue_priority) FROM generation_jobs WHERE status='queued'",
+                        )
+                        .fetch_one(&mut *tx)
+                        .await?;
+                        first.checked_sub(1).ok_or(GenerationError::QueueConflict)?
+                    }
+                    _ => neighbor.queue_priority,
                 };
                 sqlx::query(
                     "UPDATE generation_jobs
@@ -857,7 +896,7 @@ impl Workspace {
         let source: ReplaySource = sqlx::query_as(
             "SELECT j.source_draft_id AS draft_id, j.song_id, j.source_revision AS revision,
                     j.params
-             FROM generation_jobs j JOIN lyrics l ON l.draft_id = j.source_draft_id
+             FROM active_generation_jobs j JOIN lyrics l ON l.draft_id = j.source_draft_id
              WHERE j.user_id = $1 AND j.id = $2 AND j.freeze_id IS NOT NULL
              FOR UPDATE OF l",
         )
@@ -868,7 +907,7 @@ impl Workspace {
         // If a cancellation owns the job lock, wait for it and recheck the
         // active predicate before deciding whether to reserve a new hold.
         let active: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM generation_jobs
+            "SELECT id FROM active_generation_jobs
              WHERE user_id = $1 AND source_draft_id = $2 AND source_revision = $3
                AND status IN ('queued', 'running')
              ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE",
@@ -972,7 +1011,7 @@ impl Workspace {
     ) -> sqlx::Result<i64> {
         if success {
             let (song, parent, mut params): (Uuid, Uuid, Value) = sqlx::query_as(
-                "SELECT j.song_id, l.version_id, j.params FROM generation_jobs j
+                "SELECT j.song_id, l.version_id, j.params FROM active_generation_jobs j
                  JOIN lyrics l ON l.draft_id = j.source_draft_id
                  WHERE j.id=$1 AND j.user_id=$2",
             )

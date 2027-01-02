@@ -4167,6 +4167,70 @@ test('queued preview cancels once, keeps Traditional Chinese, stops SSE and allo
   assert.equal(container.findAll('ARTICLE').length, 2)
 })
 
+const priorityItems = [
+  { id: 'dawn', song_title: 'Dawn', revision: 2, queue_position: 1, estimated_wait_seconds: 1 },
+  { id: 'lake', song_title: 'Lake', revision: 3, queue_position: 4, estimated_wait_seconds: 10 },
+]
+
+test('queue priority works across songs from empty history and keeps paused order in three languages', async t => {
+  const { render, state, click, container, button, language } = setup(t, [], { noPreview: true })
+  let snapshot = { ...emptyQueue, items: [] }
+  state.account = () => snapshot
+  await render()
+  assert.match(container.textContent, /Queue priority.*No queued jobs across your songs/)
+  snapshot = { ...snapshot, queued_count: 2, queue_version: 11, items: priorityItems }
+  await click('Refresh queue')
+  assert.match(container.textContent, /Dawn.*Queue position 1 · Estimated wait 1 s.*Lake.*Queue position 4 · Estimated wait 10 s/)
+  assert.notEqual(button('Raise priority · Dawn · Revision 2 · #1').getAttribute('disabled'), null)
+  assert.notEqual(button('Lower priority · Lake · Revision 3 · #4').getAttribute('disabled'), null)
+  state.respond = path => {
+    if (path === pausePath) {
+      snapshot = { ...snapshot, paused: true, queue_version: 13,
+        items: snapshot.items.map(item => ({ ...item, estimated_wait_seconds: null })) }
+      return snapshot
+    }
+    const items = snapshot.items.map((item, index) => ({
+      ...snapshot.items[1 - index], queue_position: item.queue_position, estimated_wait_seconds: item.estimated_wait_seconds,
+    }))
+    snapshot = { ...snapshot, queue_version: snapshot.queue_version + 1, items }
+    return { ...job('lake', 'queued', 3), ...items.find(item => item.id === 'lake'), queue_version: snapshot.queue_version }
+  }
+  await click('Raise priority · Lake · Revision 3 · #4')
+  assert.match(container.textContent, /Lake.*Queue position 1.*Dawn.*Queue position 4/)
+  await click('Pause my queue')
+  await language('zh')
+  assert.match(container.textContent, /队列优先级.*提升优先级.*降低优先级/)
+  assert.doesNotMatch(container.textContent, /预计等待/)
+  await click('降低优先级 · Lake · 修订 3 · #1')
+  await language('zh-TW')
+  assert.match(container.textContent, /佇列優先順序.*Dawn.*提高優先順序.*降低優先順序.*Lake.*排隊位置 4/)
+  assert.doesNotMatch(container.textContent, /預計等待/)
+  assert.deepEqual(state.posts, [
+    [base + '/lake/priority', { action: 'raise', queue_version: 11 }],
+    [pausePath, { paused: true, queue_version: 12 }],
+    [base + '/lake/priority', { action: 'lower', queue_version: 13 }],
+  ])
+})
+
+test('queue priority rejects malformed lists and never retries a stale or unauthorized move', async t => {
+  const { state, click, container } = await priorityWorkspace(t, [], { ...emptyQueue, queued_count: 2, items: priorityItems })
+  state.account.queue_version++
+  await click('Lower priority')
+  assert.match(container.textContent, /The queue changed/)
+  state.move = () => {
+    state.account = { ...emptyQueue, queue_version: 12, items: [] }
+    return Response.json({ error: { code: 'not_found' } }, { status: 404 })
+  }
+  await click('Lower priority')
+  assert.match(container.textContent, /unavailable in your queue.*No queued jobs/)
+  assert.doesNotMatch(container.textContent, /Dawn|Lake/)
+  state.account = { ...emptyQueue, queue_version: 13, queued_count: 2, items: [priorityItems[0], priorityItems[0]] }
+  await click('Refresh queue')
+  assert.match(container.textContent, /Could not load your queue/)
+  assert.deepEqual(state.posts, [10, 11].map(queue_version =>
+    [base + '/dawn/priority', { action: 'lower', queue_version }]))
+})
+
 test('priority controls move a queued row with its latest version in all three languages', async t => {
   const current = job('current', 'queued')
   const older = { ...job('older', 'queued', 1), queue_position: 4, estimated_wait_seconds: 5 }
@@ -4252,7 +4316,8 @@ async function priorityWorkspace(t, rows, account) {
     if (body.queue_version !== state.account.queue_version) {
       return Response.json({ error: { code: 'generation_queue_conflict' } }, { status: 409 })
     }
-    return Response.json(state.move())
+    const result = state.move()
+    return result instanceof Response ? result : Response.json(result)
   })
   function Workspace() {
     const api = useWorkspaceApi({ session: {}, setSession: assert.fail })

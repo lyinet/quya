@@ -173,7 +173,7 @@ async fn read_source(conn: &mut PgConnection, user: Uuid, id: Uuid) -> sqlx::Res
     let row: Snapshot = sqlx::query_as(
         "SELECT v.song_id, v.version_number, v.genes, v.params, l.revision, l.sections,
                 CASE WHEN v.audio_url IS NOT NULL THEN v.generation_job_id END AS audio_job_id
-         FROM song_versions v JOIN songs s ON s.id = v.song_id
+         FROM song_versions v JOIN active_songs s ON s.id = v.song_id
          LEFT JOIN LATERAL (
             SELECT revision, sections FROM lyrics WHERE version_id = v.id FOR SHARE
          ) l ON true

@@ -19,6 +19,26 @@ export interface LyricLine {
   b?: number
 }
 
+// The diff emits removals before additions in each changed run. Align
+// replacements within that run without shifting the next unchanged line.
+export function sideBySide(rows: LyricLine[]) {
+  const result: { left?: LyricLine, right?: LyricLine }[] = []
+  let next = 0
+  for (const row of rows) {
+    if (row.kind === 'unchanged') {
+      result.push({ left: row, right: row })
+      next = result.length
+    } else if (row.kind === 'removed') {
+      result.push({ left: row })
+    } else {
+      if (next < result.length) result[next].right = row
+      else result.push({ right: row })
+      next++
+    }
+  }
+  return result
+}
+
 function lines(sections: readonly string[]) {
   return sections.flatMap(text => text === '' ? [] : text.split(/\r\n?|\n/))
 }

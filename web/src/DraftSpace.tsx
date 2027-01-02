@@ -260,6 +260,7 @@ export function DraftSpace(props: {
   const t = useText()
   const api = useWorkspaceApi(props)
   const [page, setPage] = useState(0)
+  const [libraryRevision, setLibraryRevision] = useState(0)
   const url = `/api/drafts?limit=13&offset=${page * 12}`
   return (
     <main className="producer">
@@ -269,7 +270,7 @@ export function DraftSpace(props: {
             <h1>{t('Lyric drafts', '歌词草稿')}</h1>
             <button className="primary-button" onClick={() => navigate('/producers')}>{t('Start with Banju', '和半句开始创作')}</button>
           </div>
-          <Load<DraftSummary[]> key={url} api={api} url={url} loading={t('Loading drafts…', '正在读取草稿…')}>
+          <Load<DraftSummary[]> key={url + ':' + libraryRevision} api={api} url={url} loading={t('Loading drafts…', '正在读取草稿…')}>
             {items => <>
               {!items.length && <p>{t('Choose a direction in Banju and save your lyrics to see them here.', '在半句选一个方向，保存的歌词会显示在这里。')}</p>}
               {items.slice(0, 12).map(item => (
@@ -281,7 +282,10 @@ export function DraftSpace(props: {
               <Pages page={page} more={items.length > 12} change={setPage} />
             </>}
           </Load>
-          <ProjectLibrary api={api} />
+          <ProjectLibrary api={api} onProjectsChanged={() => {
+            setPage(0)
+            setLibraryRevision(value => value + 1)
+          }} />
         </section>
       ) : (
         <Load<Draft> key={route} api={api} url={`/api${route}`} loading={t('Opening draft…', '正在恢复草稿…')}>

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { act, h, Locale, LyricLines, mount, renderToStaticMarkup, VersionTree } from './render.mjs'
+import { act, h, Locale, LyricLines, mount, renderToStaticMarkup, RequestError, VersionTree } from './render.mjs'
 
 function versions(t, numbers = [12, 34]) {
   const ui = mount(t)
@@ -25,6 +25,7 @@ function versions(t, numbers = [12, 34]) {
   const sources = new Map()
   state.audio = []
   state.lyricReads = []
+  state.comparisons = []
   state.lyrics = { a: [], b: [] }
   state.restoreWrites = []
   state.noLyrics = false
@@ -148,6 +149,10 @@ function versions(t, numbers = [12, 34]) {
     }
     const [, , , id, field] = url.split('/')
     const node = nodes.find(item => item.id === id)
+    if (field === 'compare') {
+      state.comparisons.push({ url, method, signal })
+      return state.readPair()
+    }
     if (field === 'lyrics-diff') {
       state.lyricReads.push({ url, method, body, signal })
       if (state.failLyrics) throw new TypeError()
@@ -211,6 +216,89 @@ function versions(t, numbers = [12, 34]) {
   const source = () => sources.get(player().currentSrc)
   return { ...ui, state, show, compare, metadata, dialog, player, playing, source }
 }
+
+const savedPair = {
+  a: { id: 'id-12', song_id: 'song', version_number: 12, lyrics: ['start\r\nold\nend'],
+    params: { direction: { genre: 'folk' }, seed: 0 }, model: null, cost_credits: 0, created_at: '2026-01-01T01:00:00Z' },
+  b: { id: 'id-34', song_id: 'song', version_number: 34, lyrics: ['start', 'new\nextra\nend'],
+    params: { direction: { genre: 'rock' }, profile: 'fast', seed: 0 }, model: 'mock', cost_credits: 5, created_at: '2026-01-02T01:00:00Z' },
+}
+const comparisonPanel = container => container.findAll('SECTION').find(el => el.getAttribute('class') === 'version-diff')
+
+test('version comparison empty and single-version trees require no comparison reads', async t => {
+  const { show, click, container, state } = versions(t, [])
+  await show()
+  await click('Compare versions')
+  assert.match(comparisonPanel(container).textContent, /No saved versions to compare/)
+  state.delayed = [{ ...savedPair.a, parent_version_id: null, rating: null, status: null }]
+  await click('Reload versions')
+  assert.match(comparisonPanel(container).textContent, /Save another version/)
+  assert.equal(state.comparisons.length, 0)
+})
+
+test('version comparison rejects duplicates and aligns lyrics, parameters, credits and dates in three languages', async t => {
+  const { show, click, container, state } = versions(t)
+  state.readPair = () => savedPair
+  await show()
+  await click('Compare versions')
+  const panel = () => comparisonPanel(container)
+  const choose = (index, value) => act(async () => {
+    const picker = panel().findAll('SELECT')[index]
+    picker.value = value
+    picker.emit('change')
+  })
+  await choose(0, 'id-12')
+  await choose(1, 'id-12')
+  assert.match(panel().textContent, /Choose two different versions/)
+  assert.equal(state.comparisons.length, 0)
+  await choose(1, 'id-34')
+  const count = state.comparisons.length
+  assert.ok(count && state.comparisons.every(row => !row.method && row.url === '/api/versions/id-12/compare/id-34'))
+  assert.equal(state.lyricReads.length, 0)
+  assert.match(panel().textContent, /Credits spent05.*ModelNot setmock/)
+  assert.equal(panel().findAll('TIME').length, 2)
+  assert.match(panel().textContent, /Changed parameters · 2.*direction.genreDifferent"folk""rock".*profileDifferentNot set"fast".*seedSame00/)
+  const edits = panel().findAll('TR').find(row => row.findAll('DEL').length)
+  assert.deepEqual(edits.findAll('TD').map(td => td.getAttribute('class')), ['removed', 'added'])
+  assert.match(edits.textContent, /− old.*\+ new/)
+  assert.equal(panel().findAll('INS').length, 2)
+  await click('Version tree language · 简体中文')
+  assert.match(panel().textContent, /版本对比.*创建时间.*消耗积分.*新增 2.*删除 1.*生成参数/)
+  await click('版本树语言 · 繁體中文')
+  assert.match(panel().textContent, /版本比較.*建立時間.*消耗點數.*新增 2.*刪除 1.*生成參數/)
+  assert.equal(state.comparisons.length, count)
+  await click('清除比較')
+  assert.doesNotMatch(panel().textContent, /old|extra|mock/)
+})
+
+test('version comparison rejects cross-song and inaccessible pairs, retries invalid reads and drops late responses', async t => {
+  const { show, click, container, state, compare } = versions(t, [12, 34, 56])
+  const panel = () => comparisonPanel(container)
+  await show()
+  await compare()
+  state.readPair = () => { throw new RequestError('conflict', '冲突', 409, 'different_songs') }
+  await click('Compare versions')
+  assert.match(panel().textContent, /Choose versions of the same song/)
+  state.readPair = () => { throw new RequestError('missing', '缺失', 404) }
+  await click('Retry comparison')
+  assert.match(panel().textContent, /A version is unavailable/)
+  state.readPair = () => ({ ...savedPair, b: { ...savedPair.b, cost_credits: -1 } })
+  await click('Retry comparison')
+  assert.match(panel().textContent, /Could not load this comparison/)
+  const pending = Promise.withResolvers()
+  state.readPair = () => pending.promise
+  await click('Retry comparison')
+  const last = state.comparisons.at(-1)
+  state.readPair = () => ({ ...savedPair, b: { ...savedPair.b, song_id: 'other', id: 'id-56', version_number: 56 } })
+  await click('Set as B · V56')
+  assert.equal(last.signal.aborted, true)
+  await act(async () => pending.resolve(savedPair))
+  assert.match(panel().textContent, /Choose versions of the same song/)
+  assert.doesNotMatch(panel().textContent, /old|extra|folk/)
+  state.readPair = () => ({ a: { ...savedPair.a, lyrics: [], params: {} }, b: { ...savedPair.b, lyrics: [], params: {} } })
+  await click('Set as B · V34')
+  assert.match(panel().textContent, /Neither version has saved lyrics.*No saved generation parameters/)
+})
 
 function lyricPanel(container) {
   return container.findAll('SECTION').find(el => el.getAttribute('class') === 'lyric-diff')
@@ -2065,6 +2153,45 @@ test('version batch preview blocks hidden children and referenced drafts, cancel
   await click('取消刪除')
   assert.deepEqual(state.batches.map(item => item.action), ['preview_delete'])
 })
+
+for (const nextB of [56, 34]) {
+  test('version comparison during pending batch deletion checks the latest pair with B = V' + nextB, async t => {
+    const { show, click, button, container, state } = versions(t, [12, 34, 56])
+    const beforeB = nextB === 56 ? 34 : 56
+    state.readPair = () => {
+      const id = state.comparisons.at(-1).url.split('/').at(-1)
+      return { a: savedPair.a, b: { ...savedPair.b, id, version_number: Number(id.slice(3)), lyrics: ['line-' + id] } }
+    }
+    await show()
+    await click('Compare versions')
+    await click('Set as A · V12')
+    await click('Set as B · V' + beforeB)
+    await click('Select V34')
+    await click('Preview deletion')
+    const pending = Promise.withResolvers()
+    state.batchReply = async (payload, nodes) => {
+      assert.deepEqual(payload, { action: 'delete', version_ids: ['id-34'] })
+      await pending.promise
+      nodes.splice(nodes.findIndex(node => node.id === 'id-34'), 1)
+      return [{ version_id: 'id-34', status: 'deleted' }]
+    }
+    await click('Delete listed leaves')
+    await act(async () => {
+      const picker = comparisonPanel(container).findAll('SELECT')[1]
+      picker.value = 'id-' + nextB
+      picker.emit('change')
+    })
+    assert.ok(comparisonPanel(container).textContent.includes('line-id-' + nextB))
+    await act(async () => pending.resolve())
+    assert.match(container.textContent, /V34 · Deleted/)
+    assert.equal(button('Set as A · V12').getAttribute('aria-pressed'), String(nextB === 56),
+      'Only clear the current comparison when it contains the deleted leaf')
+    assert.equal(button('Set as B · V56').getAttribute('aria-pressed'), String(nextB === 56))
+    const panel = comparisonPanel(container)
+    assert.doesNotMatch(panel.textContent, /line-id-34/)
+    assert.equal(panel.textContent.includes('line-id-56'), nextB === 56)
+  })
+}
 
 test('version batch confirms only previewed leaves, keeps late parents and clears deleted comparisons', async t => {
   const { show, click, compare, button, container, state, metadata } = versions(t, [12, 34, 56])

@@ -20,6 +20,7 @@ import type {
 } from './versions'
 import type { Direction } from './producers'
 import { VersionComparison } from './VersionComparison'
+import { VersionDiff } from './VersionDiff'
 import { useVersionSearch, VersionSearch, VersionTags } from './VersionSearch'
 import { ReusePanel } from './VersionReuse'
 import { reuseCopy } from './reuse'
@@ -92,6 +93,7 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
   const [filter, setFilter] = useState<VersionFilter>('all')
   const [order, setOrder] = useState<VersionOrder>('tree')
   const [selection, select] = useReducer(comparisonReducer, emptyComparison)
+  const [comparing, setComparing] = useState(false)
   const { busy: editing, error, run, clearError } = useAction()
   const { busy: tagging, run: writeTags } = useAction()
   const [unconfirmed, setUnconfirmed] = useState<TagChange>()
@@ -155,7 +157,7 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
       return { ...previous, nodes }
     })
     if (removed.size) {
-      if (sides.some(side => removed.has(selection[side] ?? ''))) select('clear')
+      select({ removed })
       if (reuseId && removed.has(reuseId)) setReuseId(null)
       setLastPick(null)
       onDeleted?.(removed)
@@ -279,6 +281,9 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
     <section className="draft-target version-tree" aria-label={copy.title}>
       <div className="version-toolbar">
         <h2>{copy.title}</h2>
+        {result?.nodes && <button type="button" aria-expanded={comparing} onClick={() => setComparing(!comparing)}>
+          {comparing ? copy.closeDiff : copy.compareVersions}
+        </button>}
         <div className="version-filters" role="group" aria-label={copy.language}>
           {versionLanguages.map(value => (
             <button type="button" key={value} aria-pressed={lang === value}
@@ -333,7 +338,9 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
           </p>
           {(a || b) && <button type="button" onClick={() => select('clear')}>{copy.clear}</button>}
         </div>}
-        {a && b && <>
+        {comparing && <VersionDiff key={pairKey} api={api} songId={songId} lang={lang} nodes={nodes}
+          a={a?.node} b={b?.node} readKey={`${pairKey}:${lyricRevision}`} toggle={(side, id) => select({ side, id })} />}
+        {!comparing && a && b && <>
           <LyricComparison api={api} a={a.node} b={b.node} readKey={`${pairKey}:${lyricRevision}`}
             onRestore={restoreLyrics} restoreDisabled={!allowReuse || busy || loading || restoring.busy}
             restoringId={restoreSourceId} />

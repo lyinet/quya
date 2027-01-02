@@ -117,11 +117,13 @@ impl Workspace {
     }
 
     pub async fn project(&self, id: Uuid) -> Result<Project> {
-        sqlx::query_as("SELECT * FROM projects WHERE user_id = $1 AND id = $2")
-            .bind(self.user_id)
-            .bind(id)
-            .fetch_one(&self.db)
-            .await
+        sqlx::query_as(
+            "SELECT * FROM projects WHERE deleted_at IS NULL AND user_id = $1 AND id = $2",
+        )
+        .bind(self.user_id)
+        .bind(id)
+        .fetch_one(&self.db)
+        .await
     }
 
     pub async fn project_stats(&self, project_id: Uuid) -> Result<crate::domain::ProjectStats> {
@@ -134,7 +136,7 @@ impl Workspace {
 
     pub async fn projects(&self, page: Page) -> Result<Vec<Project>> {
         sqlx::query_as(
-            "SELECT * FROM projects WHERE user_id = $1
+            "SELECT * FROM projects WHERE deleted_at IS NULL AND user_id = $1
              ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
         )
         .bind(self.user_id)
@@ -316,13 +318,13 @@ impl Workspace {
         project_id: Uuid,
     ) -> Result<ProjectSnapshot> {
         let project =
-            sqlx::query("SELECT name, description FROM projects WHERE user_id = $1 AND id = $2")
+            sqlx::query("SELECT name, description FROM projects WHERE deleted_at IS NULL AND user_id = $1 AND id = $2")
                 .bind(self.user_id)
                 .bind(project_id)
                 .fetch_one(&mut *conn)
                 .await?;
         let songs = sqlx::query(
-            "SELECT id, title FROM songs
+            "SELECT id, title FROM active_songs
              WHERE user_id = $1 AND project_id = $2 ORDER BY created_at, id",
         )
         .bind(self.user_id)
@@ -455,7 +457,7 @@ impl Workspace {
     pub async fn create_song(&self, project_id: Uuid, title: &str) -> Result<Song> {
         sqlx::query_as(
             "INSERT INTO songs (user_id, project_id, title)
-             SELECT user_id, id, $3 FROM projects WHERE user_id = $1 AND id = $2
+             SELECT user_id, id, $3 FROM projects WHERE deleted_at IS NULL AND user_id = $1 AND id = $2
              RETURNING *",
         )
         .bind(self.user_id)
@@ -466,7 +468,7 @@ impl Workspace {
     }
 
     pub async fn song(&self, id: Uuid) -> Result<Song> {
-        sqlx::query_as("SELECT * FROM songs WHERE user_id = $1 AND id = $2")
+        sqlx::query_as("SELECT * FROM active_songs WHERE user_id = $1 AND id = $2")
             .bind(self.user_id)
             .bind(id)
             .fetch_one(&self.db)
@@ -476,7 +478,7 @@ impl Workspace {
     pub async fn songs(&self, project_id: Uuid, page: Page) -> Result<Vec<Song>> {
         self.project(project_id).await?;
         sqlx::query_as(
-            "SELECT * FROM songs WHERE user_id = $1 AND project_id = $2
+            "SELECT * FROM active_songs WHERE user_id = $1 AND project_id = $2
              ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4",
         )
         .bind(self.user_id)
@@ -502,7 +504,7 @@ impl Workspace {
     ) -> Result<SongVersion> {
         // Lock the song before reading MAX in a separate statement. Under READ COMMITTED
         // a waiting writer will then see the previous writer's committed version number.
-        sqlx::query("UPDATE songs SET updated_at = clock_timestamp() WHERE user_id = $1 AND id = $2 RETURNING id")
+        sqlx::query("UPDATE active_songs SET updated_at = clock_timestamp() WHERE user_id = $1 AND id = $2 RETURNING id")
             .bind(self.user_id)
             .bind(song_id)
             .fetch_one(&mut *conn)
@@ -527,7 +529,7 @@ impl Workspace {
 
     pub async fn version(&self, id: Uuid) -> Result<SongVersion> {
         sqlx::query_as(
-            "SELECT v.* FROM song_versions v JOIN songs s ON s.id = v.song_id
+            "SELECT v.* FROM song_versions v JOIN active_songs s ON s.id = v.song_id
              WHERE s.user_id = $1 AND v.id = $2",
         )
         .bind(self.user_id)
@@ -539,7 +541,7 @@ impl Workspace {
     pub async fn versions(&self, song_id: Uuid, page: Page) -> Result<Vec<SongVersion>> {
         self.song(song_id).await?;
         sqlx::query_as(
-            "SELECT v.* FROM song_versions v JOIN songs s ON s.id = v.song_id
+            "SELECT v.* FROM song_versions v JOIN active_songs s ON s.id = v.song_id
              WHERE s.user_id = $1 AND s.id = $2
              ORDER BY v.version_number LIMIT $3 OFFSET $4",
         )
@@ -566,10 +568,10 @@ impl Workspace {
                     j.status,
                     CASE WHEN j.id IS NOT NULL THEN
                         COALESCE(j.params->>'provider', 'mock') = 'mock' END AS mock
-             FROM song_versions v JOIN songs s ON s.id = v.song_id
+             FROM song_versions v JOIN active_songs s ON s.id = v.song_id
              LEFT JOIN blind_scores b ON b.user_id = s.user_id AND b.song_id = s.id
                 AND b.version_id = v.id
-             LEFT JOIN generation_jobs j ON j.id = v.generation_job_id
+             LEFT JOIN active_generation_jobs j ON j.id = v.generation_job_id
                 AND j.song_id = s.id AND j.user_id = s.user_id
              WHERE s.user_id = $1 AND s.id = $2
              ORDER BY v.version_number LIMIT $3 OFFSET $4",
@@ -586,7 +588,7 @@ impl Workspace {
     pub async fn search_versions(&self, song_id: Uuid, query: &str) -> Result<Vec<Uuid>> {
         self.song(song_id).await?;
         sqlx::query_scalar(
-            "SELECT v.id FROM song_versions v JOIN songs s ON s.id = v.song_id
+            "SELECT v.id FROM song_versions v JOIN active_songs s ON s.id = v.song_id
              LEFT JOIN lyrics l ON l.version_id = v.id
              WHERE s.user_id = $1 AND s.id = $2 AND (
                  strpos(lower('V' || v.version_number::text), lower($3)) > 0
@@ -614,7 +616,7 @@ impl Workspace {
         let mut tx = self.db.begin().await?;
         sqlx::query(
             "INSERT INTO blind_results (user_id, round_id, song_id, winner_id, loser_id)
-             SELECT s.user_id, $2, s.id, w.id, l.id FROM songs s
+             SELECT s.user_id, $2, s.id, w.id, l.id FROM active_songs s
              JOIN song_versions w ON w.song_id = s.id AND w.id = $3
              JOIN song_versions l ON l.song_id = s.id AND l.id = $4
              WHERE s.user_id = $1 AND w.id <> l.id
@@ -656,7 +658,7 @@ impl Workspace {
             "SELECT r.round_id, r.song_id, s.title AS song_title, r.winner_id, r.loser_id,
                     w.version_number AS winner_number, l.version_number AS loser_number, r.played_at
              FROM blind_results r
-             JOIN songs s ON s.id = r.song_id AND s.user_id = r.user_id
+             JOIN active_songs s ON s.id = r.song_id AND s.user_id = r.user_id
              JOIN song_versions w ON w.song_id = s.id AND w.id = r.winner_id
              JOIN song_versions l ON l.song_id = s.id AND l.id = r.loser_id
              WHERE r.user_id = $1 ORDER BY r.played_at DESC, r.round_id DESC LIMIT 20",
@@ -667,7 +669,7 @@ impl Workspace {
     }
 
     pub async fn clear_blind_results(&self) -> Result<()> {
-        sqlx::query("DELETE FROM blind_results WHERE user_id = $1")
+        sqlx::query("DELETE FROM blind_results WHERE user_id = $1 AND song_id IN (SELECT id FROM active_songs WHERE user_id = $1)")
             .bind(self.user_id)
             .execute(&self.db)
             .await?;
@@ -676,7 +678,7 @@ impl Workspace {
 
     pub async fn set_version_favorite(&self, id: Uuid, favorite: bool) -> Result<()> {
         sqlx::query_scalar::<_, Uuid>(
-            "UPDATE song_versions AS v SET favorite = $3 FROM songs s
+            "UPDATE song_versions AS v SET favorite = $3 FROM active_songs s
              WHERE s.id = v.song_id AND s.user_id = $1 AND v.id = $2 RETURNING v.id",
         )
         .bind(self.user_id)
@@ -689,7 +691,7 @@ impl Workspace {
 
     pub async fn set_version_tags(&self, id: Uuid, tags: &[String]) -> Result<()> {
         sqlx::query_scalar::<_, Uuid>(
-            "UPDATE song_versions AS v SET tags = $3 FROM songs s
+            "UPDATE song_versions AS v SET tags = $3 FROM active_songs s
              WHERE s.id = v.song_id AND s.user_id = $1 AND v.id = $2 RETURNING v.id",
         )
         .bind(self.user_id)
@@ -705,7 +707,7 @@ impl Workspace {
         // Serialize choices on the owned song. Read the old release in a separate
         // statement so a waiting writer sees the previous commit under READ COMMITTED.
         let song_id = sqlx::query_scalar::<_, Uuid>(
-            "SELECT s.id FROM songs s JOIN song_versions v ON v.song_id = s.id
+            "SELECT s.id FROM active_songs s JOIN song_versions v ON v.song_id = s.id
              WHERE s.user_id = $1 AND v.id = $2
              FOR NO KEY UPDATE OF s FOR KEY SHARE OF v",
         )
@@ -738,7 +740,7 @@ impl Workspace {
 
     pub async fn set_version_rating(&self, id: Uuid, rating: Option<i16>) -> Result<()> {
         sqlx::query_scalar::<_, Uuid>(
-            "UPDATE song_versions AS v SET satisfaction = $3 FROM songs s
+            "UPDATE song_versions AS v SET satisfaction = $3 FROM active_songs s
              WHERE s.id = v.song_id AND s.user_id = $1 AND v.id = $2 RETURNING v.id",
         )
         .bind(self.user_id)
@@ -757,7 +759,7 @@ impl Workspace {
     ) -> Result<Lyrics> {
         sqlx::query_as(
             "INSERT INTO lyrics (version_id, sections, forbidden_words)
-             SELECT v.id, $3, $4 FROM song_versions v JOIN songs s ON s.id = v.song_id
+             SELECT v.id, $3, $4 FROM song_versions v JOIN active_songs s ON s.id = v.song_id
              WHERE s.user_id = $1 AND v.id = $2 RETURNING *",
         )
         .bind(self.user_id)
@@ -771,7 +773,7 @@ impl Workspace {
     pub async fn lyrics(&self, version_id: Uuid) -> Result<Lyrics> {
         sqlx::query_as(
             "SELECT l.* FROM lyrics l JOIN song_versions v ON l.version_id = v.id
-             JOIN songs s ON s.id = v.song_id WHERE s.user_id = $1 AND v.id = $2",
+             JOIN active_songs s ON s.id = v.song_id WHERE s.user_id = $1 AND v.id = $2",
         )
         .bind(self.user_id)
         .bind(version_id)
@@ -788,7 +790,7 @@ impl Workspace {
         sqlx::query_as(
             "INSERT INTO music_genes (user_id, song_id, name, genes)
              SELECT $1, $2, $3, $4 WHERE $2::uuid IS NULL OR EXISTS
-                 (SELECT 1 FROM songs WHERE user_id = $1 AND id = $2)
+                 (SELECT 1 FROM active_songs WHERE user_id = $1 AND id = $2)
              RETURNING *",
         )
         .bind(self.user_id)
@@ -800,7 +802,7 @@ impl Workspace {
     }
 
     pub async fn music_gene(&self, id: Uuid) -> Result<MusicGene> {
-        sqlx::query_as("SELECT * FROM music_genes WHERE user_id = $1 AND id = $2")
+        sqlx::query_as("SELECT * FROM music_genes WHERE user_id = $1 AND id = $2 AND (song_id IS NULL OR song_id IN (SELECT id FROM active_songs WHERE user_id = $1))")
             .bind(self.user_id)
             .bind(id)
             .fetch_one(&self.db)
@@ -929,7 +931,7 @@ impl Workspace {
         let job = sqlx::query_as(
             "INSERT INTO generation_jobs (user_id, song_id, kind, params, queue_priority)
              SELECT $1, $2, $3, $4, $5 WHERE $2::uuid IS NULL OR EXISTS
-                 (SELECT 1 FROM songs WHERE user_id = $1 AND id = $2)
+                 (SELECT 1 FROM active_songs WHERE user_id = $1 AND id = $2)
              RETURNING *",
         )
         .bind(self.user_id)
@@ -945,7 +947,7 @@ impl Workspace {
     }
 
     pub async fn job(&self, id: Uuid) -> Result<GenerationJob> {
-        sqlx::query_as("SELECT * FROM generation_jobs WHERE user_id = $1 AND id = $2")
+        sqlx::query_as("SELECT * FROM active_generation_jobs WHERE user_id = $1 AND id = $2")
             .bind(self.user_id)
             .bind(id)
             .fetch_one(&self.db)
@@ -956,7 +958,7 @@ impl Workspace {
     pub async fn job_events(&self, id: Uuid, from: i64) -> Result<Vec<JobEvent>> {
         sqlx::query_as(
             "SELECT e.* FROM generation_job_events e
-             JOIN generation_jobs j ON j.id = e.job_id
+             JOIN active_generation_jobs j ON j.id = e.job_id
              WHERE j.user_id = $1 AND j.id = $2 AND e.sequence >= $3
              ORDER BY e.sequence",
         )

@@ -4,6 +4,8 @@ import type { RequestApi } from './WorkspaceApi'
 import { Locale } from './locale'
 import { ProjectDetails, ProjectStatsPanel } from './ProjectStatsPanel'
 import { statsCopy } from './projectStats'
+import { changeTrash, trashCopy, validTrash } from './projectTrash'
+import type { TrashAction, TrashItem } from './projectTrash'
 import {
   copyProjectPayload, projectClonePath, projectCopy, projectLanguage, projectLanguages, projectTemplatePath,
   projectTemplatesPath, projectsPath, templatePath, templateProjectsPath,
@@ -43,11 +45,16 @@ function TemplatePreview({ api, id, copy, close }: { api: RequestApi, id: string
   </section>
 }
 
-export function ProjectLibrary({ api }: { api: RequestApi }) {
+export function ProjectLibrary({ api, onProjectsChanged }: { api: RequestApi, onProjectsChanged?: () => void }) {
   const locale = useContext(Locale)
   const [lang, setLang] = useState<ProjectLanguage>(() => projectLanguage(locale === 'zh' ? 'zh-CN' : locale))
   const copy = projectCopy[lang]
   const stats = statsCopy[lang]
+  const trash = trashCopy[lang]
+  const [trashOpen, setTrashOpen] = useState(false)
+  const [trashPage, setTrashPage] = useState(0)
+  const [decision, setDecision] = useState<TrashAction>()
+  const [trashNotice, setTrashNotice] = useState<'moved' | 'restored' | 'purged'>()
   const [refresh, setRefresh] = useState(0)
   const [page, setPage] = useState(0)
   const [projectPage, setProjectPage] = useState(0)
@@ -56,12 +63,14 @@ export function ProjectLibrary({ api }: { api: RequestApi }) {
   const [description, setDescription] = useState('')
   const [validation, setValidation] = useState<'nameRequired' | 'invalidName'>()
   const [notice, setNotice] = useState<Notice>()
-  const { run, busy, error, errorStatus, clearError } = useAction()
+  const { run, busy, error, errorStatus, errorCode, clearError } = useAction()
   const kind = operation?.kind
   const namingTemplate = kind === 'template' || kind === 'rename'
   const listError = { failed: copy.failed, retry: copy.retry }
 
   function open(kind: Operation['kind'], item: Project | ProjectTemplate) {
+    setDecision(undefined)
+    setTrashNotice(undefined)
     setOperation({ kind, id: item.id })
     setName(item.name + (kind === 'clone' || kind === 'fromTemplate' ? copy.copySuffix : ''))
     setDescription(item.description)
@@ -71,15 +80,57 @@ export function ProjectLibrary({ api }: { api: RequestApi }) {
   }
 
   function close() {
-    if (!busy) setOperation(undefined)
+    if (busy) return
+    setOperation(undefined)
+    setDecision(undefined)
+    clearError()
   }
 
   function reload(success?: Notice) {
     setOperation(undefined)
+    setDecision(undefined)
+    setTrashNotice(undefined)
     setNotice(success)
     if (success === 'templateSaved' || success === 'removed') setPage(0)
     if (success === 'projectCloned' || success === 'projectCreated') setProjectPage(0)
     setRefresh(value => value + 1)
+  }
+
+  function refreshProjects() {
+    reload()
+    setTrashPage(0)
+    setProjectPage(0)
+    onProjectsChanged?.()
+  }
+
+  function choose(action: TrashAction) {
+    close()
+    setNotice(undefined)
+    setTrashNotice(undefined)
+    setDecision(action)
+    if (action.kind === 'restore') apply(action)
+  }
+
+  function apply(action: TrashAction) {
+    void run(signal => changeTrash(api, action, signal), () => {
+      refreshProjects()
+      setTrashNotice(action.kind === 'move' ? 'moved' : action.kind === 'restore' ? 'restored' : 'purged')
+    })
+  }
+
+  function confirmation(id: string) {
+    if (!decision || decision.item.id !== id || decision.kind === 'restore' || error) return null
+    const purge = decision.kind === 'purge'
+    return <div className="project-confirm" role="group" aria-label={purge ? trash.purge : trash.move}>
+      <p role={purge ? 'alert' : 'status'}>{(purge ? trash.warning : trash.moveWarning)
+        .replace('{name}', () => decision.item.name)}</p>
+      <div className="account-actions">
+        <button type="button" disabled={busy} className="text-button" onClick={close}>{copy.cancel}</button>
+        <button type="button" disabled={busy} className="primary-button" onClick={() => apply(decision)}>
+          {purge ? trash.confirmPurge : trash.confirmMove}
+        </button>
+      </div>
+    </div>
   }
 
   function submit() {
@@ -147,6 +198,43 @@ export function ProjectLibrary({ api }: { api: RequestApi }) {
       </label>
     </div>
     {notice && <p role="status">{copy[notice]}</p>}
+    <div className="account-actions">
+      <button type="button" className="secondary-button" disabled={busy} aria-expanded={trashOpen}
+        onClick={() => { close(); setTrashOpen(!trashOpen); setTrashPage(0) }}>
+        {trashOpen ? trash.close : trash.title}
+      </button>
+      <button type="button" className="text-button" disabled={busy} onClick={refreshProjects}>{trash.refresh}</button>
+    </div>
+    {trashNotice && <p role="status">{trash[trashNotice]}</p>}
+    {decision && error && <p role="alert" className="form-error">
+      {errorCode === 'project_running' ? trash.running
+        : errorStatus === 409 || errorStatus === 404 ? trash.changed : trash.failed}
+    </p>}
+    {trashOpen && <section className="project-trash" aria-label={trash.title}>
+      <h3>{trash.title}</h3>
+      <Load<TrashItem[]> key={`trash-${refresh}-${trashPage}`} api={api} loading={trash.loading}
+        url={`${projectsPath}/trash?limit=21&offset=${trashPage * 20}`} validate={validTrash} errorCopy={listError}>
+        {items => <>
+          {!items.length && <p role="status">{trash.empty}</p>}
+          {items.slice(0, 20).map(item => <article key={item.id} className="placeholder-panel">
+            <strong>{item.name}</strong>
+            {item.description && <p>{item.description}</p>}
+            <p>{trash.deleted} · <time dateTime={item.deleted_at}>{new Date(item.deleted_at).toLocaleString(lang)}</time></p>
+            <div className="account-actions">
+              <button type="button" className="secondary-button" disabled={busy}
+                onClick={() => choose({ kind: 'restore', item })}>{trash.restore}</button>
+              <button type="button" className="text-button" disabled={busy}
+                onClick={() => choose({ kind: 'purge', item })}>{trash.purge}</button>
+            </div>
+            {confirmation(item.id)}
+          </article>)}
+          {trashPage > 0 && <button type="button" className="text-button" disabled={busy}
+            onClick={() => changePage(trashPage - 1, setTrashPage)}>{trash.previous}</button>}
+          {items.length > 20 && <button type="button" className="text-button" disabled={busy}
+            onClick={() => changePage(trashPage + 1, setTrashPage)}>{trash.next}</button>}
+        </>}
+      </Load>
+    </section>}
     <Load<Project[]> key={`projects-${refresh}-${projectPage}`} api={api} url={`${projectsPath}?limit=21&offset=${projectPage * 20}`} loading={copy.loadingProjects} errorCopy={listError}>
       {items => <div>
         {!items.length && <p role="status">{copy.noProjects}</p>}
@@ -158,7 +246,10 @@ export function ProjectLibrary({ api }: { api: RequestApi }) {
           <button type="button" className="secondary-button" disabled={busy} onClick={() => open('clone', project)}>{copy.clone}</button>
           <button type="button" className="text-button" disabled={busy} onClick={() => open('details', project)}>{stats.details}</button>
           <button type="button" className="text-button" disabled={busy} onClick={() => open('stats', project)}>{stats.stats}</button>
+          <button type="button" className="text-button" disabled={busy}
+            onClick={() => choose({ kind: 'move', item: project })}>{trash.move}</button>
         </div>
+        {confirmation(project.id)}
         {operation?.id === project.id && (kind === 'template' || kind === 'clone') && form}
         {operation?.id === project.id && kind === 'stats' && <ProjectStatsPanel api={api} project={project} lang={lang} close={close} />}
         {operation?.id === project.id && kind === 'details' && <ProjectDetails api={api} project={project} lang={lang} close={close} />}

@@ -357,7 +357,7 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
                          WHEN NOT params ? 'prompt' THEN ''
                          WHEN jsonb_typeof(params->'prompt') = 'string' THEN params->>'prompt'
                     END AS prompt
-             FROM generation_jobs
+             FROM active_generation_jobs AS generation_jobs
              WHERE status IN ('queued', 'running') AND available_at <= statement_timestamp()
                AND (status = 'running' OR NOT EXISTS (
                    SELECT 1 FROM generation_queue_pauses p
@@ -398,7 +398,15 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
         loop {
             match self.run_once().await {
                 Ok(true) => continue,
-                Ok(false) => sleep(POLL_INTERVAL).await,
+                Ok(false) => {
+                    if crate::project_trash::clean_project_audio(&self.db, &self.store)
+                        .await
+                        .is_err()
+                    {
+                        tracing::warn!("Project audio cleanup will retry");
+                    }
+                    sleep(POLL_INTERVAL).await;
+                }
                 Err(_) => {
                     tracing::warn!("任务队列数据库操作失败，稍后重试");
                     sleep(Duration::from_secs(1)).await;

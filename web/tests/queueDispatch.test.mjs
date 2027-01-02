@@ -20,6 +20,8 @@ const generations = server('src/generations.rs')
 const worker = server('src/jobs.rs').split('pub async fn run_once')[1]
 const migration = server('migrations/0017_generation_queue_pause.sql')
 const resumeMigration = server('migrations/0018_generation_queue_resume.sql')
+const waitMigration = server('migrations/0025_generation_queue_wait.sql')
+const trashMigration = server('migrations/0026_project_trash.sql')
 
 function fixture(t, beforeUpgrade) {
   const db = new DatabaseSync(':memory:')
@@ -36,14 +38,24 @@ function fixture(t, beforeUpgrade) {
     INSERT INTO generation_queue_state VALUES (TRUE, 7);
     CREATE TABLE generation_jobs (
       id TEXT PRIMARY KEY, user_id TEXT, status TEXT, queue_priority INTEGER,
-      available_at REAL, created_at INTEGER, source_draft_id TEXT, source_revision INTEGER, freeze_id TEXT
+      available_at REAL, created_at INTEGER, source_draft_id TEXT, source_revision INTEGER, freeze_id TEXT,
+      song_id TEXT GENERATED ALWAYS AS (source_draft_id)
     );
+    CREATE TABLE generation_job_events (job_id TEXT, sequence INTEGER, attempts INTEGER, status TEXT, updated_at REAL);
+    CREATE TABLE projects (id TEXT PRIMARY KEY, user_id TEXT);
+    INSERT INTO projects VALUES ('orbit','a'), ('dawn','a'), ('lake','a'), ('other','b');
+    CREATE TABLE songs (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, project_id TEXT);
+    INSERT INTO songs VALUES ('draft','a','Orbit','orbit'), ('d1','a','Dawn','dawn'), ('d2','a','Lake','lake'),
+      ('d3','b','Other','other'), ('d0','a','Dawn','dawn'), ('d4','b','Other','other');
   `)
   db.exec(migration.replace('CREATE OR REPLACE VIEW', 'CREATE VIEW')
     .replace(/CEIL\(EXTRACT\(EPOCH FROM available_at - statement_timestamp\(\)\)\)::bigint/i, 'ceil(available_at - statement_timestamp())'))
 
   beforeUpgrade?.(db)
   db.exec(resumeMigration)
+  for (const sql of [waitMigration, trashMigration]) db.exec(sql.replace('CREATE OR REPLACE VIEW', 'DROP VIEW generation_queue_positions; CREATE VIEW')
+    .replaceAll('::bigint', '').replace('EXTRACT(EPOCH FROM done.updated_at - started.updated_at)', '(done.updated_at - started.updated_at)')
+    .replace('EXTRACT(EPOCH FROM available_at - statement_timestamp())', '(available_at - statement_timestamp())'))
 
   // Keep the worker WHERE, ORDER BY and LIMIT together. Omit only the row
   // lock and the payload projection, neither of which is used for selection.
@@ -54,7 +66,8 @@ function fixture(t, beforeUpgrade) {
   const rank = db.prepare('SELECT queue_position, estimated_wait_seconds FROM generation_queue_positions WHERE id = ?')
   const failures = generations.match(/const FAILED_PREVIEWS: &str = "([^"]+)"/)[1]
   const counts = db.prepare(generations.split('async fn queue_snapshot')[1].match(/"(SELECT [^"]+)"/)[1]
-    .replace('{FAILED_PREVIEWS}', () => failures))
+    .replace('{FAILED_PREVIEWS}', () => failures).replace('::jsonb', '')
+    .replace('jsonb_agg', 'json_group_array').replace('jsonb_build_object', 'json_object'))
   const pause = db.prepare(generations.match(/"(INSERT INTO generation_queue_pauses [^"]+)"/)[1])
   const resume = db.prepare(generations.match(/"(DELETE FROM generation_queue_pauses [^"]+)"/)[1])
   function changed({ changes }) {
@@ -69,11 +82,115 @@ function fixture(t, beforeUpgrade) {
       return claim.get()?.id
     },
     position: id => Object.values(rank.get(id)),
-    snapshot: id => ({ ...counts.get({ $1: id }) }),
+    snapshot(id) {
+      const { items, ...snapshot } = counts.get({ $1: id })
+      assert.equal(JSON.parse(items).length, snapshot.queued_count)
+      return snapshot
+    },
+    items: id => JSON.parse(counts.get({ $1: id }).items),
     pause: (id, deadline = null) => changed(pause.run({ $1: id, $2: deadline })),
     resume: id => changed(resume.run({ $1: id })),
   }
 }
+
+test('project trash excludes jobs from dispatch, estimates, priority, retry and batch cancellation until restore', t => {
+  const { db, next, position, snapshot, items } = fixture(t)
+  db.exec(`INSERT INTO generation_jobs VALUES
+    ('first','a','queued',1,90,1,'d1',1,'h1'), ('last','a','queued',2,90,2,'d2',1,'h2'),
+    ('old','a','failed',0,0,0,'d1',2,'h3'), ('sample','a','succeeded',0,0,0,'d1',0,'h0');
+    INSERT INTO generation_job_events VALUES ('sample',1,1,'running',2), ('sample',2,1,'succeeded',7);`)
+  const cancel = db.prepare(generations.match(/"(SELECT id FROM active_generation_jobs\s+WHERE user_id=\$1 AND status='queued'[^"]+) FOR UPDATE"/)[1])
+  const before = items('a')
+  assert.equal(next(), 'first')
+  assert.deepEqual(position('last'), [2, 6])
+  assert.equal(snapshot('a').retryable_count, 1)
+  db.exec("UPDATE projects SET deleted_at=105 WHERE id='dawn'")
+  assert.equal(next(), 'last')
+  assert.deepEqual(position('last'), [1, 1])
+  assert.deepEqual(items('a').map(item => item.id), ['last'])
+  assert.deepEqual(cancel.all({ $1: 'a' }).map(row => row.id), ['last'])
+  assert.equal(snapshot('a').failed_count, 0)
+  assert.equal(snapshot('a').retryable_count, 0)
+  db.exec("UPDATE projects SET deleted_at=NULL WHERE id='dawn'")
+  assert.deepEqual(items('a'), before)
+  assert.equal(next(), 'first')
+  assert.equal(snapshot('a').retryable_count, 1)
+})
+
+test('queue priority lists only owned previews and swaps owned slots across songs', t => {
+  const { db, items, pause, resume, next } = fixture(t)
+  assert.deepEqual(items('a'), [])
+  db.exec(`INSERT INTO generation_jobs VALUES
+    ('first','a','queued',1,90,1,'d1',1,'h1'),
+    ('foreign','b','queued',2,90,2,'d3',1,'h3'),
+    ('legacy','a','queued',3,90,3,NULL,NULL,NULL),
+    ('last','a','queued',4,90,4,'d2',2,'h2')`)
+  assert.deepEqual(items('a'), [
+    { id: 'first', song_title: 'Dawn', revision: 1, queue_position: 1, estimated_wait_seconds: 1 },
+    { id: 'last', song_title: 'Lake', revision: 2, queue_position: 4, estimated_wait_seconds: 4 },
+  ])
+  const sql = generations.split('pub async fn reorder_generation')[1].split('pub async fn replay_generation')[0]
+  const [owned, , raise, lower] = Array.from(sql.matchAll(/"(SELECT id, status, queue_priority,[^"]+)"/g),
+    m => db.prepare(m[1].replace(' FOR UPDATE', '').replace(/\s+FOR UPDATE$/, '').replace('::uuid', '')))
+  for (const id of ['foreign', 'legacy', 'missing']) assert.equal(owned.get({ $1: 'a', $2: id }), undefined)
+  function neighbor(query, id) {
+    const row = owned.get({ $1: 'a', $2: id })
+    return query.get({ $1: row.queue_priority, $2: row.available_at, $3: row.created_at, $4: row.id, $5: 'a' })
+  }
+  pause('a')
+  assert.equal(items('a')[1].estimated_wait_seconds, null)
+  assert.equal(neighbor(lower, 'first').id, 'last')
+  assert.equal(neighbor(raise, 'first'), undefined)
+  const target = neighbor(raise, 'last')
+  assert.equal(target.id, 'first')
+  db.function('clock_timestamp', () => 100)
+  db.exec('ALTER TABLE generation_jobs ADD COLUMN updated_at REAL')
+  const swap = db.prepare(sql.match(/"(UPDATE generation_jobs[^"]+)"/)[1])
+  swap.run({ $1: target.queue_priority, $2: 'last' })
+  swap.run({ $1: 4, $2: target.id })
+  assert.equal(next(), 'foreign')
+  assert.deepEqual(items('a').map(row => row.id), ['last', 'first'])
+  assert.equal(items('b')[0].queue_position, 2)
+  resume('a')
+  assert.equal(next(), 'last')
+  db.exec("UPDATE generation_jobs SET status='cancelled' WHERE id='last'")
+  assert.equal(next(), 'foreign')
+  assert.deepEqual(items('a').map(row => row.id), ['first'])
+})
+
+test('queue wait averages the latest 20 successful attempts, excluding holds, pauses and failures', t => {
+  const { db, items, pause, position } = fixture(t)
+  db.exec(`INSERT INTO generation_jobs VALUES
+    ('run','b','running',0,140,0,'d3',1,'h0'),
+    ('other','b','queued',1,90,1,'d3',1,'h3'),
+    ('first','a','queued',2,90,2,'d1',1,'h1'),
+    ('second','a','queued',3,120,3,'d2',2,'h2')`)
+  assert.deepEqual(position('first'), [2, 3])
+  const sample = db.prepare("INSERT INTO generation_jobs VALUES (?, 'b','succeeded',0,0,0,'d3',1,?)")
+  const event = db.prepare('INSERT INTO generation_job_events VALUES (?, ?, ?, ?, ?)')
+  for (let i = 0; i < 21; i++) {
+    const id = 'done-' + i
+    sample.run(id, id)
+    event.run(id, 1, 1, 'running', -500)
+    event.run(id, 2, 1, 'queued', -100)
+    event.run(id, 3, 2, 'running', i ? 50 + i - (i % 2 ? 2 : 5) : -30)
+    event.run(id, 4, 2, 'succeeded', 50 + i)
+  }
+  for (const [id, status, attempt, hold] of [
+    ['failed', 'failed', 1, 'f'], ['cancelled', 'cancelled', 1, 'c'],
+    ['legacy', 'succeeded', 1, null], ['bad', 'succeeded', 2, 'bad'],
+  ]) {
+    sample.run(id, hold)
+    event.run(id, 1, 1, 'running', 1)
+    event.run(id, 2, attempt, status, 98)
+  }
+  assert.deepEqual(position('first'), [2, 8]) // 1 + (one running + one ahead) * 3.5
+  assert.equal(items('a')[1].estimated_wait_seconds, 20)
+  pause('b')
+  assert.deepEqual(position('first'), [2, 5])
+  pause('a')
+  assert.deepEqual(position('second'), [3, null])
+})
 
 test('queue SQL keeps account pause and retry eligibility independent of queue membership', t => {
   const { db, snapshot, pause, resume } = fixture(t)

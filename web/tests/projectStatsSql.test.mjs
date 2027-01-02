@@ -21,6 +21,7 @@ function fixture(t) {
     CREATE TABLE credit_ledger(user_id TEXT,freeze_id TEXT,kind TEXT,balance_delta INTEGER,frozen_delta INTEGER,created_at INTEGER);
     CREATE TABLE blind_results(song_id TEXT, user_id TEXT, played_at INTEGER);
     INSERT INTO projects VALUES ('p','a',1), ('empty','a',2), ('other','b',3);
+    ALTER TABLE projects ADD COLUMN deleted_at INTEGER;
     INSERT INTO songs VALUES ('one','a','p',4), ('two','a','p',5), ('foreign','b','other',1000);
     INSERT INTO song_versions VALUES ('v1','one',6),('v2','one',7),('v3','one',8),('foreign','foreign',999);
     INSERT INTO lyrics VALUES ('v1',9), ('v2',10);
@@ -30,6 +31,17 @@ function fixture(t) {
   const query = db.prepare(sql)
   return { db, stats: (id = 'p', user = 'a') => query.get({ $1: user, $2: id }) }
 }
+
+test('project trash hides statistics until the same project is restored', t => {
+  const { db, stats } = fixture(t)
+  db.exec("INSERT INTO generation_jobs VALUES ('one','a','succeeded',NULL,5,42)")
+  const before = stats()
+  assert.equal(before.credits_spent, 5)
+  db.exec("UPDATE projects SET deleted_at=50 WHERE id='p'")
+  assert.equal(stats(), undefined)
+  db.exec("UPDATE projects SET deleted_at=NULL WHERE id='p'")
+  assert.deepEqual(stats(), before)
+})
 
 test('project stats return zeroes for empty projects and no rows across accounts', t => {
   const { stats } = fixture(t)

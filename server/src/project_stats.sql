@@ -1,7 +1,7 @@
 -- Aggregate independent branches before combining them. A song with N versions
 -- and M jobs must contribute N and M, never N*M rows.
 WITH owned AS (
-    SELECT id, user_id, updated_at FROM projects WHERE user_id = $1 AND id = $2
+    SELECT id, user_id, updated_at FROM projects WHERE deleted_at IS NULL AND user_id = $1 AND id = $2
 ), project_songs AS (
     SELECT s.id, s.user_id, s.updated_at FROM songs s
     JOIN owned p ON p.id = s.project_id AND p.user_id = s.user_id

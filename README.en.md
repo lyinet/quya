@@ -28,6 +28,8 @@ Choose **Preview template** under **Project templates** to see song and version 
 
 Choose **Project statistics** on a row in **Projects**, or open **Project details** and choose **View statistics**. The panel shows song and version counts, generation jobs by status, credits spent and returned, and the time of the last activity. Pending holds are excluded. Cancelled jobs add only to returned credits. Empty projects show zero counts and a prompt to save a draft. See [S72 · Project statistics](docs/development.md#s72).
 
+In the draft library, choose **Projects → Move to trash → Confirm move to trash**. Wait for running jobs to finish or cancel them first. Trashed projects disappear from the draft list, queue and statistics. Their queued jobs keep their credit reservations. Use **Project language** to switch languages. Open **Project trash** to check the deletion time and choose **Restore project** to bring everything back. **Delete permanently → Confirm permanent deletion** removes the project and its contents irreversibly and refunds pending reservations. See [S77 · Project trash](docs/development.md#s77).
+
 ### 4. Generate a local preview
 
 Save a draft and choose **Generate preview**. The current end-to-end path uses the built-in **Simulated provider** and creates a one-second test tone. A job reserves 5 credits, enters the PostgreSQL queue, reports queued and generating progress, then settles the charge on success. A final failure or cancellation refunds the reservation. A successful job creates a child version with the submitted lyrics, musical direction, provider profile, and simulation marker. Audio can be reloaded without another charge.
@@ -80,6 +82,10 @@ Select **Download CSV** to save the filtered jobs in display order as `quya-gene
 
 ### 5. Compare, refine, and choose a release
 
+Open a saved draft and choose **Version tree → Compare versions**. Use **Choose version A** and **Choose version B** to pick distinct versions of the same song, or keep your existing A/B pair. Use **Version tree language** to switch languages. Review line additions and removals, changed generation parameters, credits spent and creation times side by side. See [S76 · Compare versions](docs/development.md#s76).
+
+You can change A or B while a batch deletion is pending. When the result arrives, the comparison clears only if a currently selected version was deleted.
+
 The **Version tree** keeps parent and child versions for a song. It supports the following review workflow.
 
 - Set two versions as A and B and compare their musical fields and saved previews.
@@ -97,6 +103,8 @@ Open a saved draft and use **Select** on up to 100 version tree nodes. Choose **
 Preview playback, comparison, ratings, favorites, blind results, tags, and release selection stay within the account and song ownership rules. See [S11a · Version tree](docs/development.md#s11a), [S15 · A/B comparison](docs/development.md#s15), [S16 · Ratings](docs/development.md#s16), [S17–S19 · Blind listening](docs/development.md#s17), [S20–S21 · Release](docs/development.md#s20), [S22 · Lyric diff](docs/development.md#s22), and [S23 · Search and tags](docs/development.md#s23).
 
 ### 6. Manage the personal generation queue
+
+Open a saved draft and find **Queue priority** above the generation history. Switch languages with **Queue and history language**. It lists your queued previews across songs in shared queue order. **Raise priority** and **Lower priority** swap places with your previous or next preview. Each row shows its position and an estimated wait based on recent successful previews. Pausing hides the wait and keeps the order editable. See [S75 · Queue priority](docs/development.md#s75).
 
 The queue is shared by the service and scoped by account controls. From a saved draft, you can see queue position, estimated wait, and job history. The current queue supports the following actions.
 
@@ -163,7 +171,7 @@ Useful source checks are `make lint` and `QUYA_RUN_DB_TESTS=1 make test`. The da
 
 ## Status and scope
 
-The working tree includes **S64 · Download visible generation history as compact JSON**, **S65 · Copy visible generation history as CSV rows without a header**, **S66 · Traditional Chinese version tree interface**, **S67 · Cancel running generation jobs**, **S68 · Project templates and cloning**, **S69 · Queue pause and reorder regression**, **S70 · Template management**, **S71 · Batch version actions**, and **S72 · Project statistics**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, project templates, version review, generation history, queue controls, provider status, and simulation profile management.
+The working tree includes **S64 · Download visible generation history as compact JSON**, **S65 · Copy visible generation history as CSV rows without a header**, **S66 · Traditional Chinese version tree interface**, **S67 · Cancel running generation jobs**, **S68 · Project templates and cloning**, **S69 · Queue pause and reorder regression**, **S70 · Template management**, **S71 · Batch version actions**, **S72 · Project statistics**, **S75 · Queue priority**, **S76 · Compare versions**, and **S77 · Project trash**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, project templates, version review, generation history, queue controls, provider status, and simulation profile management.
 
 This is a source repository for a personal open-source project. There is no claim here that the planned multi-device studio, external provider generation, production audio pipeline, hosted storage, or other product-vision items are available in the current slice.
 

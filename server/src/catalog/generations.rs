@@ -245,7 +245,8 @@ pub(super) async fn cancel(Session(repo): Session, path: Id) -> Result<Json<Gene
     Ok(Json(repo.cancel_generation(id(path)?).await?))
 }
 
-/// Move a queued preview while checking the caller's queue snapshot version.
+/// Raise/lower swap adjacent owned preview slots. Up/down/top use shared order.
+/// All moves require the caller's queued preview and a current snapshot version.
 #[utoipa::path(post, path = "/generations/{id}/priority", params(("id" = Uuid, Path)),
     request_body = ReorderGeneration,
     responses((status = 200, body = Generation), (status = 400, body = ErrorResponse),

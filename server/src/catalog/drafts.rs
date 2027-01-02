@@ -2,7 +2,7 @@
 use axum::{Json, Router, http::StatusCode, routing::{get, post}};
 use quya_server::{
     domain::SongVersion,
-    drafts::{Draft, DraftError, DraftSummary, LyricPair, ReleaseSheet, RestoreLyrics, SaveDraft, VersionReuse},
+    drafts::{ComparisonError, Draft, DraftError, DraftSummary, LyricPair, ReleaseSheet, RestoreLyrics, SaveDraft, VersionComparison, VersionReuse},
 };
 use uuid::Uuid;
 
@@ -13,6 +13,7 @@ use crate::{ApiError, AppState, ErrorResponse};
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/songs/{song_id}/release-sheet", get(release_sheet))
+        .route("/versions/{version_id}/compare/{other_id}", get(compare_versions))
         .route(
             "/versions/{version_id}/lyrics-diff/{other_id}",
             get(lyric_pair),
@@ -85,6 +86,30 @@ pub(super) async fn release_sheet(
     path: Id,
 ) -> Result<Json<ReleaseSheet>, ApiError> {
     Ok(Json(repo.release_sheet(id(path)?).await?))
+}
+
+/// Compare two distinct saved versions of one owned song in selection order.
+#[utoipa::path(get, path = "/versions/{version_id}/compare/{other_id}",
+    params(("version_id" = Uuid, Path), ("other_id" = Uuid, Path)),
+    responses((status = 200, body = VersionComparison), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse),
+        (status = 409, body = ErrorResponse)), security(("bearerAuth" = [])))]
+pub(super) async fn compare_versions(
+    Session(repo): Session,
+    path: Id<(Uuid, Uuid)>,
+) -> Result<Json<VersionComparison>, ApiError> {
+    let (a, b) = id(path)?;
+    repo.compare_versions(a, b).await.map(Json).map_err(|error| match error {
+        ComparisonError::SameVersion => ApiError::new(
+            StatusCode::BAD_REQUEST, "same_version",
+            "Choose two different versions. / 请选择两个不同版本。 / 請選擇兩個不同版本。",
+        ),
+        ComparisonError::DifferentSongs => ApiError::new(
+            StatusCode::CONFLICT, "different_songs",
+            "Choose versions of the same song. / 请选择同一首歌的版本。 / 請選擇同一首歌的版本。",
+        ),
+        ComparisonError::Database(error) => error.into(),
+    })
 }
 
 /// Read saved lyrics for a same-song comparison. 只读对比本账号同一首歌的两个版本。

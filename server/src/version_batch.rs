@@ -89,7 +89,7 @@ impl Workspace {
         let mut tx = self.db.begin().await?;
         // insert_version and release changes use the same song lock. Wait for
         // earlier writers before reading the tree with a fresh statement snapshot.
-        sqlx::query("SELECT id FROM songs WHERE user_id = $1 AND id = $2 FOR NO KEY UPDATE")
+        sqlx::query("SELECT id FROM active_songs WHERE user_id = $1 AND id = $2 FOR NO KEY UPDATE")
             .bind(self.user_id)
             .bind(song_id)
             .fetch_one(&mut *tx)

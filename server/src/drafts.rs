@@ -1,5 +1,7 @@
 //! A stable draft ID names one editable lyric version across request retries.
+mod comparison;
 mod reuse;
+pub use comparison::{ComparedVersion, ComparisonError, VersionComparison};
 pub(crate) use reuse::Genes;
 pub use reuse::{DraftReuse, VersionReuse};
 
@@ -199,7 +201,7 @@ const DETAIL: &str =
             (v.params->>'session_id')::uuid AS session_id, v.params->'direction' AS direction,
             v.params->'reuse' AS reuse, l.sections
      FROM lyrics l JOIN song_versions v ON v.id = l.version_id
-     JOIN songs s ON s.id = v.song_id JOIN projects p ON p.id = s.project_id
+     JOIN active_songs s ON s.id = v.song_id JOIN projects p ON p.id = s.project_id
      WHERE s.user_id = $1 AND l.draft_id = $2";
 
 impl Workspace {
@@ -216,7 +218,7 @@ impl Workspace {
         let mut tx = self.db.begin().await?;
         let source = sqlx::query(
             "SELECT v.song_id, v.version_number
-             FROM song_versions v JOIN songs s ON s.id = v.song_id
+             FROM song_versions v JOIN active_songs s ON s.id = v.song_id
              WHERE s.user_id = $1 AND v.id = $2",
         )
         .bind(self.user_id)
@@ -234,7 +236,7 @@ impl Workspace {
         .ok_or(DraftError::NoLyrics)?;
         let parent = sqlx::query(
             "SELECT v.params, v.genes FROM song_versions v
-             JOIN songs s ON s.id = v.song_id
+             JOIN active_songs s ON s.id = v.song_id
              WHERE s.user_id = $1 AND v.id = $2 AND v.song_id = $3",
         )
         .bind(self.user_id)
@@ -276,7 +278,7 @@ impl Workspace {
         // Both versions must belong to the same owned song. A manual version may lack lyrics.
         let row = sqlx::query(
             "SELECT la.sections AS a, lb.sections AS b
-             FROM songs s
+             FROM active_songs s
              JOIN song_versions va ON va.song_id = s.id
              JOIN song_versions vb ON vb.song_id = s.id
              LEFT JOIN lyrics la ON la.version_id = va.id
@@ -301,7 +303,7 @@ impl Workspace {
                     l.sections, v.genes, v.params, v.satisfaction AS rating,
                     COALESCE(b.blind_wins, 0) AS blind_wins,
                     COALESCE(b.blind_total, 0) AS blind_total
-             FROM songs s JOIN song_versions v ON v.song_id = s.id AND v.is_release
+             FROM active_songs s JOIN song_versions v ON v.song_id = s.id AND v.is_release
              LEFT JOIN lyrics l ON l.version_id = v.id
              LEFT JOIN blind_scores b ON b.user_id = s.user_id AND b.song_id = s.id
                 AND b.version_id = v.id
@@ -332,7 +334,7 @@ impl Workspace {
     pub async fn drafts(&self, page: Page) -> sqlx::Result<Vec<DraftSummary>> {
         sqlx::query_as(
             "SELECT l.draft_id AS id, p.name AS project_name, s.title AS song_title, v.version_number
-             FROM songs s JOIN projects p ON p.id = s.project_id
+             FROM active_songs s JOIN projects p ON p.id = s.project_id
              JOIN song_versions v ON v.song_id = s.id JOIN lyrics l ON l.version_id = v.id
              WHERE s.user_id = $1 AND l.draft_id IS NOT NULL
              ORDER BY l.updated_at DESC, l.draft_id DESC LIMIT $2 OFFSET $3",
@@ -459,7 +461,7 @@ impl Workspace {
         let song = match start.song_id {
             Some(id) => {
                 sqlx::query_scalar::<_, Uuid>(
-                    "SELECT id FROM songs WHERE user_id = $1 AND project_id = $2 AND id = $3",
+                    "SELECT id FROM active_songs WHERE user_id = $1 AND project_id = $2 AND id = $3",
                 )
                 .bind(self.user_id)
                 .bind(project)
@@ -470,7 +472,7 @@ impl Workspace {
             None => {
                 sqlx::query_scalar::<_, Uuid>(
                     "INSERT INTO songs (user_id, project_id, title)
-                 SELECT user_id, id, $3 FROM projects WHERE user_id = $1 AND id = $2 RETURNING id",
+                 SELECT user_id, id, $3 FROM projects WHERE deleted_at IS NULL AND user_id = $1 AND id = $2 RETURNING id",
                 )
                 .bind(self.user_id)
                 .bind(project)

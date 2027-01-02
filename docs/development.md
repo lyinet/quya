@@ -1988,3 +1988,57 @@ Authenticated `GET /api/projects/{project_id}/stats` counts songs, saved version
 最近活动取项目、歌曲、版本、歌词、任务、结算和盲听记录的最新时间。迁移 0024 记录版本元数据变更和删除时间，空项目使用项目时间。
 
 最近活動取專案、歌曲、版本、歌詞、任務、結算和盲聽記錄的最新時間。遷移 0024 記錄版本中繼資料變更和刪除時間，空專案使用專案時間。
+
+<a id="s75"></a>
+
+### S75 · Queue priority / 队列优先级 / 佇列優先順序
+
+Open a saved draft → **Queue priority**. **Queue and history language** defaults to English. The position is shared across accounts. A gap between two of your rows can represent other jobs. **Raise priority** and **Lower priority** swap adjacent previews within the signed-in account across songs. The list shows an empty state when there are none. The authenticated `GET /api/generations/queue` returns ordered `items` and counts at one `queue_version`. Send that version and `action` (`raise` or `lower`) to `POST /api/generations/{id}/priority`. The existing queue lock serializes moves with worker claims, pause and cancellation. Other accounts’ targets return 404. A stale version or a job that left the queue returns 409. Refresh both views before trying again. History still supports `up`, `down` and `top` in shared order.
+
+打开已保存草稿 →「队列优先级」。「队列与生成历史语言」默认英文。位置按共享队列计算，本人的两项任务之间可能有其他任务。点击「提升优先级」或「降低优先级」，仅交换本账号跨歌曲相邻的两个试听任务。无任务时显示空态。队列接口同一快照返回有序列表、数量和版本。调序带上版本号，与领取、暂停和取消共用队列锁。其他账号的任务返回 404，过期版本或任务已离队返回 409，刷新队列与历史后再试。历史中的上移、下移和置顶仍按共享顺序操作。
+
+開啟已儲存草稿 →「佇列優先順序」。「佇列與生成歷史語言」預設英文。位置依共用佇列計算，本人的兩項任務之間可能有其他任務。點選「提高優先順序」或「降低優先順序」，只交換本帳號跨歌曲相鄰的兩項試聽任務。沒有任務時顯示空白提示。佇列介面以同一份快照回傳有序清單、數量和版本。調序帶上版本號，與領取、暫停和取消共用佇列鎖。其他帳號的任務回傳 404，過期版本或任務已離開佇列回傳 409，重新整理佇列與歷史後再試。歷史中的上移、下移和置頂仍依共用順序操作。
+
+Apply [0025](../server/migrations/0025_generation_queue_wait.sql) after 0024. The view averages the last 20 valid running-to-success intervals for individual preview attempts across the service, defaulting to one second without samples. Wait in seconds is the larger of remaining retry delay and one second plus the mean multiplied by running and unpaused jobs ahead, rounded up. Paused previews keep their shared position with a null wait. Exercise the SQL on synthetic data in `web/tests/queueDispatch.test.mjs`.
+
+在 0024 后应用 0025。取全服务最近最多 20 次成功试听同一次尝试从运行到成功的有效时长均值，无样本按一秒。均值乘以运行中和前方未暂停的任务总数，向上取整后加一秒，与剩余重试延迟取较大值。暂停保留共享位置，等待时间为空。使用上述合成 SQL 测试验证。
+
+在 0024 後套用 0025。取全服務最近最多 20 次成功試聽同一次嘗試從執行到成功的有效時長平均值，沒有樣本時採一秒。平均值乘以執行中和前方未暫停的任務總數，無條件進位後加一秒，與剩餘重試延遲取較大值。暫停保留共用位置，等待時間為空。使用上述合成 SQL 測試驗證。
+
+<a id="s76"></a>
+
+### S76 · Compare versions / 版本对比 / 版本比較
+
+Open a saved draft → **Version tree → Compare versions**. Use **Choose version A** and **Choose version B** in the complete song tree, or reuse **Set as A** and **Set as B**. **Version tree language** defaults to English. Empty and single-version trees explain what is missing. Authenticated `GET /api/versions/{version_id}/compare/{other_id}` reads both saved snapshots in order. A repeated ID returns 400, different owned songs return 409 and missing or inaccessible versions return 404 without content. The view aligns saved lyric lines, highlights changed parameter paths, and shows each version’s model, credits spent and creation time. The parameter list excludes source references and embedded lyrics. Switching the pair cancels the old request. Choose **Close version comparison** to return to playback and restoration.
+
+打开已保存草稿 →「版本树 → 版本对比」，用「选择版本 A」和「选择版本 B」从完整版本树选择，或沿用「设为 A」「设为 B」的选择。「版本树语言」默认英文。无版本或只有一版时显示提示。接口按顺序读取两份已保存快照。重复版本返回 400，本人跨歌曲返回 409，缺失或越权返回 404 且不返回内容。并排对齐歌词并高亮逐行增删，标记生成参数差异，显示模型、消耗积分和创建时间。参数不含来源引用和内嵌歌词。改选中止旧请求，点击「关闭版本对比」后可继续试听或恢复歌词。
+
+開啟已儲存草稿 →「版本樹 → 版本比較」，用「選擇版本 A」和「選擇版本 B」從完整版本樹選擇，或沿用「設為 A」「設為 B」的選擇。「版本樹語言」預設英文。沒有版本或只有一版時顯示提示。介面依序讀取兩份已儲存快照。重複版本回傳 400，本人跨歌曲回傳 409，缺少版本或未授權回傳 404 且不回傳內容。並排對齊歌詞並標示逐行增刪與生成參數差異，顯示模型、消耗點數和建立時間。參數不含來源參照和內嵌歌詞。改選中止舊請求，點選「關閉版本比較」後可繼續試聽或還原歌詞。
+
+While batch deletion is pending, A and B remain editable. The comparison reducer checks confirmed deletions against the latest selection. Deleting V34 preserves a new V12/V56 pair and clears a current V12/V34 pair.
+
+等待批量删除结果时可改选 A、B。收到回执后按最新选择核对实际删除的版本。删除 V34 会保留新选的 V12/V56，清空仍包含 V34 的 V12/V34。
+
+等待批次刪除結果時可改選 A、B。收到回應後按最新選擇核對實際刪除的版本。刪除 V34 會保留新選的 V12/V56，清除仍包含 V34 的 V12/V34。
+
+<a id="s77"></a>
+
+### S77 · Project trash / 项目回收站 / 專案資源回收筒
+
+In the draft library, choose **Projects → Move to trash → Confirm move to trash**. Open **Project trash** to see deletion times. Choose **Restore project** or **Delete permanently → Confirm permanent deletion**. Check the project name before confirming. Permanent deletion cannot be undone. Use **Refresh projects** after a conflict or lost response. The empty list and all actions follow **Project language**, which defaults to English.
+
+在草稿库选择「项目 → 移入回收站 → 确认移入回收站」。打开「项目回收站」查看删除时间，选择「恢复项目」或「彻底删除 → 确认彻底删除」。确认前核对项目名，彻底删除不可撤销。冲突或响应丢失时点击「刷新项目」。空态和所有操作跟随「项目语言」，默认英文。
+
+在草稿庫選擇「專案 → 移到資源回收筒 → 確認移到資源回收筒」。開啟「專案資源回收筒」查看刪除時間，選擇「還原專案」或「永久刪除 → 確認永久刪除」。確認前核對專案名稱，永久刪除無法復原。發生衝突或回應遺失時點選「重新整理專案」。空白提示及所有操作跟隨「專案語言」，預設英文。
+
+Apply [0026](../server/migrations/0026_project_trash.sql) after 0025 and deploy the API and worker together. Authenticated `DELETE /api/projects/{project_id}` sets `deleted_at`. Read `GET /api/projects/trash?limit=21&offset=0` in descending deletion order. Send the exact timestamp in `deleted_at` to `POST /api/projects/{project_id}/restore` or `DELETE /api/projects/{project_id}/purge`. Purge also requires `confirm: true`. Successful writes return 204. Missing or foreign projects return 404. Stale actions and running jobs return 409. Finish or cancel running jobs first.
+
+在 0025 后应用 0026，同步升级 API 和 worker。删除写入删除时间，回收站按删除时间倒序分页。恢复与彻底删除原样回传时间，保留微秒，彻底删除另需明确确认。成功返回 204，缺失或越权返回 404，过期操作或仍有运行中的任务返回 409。请先等待任务完成或取消。
+
+在 0025 後套用 0026，同步升級 API 和 worker。刪除寫入刪除時間，資源回收筒按刪除時間反向分頁。還原與永久刪除原樣回傳時間，保留微秒，永久刪除另需明確確認。成功回傳 204，缺少專案或未授權回傳 404，過期操作或仍有執行中的任務回傳 409。請先等待任務完成或取消。
+
+The queue lock serializes changes with dispatch and advances the queue version. Trashed songs disappear from drafts, version reads, project statistics, job history, estimates and bulk actions. Queued jobs keep their priorities and holds. Restoration respects the account pause. Purge refunds pending holds and cascades through songs, versions, lyrics, jobs, events, song genes and blind results. The worker removes audio from a durable cleanup list after commit. Account ledger entries, templates and independent copies remain.
+
+操作与调度共用队列锁，队列版本随之更新。回收站中的歌曲不参与草稿、版本、项目统计、任务历史、估时及批量操作。排队任务保留顺序和预扣，恢复后遵守账号暂停设置。彻底删除时退回待处理预扣，级联清理歌曲、版本、歌词、任务、事件、歌曲基因和盲听记录。事务提交后由 worker 根据持久清单删除音频。账号流水、模板和独立副本保留。
+
+操作與排程共用佇列鎖，佇列版本隨之更新。資源回收筒中的歌曲不列入草稿、版本、專案統計、任務歷史、估時及批次操作。排隊任務保留順序和預扣，還原後遵守帳號暫停設定。永久刪除時退回待處理預扣，連帶清理歌曲、版本、歌詞、任務、事件、歌曲基因和盲聽紀錄。交易提交後由 worker 根據持久清單刪除音訊。帳號明細、範本和獨立副本保留。

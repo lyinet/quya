@@ -735,6 +735,12 @@ async fn queue_priority_is_persisted_scoped_versioned_and_rejects_nonqueued_jobs
     .await;
 }
 
+fn queue_counts(mut queue: Value) -> Value {
+    let items = queue.as_object_mut().unwrap().remove("items").unwrap();
+    assert_eq!(queue["queued_count"], items.as_array().unwrap().len());
+    queue
+}
+
 async fn queue_new_song(app: &Router, auth: &str) -> Uuid {
     let draft = Uuid::new_v4();
     let mut body = start(app, auth).await;
@@ -773,7 +779,7 @@ async fn queue_pause_is_scoped_versioned_and_preserves_keyless_jobs() {
         let initial = request(&app, &a, QUEUE, None, S::OK).await;
         assert_eq!(
             initial,
-            json!({"paused":false,"resume_at":null,"queued_count":0,"failed_count":0,
+            json!({"paused":false,"resume_at":null,"queued_count":0,"items":[],"failed_count":0,
             "retryable_count":0,"queue_version":0})
         );
         assert_eq!(
@@ -783,8 +789,11 @@ async fn queue_pause_is_scoped_versioned_and_preserves_keyless_jobs() {
         let first = queue_new_song(&app, &a).await;
         request(&app, &a, PAUSE, change(true, 0), S::CONFLICT).await;
         let paused = request(&app, &a, PAUSE, change(true, 1), S::OK).await;
+        assert_eq!(paused["items"][0]["id"], json!(first));
+        assert_eq!(paused["items"][0]["queue_position"], 1);
+        assert_eq!(paused["items"][0]["estimated_wait_seconds"], Value::Null);
         assert_eq!(
-            paused,
+            queue_counts(paused.clone()),
             json!({"paused":true,"resume_at":null,"queued_count":1,"failed_count":0,
             "retryable_count":0,"queue_version":2})
         );
@@ -977,7 +986,7 @@ async fn queue_pause_preserves_batch_retry_receipts_and_priority_on_resume() {
         let first = queue_new_song(&app, &auth).await;
         let before = request(&app, &auth, QUEUE, None, S::OK).await;
         assert_eq!(
-            before,
+            queue_counts(before),
             json!({"paused":true,"resume_at":null,"queued_count":1,"failed_count":1,
             "retryable_count":1,"queue_version":3})
         );
@@ -1003,8 +1012,10 @@ async fn queue_pause_preserves_batch_retry_receipts_and_priority_on_resume() {
         assert_eq!(moved["queue_version"], 5);
         request(&app, &auth, CANCEL_ALL, at(4), S::CONFLICT).await;
         let after = request(&app, &auth, QUEUE, None, S::OK).await;
+        assert_eq!(after["items"][0]["id"], json!(next));
+        assert_eq!(after["items"][1]["id"], json!(first));
         assert_eq!(
-            after,
+            queue_counts(after),
             json!({"paused":true,"resume_at":null,"queued_count":2,"failed_count":1,
             "retryable_count":0,"queue_version":5})
         );
@@ -1161,7 +1172,7 @@ async fn cancel_all_is_account_scoped_versioned_and_atomic() {
         let snapshot = request(&app, &a, QUEUE, None, S::OK).await;
         let version = stale + 1;
         assert_eq!(
-            snapshot,
+            queue_counts(snapshot.clone()),
             json!({"paused":false,"resume_at":null,"queued_count":2,"failed_count":1,"retryable_count":1,"queue_version":version})
         );
         assert_eq!(
@@ -1205,7 +1216,7 @@ async fn cancel_all_is_account_scoped_versioned_and_atomic() {
         );
         assert_eq!(
             request(&app, &a, QUEUE, None, S::OK).await,
-            json!({"paused":false,"resume_at":null,"queued_count":0,"failed_count":1,"retryable_count":1,"queue_version":version+1})
+            json!({"paused":false,"resume_at":null,"queued_count":0,"items":[],"failed_count":1,"retryable_count":1,"queue_version":version+1})
         );
         for id in [first, second] {
             let job = request_with_method(
@@ -1376,8 +1387,8 @@ async fn retry_failed_is_scoped_versioned_and_isolates_each_hold() {
         let originals: Vec<Value> = sqlx::query_scalar(read)
             .bind(&original_ids).fetch_all(&db).await.unwrap();
         let version = stale + 1;
-        let snapshot = json!({"paused":false,"resume_at":null,"queued_count":1,"failed_count":7,"retryable_count":5,"queue_version":version});
-        assert_eq!(request(&app, &a, QUEUE, None, S::OK).await, snapshot);
+        let snapshot = request(&app, &a, QUEUE, None, S::OK).await;
+        assert_eq!(queue_counts(snapshot.clone()), json!({"paused":false,"resume_at":null,"queued_count":1,"failed_count":7,"retryable_count":5,"queue_version":version}));
         assert_eq!(request(&app, &b, QUEUE, None, S::OK).await["failed_count"], 1);
         request(&app, &a, RETRY_FAILED, at(stale), S::CONFLICT).await;
         assert_eq!(request(&app, &a, QUEUE, None, S::OK).await, snapshot);
@@ -1876,7 +1887,14 @@ fn generation_endpoints_document_access_and_media() {
         priority["requestBody"]["content"]["application/json"]["schema"]["$ref"],
         "#/components/schemas/ReorderGeneration"
     );
-    assert_eq!(schemas["QueueMove"]["enum"], json!(["up", "down", "top"]));
+    assert_eq!(
+        schemas["QueueMove"]["enum"],
+        json!(["up", "down", "top", "raise", "lower"])
+    );
+    assert_eq!(
+        schemas["GenerationQueue"]["properties"]["items"]["items"]["$ref"],
+        "#/components/schemas/QueuedPreview"
+    );
     for field in ["action", "queue_version"] {
         assert!(
             schemas["ReorderGeneration"]["required"]

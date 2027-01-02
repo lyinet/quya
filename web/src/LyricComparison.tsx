@@ -1,6 +1,6 @@
 import { useContext, useMemo, useState } from 'react'
 import { Locale } from './locale'
-import { isLyricPair, lyricDiff } from './lyricDiff'
+import { isLyricPair, lyricDiff, sideBySide } from './lyricDiff'
 import type { LyricPair } from './lyricDiff'
 import type { VersionNode } from './versions'
 import { Load } from './WorkspaceApi'
@@ -39,7 +39,9 @@ const labels = {
 }
 const marks = { added: '+', removed: '−', unchanged: '=' }
 
-export function LyricLines({ pair, lang }: { pair: LyricPair, lang: DiffLanguage }) {
+export function LyricLines({ pair, lang, columns }: {
+  pair: LyricPair, lang: DiffLanguage, columns?: [string, string]
+}) {
   const copy = labels[lang]
   const rows = useMemo(() => lyricDiff(pair), [pair])
   if (!rows.length) return <p role="status">{copy.same} {copy.bothEmpty}</p>
@@ -54,7 +56,21 @@ export function LyricLines({ pair, lang }: { pair: LyricPair, lang: DiffLanguage
         <span key={kind}>{marks[kind]} {copy[kind]} {counts[kind]}</span>)}
     </div>
     <div className="lyric-lines" tabIndex={0} role="region" aria-label={copy.lyrics}>
-      <table aria-label={copy.title}>
+      {columns ? <table className="split-lyrics" aria-label={copy.title}>
+        <thead><tr>{columns.map(name => <th key={name} scope="col">{name}</th>)}</tr></thead>
+        <tbody>{sideBySide(rows).map(({ left, right }) => (
+          <tr key={`${left?.a}:${right?.b}`}>
+            <td className={left?.kind}>
+              {left && <><small>{left.a}</small>{left.kind === 'removed'
+                ? <del dir="auto" aria-label={copy.removed}>− {left.text}</del> : <span dir="auto">{left.text}</span>}</>}
+            </td>
+            <td className={right?.kind}>
+              {right && <><small>{right.b}</small>{right.kind === 'added'
+                ? <ins dir="auto" aria-label={copy.added}>+ {right.text}</ins> : <span dir="auto">{right.text}</span>}</>}
+            </td>
+          </tr>
+        ))}</tbody>
+      </table> : <table aria-label={copy.title}>
         <thead><tr>
           <th scope="col">A</th><th scope="col">B</th>
           <th scope="col">{copy.change}</th><th scope="col">{copy.lyrics}</th>
@@ -66,7 +82,7 @@ export function LyricLines({ pair, lang }: { pair: LyricPair, lang: DiffLanguage
             <td dir="auto">{row.text}</td>
           </tr>
         ))}</tbody>
-      </table>
+      </table>}
     </div>
   </>
 }

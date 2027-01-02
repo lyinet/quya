@@ -158,6 +158,10 @@
 .generation-history-shell { display: grid; gap: .65rem; }
 .generation-queue-overview { display: grid; gap: .35rem; padding: .75rem; border: 1px solid var(--line); border-radius: 12px; }
 .generation-queue-overview p { margin: 0; overflow-wrap: anywhere; }
+.queue-priority { display: grid; gap: .5rem; overflow-wrap: anywhere; }
+.queue-priority :is(h3, p, ol) { margin: 0; padding: 0; }
+.queue-priority li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; padding: .65rem 0; border-bottom: 1px solid var(--line); }
+.queue-priority li p { color: var(--focus-ink); font-variant-numeric: tabular-nums; }
 .generation-queue-overview [role="timer"] { display: block; color: var(--focus-ink); font-variant-numeric: tabular-nums; }
 .generation-account-queue { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
 .generation-account-queue:empty { display: none; }

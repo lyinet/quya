@@ -3,6 +3,7 @@ mod drafts;
 mod generations;
 mod inspirations;
 mod producers;
+mod trash;
 
 use std::time::Duration;
 
@@ -23,13 +24,14 @@ use quya_server::{
         Project, ProjectStats, ProjectTemplate, Song, SongVersion, TemplateDetail, TemplateSong,
         TemplateVersion, VersionNode,
     },
-    drafts::RestoreLyrics,
+    drafts::{ComparedVersion, RestoreLyrics, VersionComparison},
     generations::{
         CancelQueuedGenerations, DefaultProviderProfile, DuplicateProviderProfile, Generation,
         GenerationHistory, GenerationQueue, ProviderProfile, ProviderProfileCopy, ProviderProfiles,
-        QueueCancellation, QueueMove, QueueRetry, RenameProviderProfile, ReorderGeneration,
-        RetryFailedGenerations, SetQueuePause, SubmitGeneration,
+        QueueCancellation, QueueMove, QueueRetry, QueuedPreview, RenameProviderProfile,
+        ReorderGeneration, RetryFailedGenerations, SetQueuePause, SubmitGeneration,
     },
+    project_trash::{PurgeProject, RestoreProject, TrashedProject},
     repository::{TemplateError, Workspace},
     version_batch::{BatchAction, BatchStatus, VersionBatch, VersionOutcome},
 };
@@ -57,7 +59,13 @@ pub(super) fn routes() -> Router<AppState> {
                 .patch(rename_project_template)
                 .delete(delete_project_template),
         )
-        .route("/projects/{project_id}", get(project))
+        .route("/projects/trash", get(trash::list))
+        .route("/projects/{project_id}", get(project).delete(trash::remove))
+        .route("/projects/{project_id}/restore", post(trash::restore))
+        .route(
+            "/projects/{project_id}/purge",
+            axum::routing::delete(trash::purge),
+        )
         .route("/projects/{project_id}/stats", get(project_stats))
         .route(
             "/projects/{project_id}/template",
@@ -796,12 +804,13 @@ impl Modify for BearerAuth {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(projects, create_project, project_templates, save_project_template, clone_project,
+    paths(projects, create_project, trash::list, trash::remove, trash::restore, trash::purge,
+        project_templates, save_project_template, clone_project,
         create_project_from_template, template_detail, rename_project_template, delete_project_template,
         project, project_stats, songs, create_song, song, versions, create_version, version,
         version_tree, batch_versions, search_versions, set_tags, set_favorite, set_release, set_rating,
         blind_results, record_blind_result, clear_blind_results,
-        drafts::list, drafts::detail, drafts::save, drafts::reuse, drafts::release_sheet, drafts::lyric_pair, drafts::restore_lyrics,
+        drafts::list, drafts::detail, drafts::save, drafts::reuse, drafts::release_sheet, drafts::lyric_pair, drafts::compare_versions, drafts::restore_lyrics,
         generations::profiles, generations::set_default_profile, generations::profile_copies,
         generations::duplicate_profile, generations::rename_profile,
         generations::delete_profile,
@@ -812,11 +821,11 @@ impl Modify for BearerAuth {
         inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze,
         producers::list, producers::detail, producers::chat, producers::directions),
     components(schemas(CreateProject, CreateSong, CopyProject, SaveProjectTemplate, NewVersion, Project, ProjectTemplate, Song, SongVersion, RestoreLyrics,
-        ProjectStats, TemplateDetail, TemplateSong, TemplateVersion,
+        ProjectStats, TrashedProject, RestoreProject, PurgeProject, TemplateDetail, TemplateSong, TemplateVersion,
         VersionBatch, BatchAction, VersionOutcome, BatchStatus,
-        VersionNode, VersionSearch, SetVersionTags, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,
+        VersionNode, VersionComparison, ComparedVersion, VersionSearch, SetVersionTags, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,
         CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, Generation, GenerationHistory, ReorderGeneration, QueueMove, SubmitGeneration, ProviderProfile, DuplicateProviderProfile, ProviderProfileCopy, RenameProviderProfile,
-        ProviderProfiles, DefaultProviderProfile, GenerationQueue, SetQueuePause, CancelQueuedGenerations, QueueCancellation, RetryFailedGenerations, QueueRetry)),
+        ProviderProfiles, DefaultProviderProfile, GenerationQueue, QueuedPreview, SetQueuePause, CancelQueuedGenerations, QueueCancellation, RetryFailedGenerations, QueueRetry)),
     modifiers(&BearerAuth, &InspirationPatchSchema)
 )]
 pub(super) struct CatalogDoc;
