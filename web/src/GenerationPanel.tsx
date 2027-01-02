@@ -1040,9 +1040,17 @@ function historyCSVCell(value: string) {
   return /[",\r\n]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text
 }
 
-function historyCSV(rows: HistoryExportRow[]) {
+function historyCSVLines(rows: HistoryExportRow[]) {
   const lines = rows.map(row => historyColumns.map(name => historyCSVCell(row[name] ?? '')).join(','))
-  return [historyColumns.join(','), ...lines].join('\r\n')
+  return lines
+}
+
+function historyCSV(rows: HistoryExportRow[]) {
+  return [historyColumns.join(','), ...historyCSVLines(rows)].join('\r\n')
+}
+
+function historyCSVRows(rows: HistoryExportRow[]) {
+  return historyCSVLines(rows).join('\r\n')
 }
 
 const historyCopyFormats = [
@@ -1067,6 +1075,10 @@ const historyCopyFormats = [
   },
   { serialize: historyTSV, label: 'copyTSV', copying: 'copyingTSV', success: 'tsvCopied', failure: 'copyTSVFailed' },
   { serialize: historyCSV, label: 'copyCSV', copying: 'copyingCSV', success: 'csvCopied', failure: 'copyCSVFailed' },
+  {
+    serialize: historyCSVRows, label: 'copyCSVRows', copying: 'copyingCSVRows', success: 'csvRowsCopied', failure: 'copyCSVRowsFailed',
+    empty: 'copyEmpty', noMatches: 'copyNoMatches',
+  },
 ] as const
 
 type HistoryExportProps = {
@@ -1104,6 +1116,11 @@ const historyDownloadFormats = [
   {
     serialize: historyJSON, filename: 'quya-generation-history.json', type: 'application/json;charset=utf-8',
     label: 'downloadJSON', success: 'jsonDownloadStarted', failure: 'downloadJSONFailed',
+  },
+  {
+    serialize: (rows: HistoryExportRow[]) => historyJSON(rows, 0), filename: 'quya-generation-history-compact.json',
+    type: 'application/json;charset=utf-8', label: 'downloadCompactJSON', success: 'compactJSONDownloadStarted',
+    failure: 'downloadCompactJSONFailed',
   },
   {
     serialize: historyPlainText, filename: 'quya-generation-history.txt', type: 'text/plain;charset=utf-8',
@@ -1306,11 +1323,13 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
       </div>
       {visible.map(({ item, match }) => {
         const ready = positionReady(item, queueVersion)
-        const kind = item.status === 'queued' ? 'cancel' : item.status === 'failed' ? 'retry' : 'replay'
+        const kind = item.status === 'queued' || item.status === 'running' ? 'cancel'
+          : item.status === 'failed' ? 'retry' : 'replay'
         const working = pending?.id === item.id && pending.kind === kind
         const awaitingHistory = !!receipt && Object.hasOwn(receipt.retries, item.id) &&
           !history.some(row => row.id === receipt.retries[item.id])
-        const label = kind === 'cancel' ? (working ? copy.cancelling : copy.cancel)
+        const label = kind === 'cancel' ? (working ? copy.cancelling
+          : item.status === 'running' ? copy.cancelRunning : copy.cancel)
           : kind === 'retry' ? (working ? copy.retrying : copy.retryGeneration)
           : working ? copy.replaying : copy.replay
         return (
@@ -1340,12 +1359,10 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
                 </button>
               })}
             </div>}
-            {item.status !== 'running' && (
-              <button type="button" className="secondary-button" disabled={busy || awaitingHistory}
-                aria-label={`${label} · ${copy.revision} ${item.revision}`}
-                onClick={() => execute(kind === 'cancel' ? { id: item.id, kind }
-                  : { id: item.id, revision: item.revision, kind })}>{label}</button>
-            )}
+            <button type="button" className="secondary-button" disabled={busy || awaitingHistory}
+              aria-label={`${label} · ${copy.revision} ${item.revision}`}
+              onClick={() => execute(kind === 'cancel' ? { id: item.id, kind }
+                : { id: item.id, revision: item.revision, kind })}>{label}</button>
           </article>
         )
       })}

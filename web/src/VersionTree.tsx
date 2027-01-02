@@ -10,9 +10,11 @@ import type { RequestApi } from './WorkspaceApi'
 import {
   blindResultsUrl, blindWinRate, comparisonReducer, emptyComparison, loadVersions, needsVersionRead, recommendedVersionId,
   saveBlindResult, saveFavorite, saveRating, saveRelease, saveTags, sides,
-  stars, versionCopy, versionFilters, versionMetadata, versionOrders, versionRows, visibleVersionRows,
+  stars, versionCopy, versionFilters, versionLanguages, versionMetadata, versionOrders, versionRows, visibleVersionRows,
 } from './versions'
-import type { BlindPick, BlindScore, Rating, VersionChange, VersionFilter, VersionOrder, VersionRead } from './versions'
+import type {
+  BlindPick, BlindScore, Rating, VersionChange, VersionFilter, VersionLanguage, VersionOrder, VersionRead,
+} from './versions'
 import type { Direction } from './producers'
 import { VersionComparison } from './VersionComparison'
 import { useVersionSearch, VersionSearch, VersionTags } from './VersionSearch'
@@ -40,13 +42,13 @@ interface TagChange {
   done?: (confirmed: string[]) => void
 }
 
-function VersionRating({ name, rating, disabled, onChange }: {
-  name: string
+function VersionRating({ name, lang, rating, disabled, onChange }: {
+  name: string, lang: VersionLanguage
   rating: Rating | null
   disabled: boolean
   onChange: (value: Rating | null) => void
 }) {
-  const copy = versionCopy[useContext(Locale)]
+  const copy = versionCopy[lang]
   return (
     <div className="version-rating" role="group" aria-label={`${name} · ${copy.rating}`}>
       {stars.map(score => {
@@ -72,9 +74,11 @@ export function VersionTree(props: Props) {
 }
 
 function SongVersions({ api, songId, currentId, revision, base, latest, generationLanguage, allowReuse, onReuse }: Props) {
-  const lang = useContext(Locale)
+  const locale = useContext(Locale)
+  const [selectedLanguage, setSelectedLanguage] = useState<VersionLanguage>()
+  const lang = selectedLanguage ?? locale
   const copy = versionCopy[lang]
-  const reuse = reuseCopy[lang]
+  const reuse = reuseCopy[lang === 'zh-Hant' ? 'zh' : lang]
   const [reuseId, setReuseId] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState<VersionRead>()
@@ -218,6 +222,12 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
     <section className="draft-target version-tree" aria-label={copy.title}>
       <div className="version-toolbar">
         <h2>{copy.title}</h2>
+        <div className="version-filters" role="group" aria-label={copy.language}>
+          {versionLanguages.map(value => (
+            <button type="button" key={value} aria-pressed={lang === value}
+              onClick={() => setSelectedLanguage(value)}>{copy.language} · {versionCopy[value].name}</button>
+          ))}
+        </div>
         <div className="version-filters" role="group" aria-label={copy.filter}>
           {versionFilters.map(value => (
             <button type="button" key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>
@@ -296,14 +306,14 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
                   <p><time dateTime={node.created_at}>{meta.created}</time> · {provider}</p>
                   <p className="blind-score">
                     {copy.blindScore} · {meta.blindScore}
-                    {rate !== null && <> · {rate.toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US',
+                    {rate !== null && <> · {rate.toLocaleString(lang === 'zh' ? 'zh-CN' : lang === 'zh-Hant' ? 'zh-Hant' : 'en-US',
                       { style: 'percent', maximumFractionDigits: 1 })}</>}
                     {recommended && <>
                       <b className="blind-recommendation" title={copy.recommendationHint}>{copy.recommended}</b>
                       {releaseAction}
                     </>}
                   </p>
-                  <VersionRating name={name} rating={node.rating} disabled={busy || loading}
+                  <VersionRating name={name} lang={lang} rating={node.rating} disabled={busy || loading}
                     onChange={rating => update(node.id, { rating })} />
                   <VersionTags name={name} tags={node.tags} lang={search.lang} disabled={busy || loading || !!unconfirmed}
                     save={(tags, done) => setTags({ id: node.id, name, tags, done })} />

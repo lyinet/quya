@@ -30,11 +30,13 @@ test('version tree preserves siblings, intervening roots, grandchildren and pare
 
 test('version labels align and comparison covers local creation time, every status, mock, live and no job', () => {
   assert.equal(language(null), 'en')
-  assert.deepEqual(Object.keys(versionCopy).sort(), ['en', 'zh'])
+  assert.deepEqual(Object.keys(versionCopy).sort(), ['en', 'zh', 'zh-Hant'])
   assert.deepEqual(Object.keys(versionCopy.en).sort(), Object.keys(versionCopy.zh).sort())
+  assert.deepEqual(Object.keys(versionCopy.en).sort(), Object.keys(versionCopy['zh-Hant']).sort())
   for (const key of Object.keys(versionCopy.en)) {
     assert.match(versionCopy.en[key], /[a-z]/i)
     assert.match(versionCopy.zh[key], /\p{Script=Han}/u)
+    assert.match(versionCopy['zh-Hant'][key], /\p{Script=Han}/u)
   }
   const root = version(1)
   const child = version(2, 1)
@@ -52,6 +54,15 @@ test('version labels align and comparison covers local creation time, every stat
       assert.equal(versionMetadata({ ...child, status }, lang).status, copy[status])
     }
   }
+})
+
+test('traditional version metadata uses the traditional locale and copy', () => {
+  const node = { ...version(2, 1), status: 'succeeded', mock: true, rating: 4 }
+  const metadata = versionMetadata(node, 'zh-Hant')
+  assert.equal(metadata.status, versionCopy['zh-Hant'].succeeded)
+  assert.equal(metadata.mode, versionCopy['zh-Hant'].mock)
+  assert.equal(metadata.rating, '4 / 5')
+  assert.equal(metadata.created, new Date(node.created_at).toLocaleString('zh-Hant'))
 })
 
 test('clear returns both the partial selection and a full pair to the ordinary tree in one action', () => {

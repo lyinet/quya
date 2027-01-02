@@ -68,7 +68,7 @@ impl From<GenerationError> for ApiError {
             GenerationError::NotQueued => Self::new(
                 StatusCode::CONFLICT,
                 "generation_not_queued",
-                "Only queued jobs can be cancelled / 仅可取消排队任务 / 僅可取消排隊任務",
+                "Only queued or running jobs can be cancelled / 仅可取消排队中或生成中的任务 / 僅可取消排隊中或生成中的任務",
             ),
             GenerationError::InvalidQueueVersion => {
                 Self::bad_request("Invalid queue version / 队列版本无效 / 佇列版本無效")
@@ -236,7 +236,7 @@ pub(super) async fn retry_failed(
     Ok(Json(repo.retry_failed_generations(body(payload)?).await?))
 }
 
-/// Cancel a queued preview and refund its hold. Repeating a cancellation is safe.
+/// Cancel a queued or running preview and refund its hold. Repeating a cancellation is safe.
 #[utoipa::path(post, path = "/generations/{id}/cancel", params(("id" = Uuid, Path)),
     responses((status = 200, body = Generation), (status = 401, body = ErrorResponse),
         (status = 404, body = ErrorResponse), (status = 409, body = ErrorResponse)),

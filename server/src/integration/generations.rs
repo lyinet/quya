@@ -394,6 +394,47 @@ async fn built_in_mock_retries_storage_failure_then_refunds_and_allows_explicit_
 }
 
 #[tokio::test]
+async fn running_preview_can_be_cancelled_and_refunded_once() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        fund(&db, owner).await;
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let token = issue_token(&state, owner, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let draft = Uuid::new_v4();
+        let path = format!("/api/drafts/{draft}");
+        save(&app, &token, &path, &start(&app, &token).await, S::OK).await;
+        let queued = submit(&app, &token, &json!({"draft_id": draft, "revision": 1})).await;
+        let id: Uuid = serde_json::from_value(queued["id"].clone()).unwrap();
+        sqlx::query(
+            "UPDATE generation_jobs SET status='running', attempts=1,
+             available_at=now()+interval '1 minute' WHERE id=$1",
+        )
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
+        let detail = format!("{POST}/{id}");
+        assert_eq!(
+            request(&app, &token, &detail, None, S::OK).await["status"],
+            "running"
+        );
+
+        let cancel = format!("{detail}/cancel");
+        let cancelled = request_with_method(&app, &token, "POST", &cancel, None, S::OK).await;
+        assert_eq!(cancelled["status"], "cancelled");
+        assert!(cancelled["queue_position"].is_null());
+        assert_eq!(ledger(&db, owner).await, (10, 0, 1, 0, 1));
+        assert_eq!(
+            request_with_method(&app, &token, "POST", &cancel, None, S::OK).await,
+            cancelled
+        );
+        assert_eq!(ledger(&db, owner).await, (10, 0, 1, 0, 1));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn queue_order_cancel_refund_and_resubmit() {
     with_database(|db| async move {
         let owner = user(&db).await;

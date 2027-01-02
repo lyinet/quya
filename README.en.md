@@ -44,6 +44,8 @@ Select **Download JSON** to save the same filtered jobs in display order as `quy
 
 For a single-line input, select **Copy compact JSON**. It copies the visible jobs in display order using the same array and fields as **Download JSON**. It removes formatting whitespace and preserves spaces inside strings. **Compact JSON copied** shows the job count. An empty history and filters with no matches show different messages and leave the clipboard unchanged. See [S63 · Copy visible generation history as compact JSON](docs/development.md#s63).
 
+Select **Download compact JSON** to save the visible jobs in display order as `quya-generation-history-compact.json`. For the same view, its UTF-8 bytes exactly match **Copy compact JSON**. The file is a compact JSON array with no BOM or trailing newline. **Compact JSON download started** shows the job count. Empty history and filters with no matches show different messages and skip the download. See [S64 · Download visible generation history as compact JSON](docs/development.md#s64).
+
 Select **Copy plain text** to copy one job per line in display order. Search, status, provider, model and creation date filters all apply. Each line shows the title, live status, provider, model and original creation time. Missing values appear as `—`. **Plain text copied** shows the job count. Empty history and filters with no matches show different messages and leave the clipboard unchanged. See [S59 · Copy visible generation history as a plain text list](docs/development.md#s59).
 
 Select **Download plain text** to save the visible jobs in display order as `quya-generation-history.txt`. For the same view, the UTF-8 file matches **Copy plain text** byte for byte, with no BOM. Downloading leaves the clipboard unchanged. **Plain text download started** shows the job count. An empty history and filters with no matches show different messages and skip the download. See [S60 · Download visible generation history as a plain text list file](docs/development.md#s60).
@@ -66,6 +68,8 @@ Select **Download TSV** to save the jobs matching the current search, status, pr
 
 Select **Copy CSV** to copy the jobs that match the current search, status, provider, model and creation date, in the order shown. The header is `title,status,provider,model,created_at`. Missing values leave cells blank. The copied count excludes the header. CSV quoting preserves commas, double quotes and line breaks within cells. Values starting with `=`, `+`, `-` or `@` get a leading apostrophe (`'`) to guard against spreadsheet formulas. An empty history and a search or filter with no matches show different messages. Neither writes to the clipboard. See [S52 · Copy visible generation history as CSV](docs/development.md#s52).
 
+Select **Copy CSV rows without header** to copy the data rows for the same visible jobs in display order, without `title,status,provider,model,created_at`. It uses the same CSV quoting and formula protection as **Copy CSV**. **CSV rows copied** shows the job count. Empty history and filters with no matches show different messages and leave the clipboard unchanged. See [S65 · Copy visible generation history as CSV rows without a header](docs/development.md#s65).
+
 Select **Download CSV** to save the filtered jobs in display order as `quya-generation-history.csv`. The file uses the **Copy CSV** header, escaping and formula protection, with a UTF-8 byte order mark (BOM) so Excel recognizes the encoding. **CSV download started** shows the job count, excluding the header. A job with line breaks still counts once. If the download fails to start, check browser permissions and try again. An empty history and no matches have separate messages. Neither starts a download. Downloading leaves the clipboard unchanged. See [S53 · Download visible generation history as CSV](docs/development.md#s53).
 
 ### 5. Compare, refine, and choose a release
@@ -80,6 +84,8 @@ The **Version tree** keeps parent and child versions for a song. It supports the
 - View blind wins, rounds, win-rate sorting, recent results, and a recommended winner after enough rounds.
 - Mark one version as the song’s private release and export its lyrics and available metadata as Markdown.
 
+The version tree defaults to English and can switch its core labels and version metadata to Simplified Chinese or Traditional Chinese from the tree toolbar. Switching language updates the interface and local time format without rereading the version tree or clearing its current filter. See [S66 · Traditional Chinese version tree interface](docs/development.md#s66).
+
 Preview playback, comparison, ratings, favorites, blind results, tags, and release selection stay within the account and song ownership rules. See [S11a · Version tree](docs/development.md#s11a), [S15 · A/B comparison](docs/development.md#s15), [S16 · Ratings](docs/development.md#s16), [S17–S19 · Blind listening](docs/development.md#s17), [S20–S21 · Release](docs/development.md#s20), [S22 · Lyric diff](docs/development.md#s22), and [S23 · Search and tags](docs/development.md#s23).
 
 ### 6. Manage the personal generation queue
@@ -87,7 +93,7 @@ Preview playback, comparison, ratings, favorites, blind results, tags, and relea
 The queue is shared by the service and scoped by account controls. From a saved draft, you can see queue position, estimated wait, and job history. The current queue supports the following actions.
 
 - Move your queued job up, down, or to the top while preserving retry delay.
-- Cancel one queued job and refund its reservation.
+- Cancel one queued or running job and refund its reservation.
 - Cancel all your queued jobs across songs with one receipt.
 - Retry one failed job or retry the latest eligible failures across your songs in a batch.
 - Pause or resume dispatch for your account. Running jobs continue, while queued jobs retain their confirmed position and hide wait estimates during a pause.
@@ -148,7 +154,7 @@ Useful source checks are `make lint` and `QUYA_RUN_DB_TESTS=1 make test`. The da
 
 ## Status and scope
 
-The working tree includes **S62 · Download visible generation history as an HTML table file** and **S63 · Copy visible generation history as compact JSON**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
+The working tree includes **S64 · Download visible generation history as compact JSON**, **S65 · Copy visible generation history as CSV rows without a header**, **S66 · Traditional Chinese version tree interface**, and **S67 · Cancel running generation jobs**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
 
 This is a source repository for a personal open-source project. There is no claim here that the planned multi-device studio, external provider generation, production audio pipeline, hosted storage, or other product-vision items are available in the current slice.
 

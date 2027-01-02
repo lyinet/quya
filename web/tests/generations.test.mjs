@@ -556,6 +556,24 @@ test('history compact JSON defaults to English and resolves both Chinese locale 
   }
 })
 
+test('history compact JSON download defaults to English and resolves both Chinese locale tags', () => {
+  for (const [tag, label] of [
+    ['', 'Download compact JSON'], ['unknown', 'Download compact JSON'], ['en', 'Download compact JSON'],
+    ['zh-CN', '下载紧凑 JSON'], ['zh-TW', '下載精簡 JSON'],
+  ]) {
+    assert.equal(generationHistoryCopy[generationLanguage(tag)].downloadCompactJSON, label)
+  }
+})
+
+test('headerless CSV rows copy defaults to English and resolves both Chinese locale tags', () => {
+  for (const [tag, label] of [
+    ['', 'Copy CSV rows without header'], ['unknown', 'Copy CSV rows without header'], ['en', 'Copy CSV rows without header'],
+    ['zh-CN', '复制无表头 CSV 行'], ['zh-TW', '複製無表頭 CSV 行'],
+  ]) {
+    assert.equal(generationHistoryCopy[generationLanguage(tag)].copyCSVRows, label)
+  }
+})
+
 test('history downloads use English by default and resolve both Chinese locale tags', () => {
   assert.equal(generationHistoryCopy[generationLanguage('')].downloadJSON, 'Download JSON')
   assert.equal(generationHistoryCopy[generationLanguage('')].downloadMarkdown, 'Download Markdown')

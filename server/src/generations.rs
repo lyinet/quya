@@ -231,7 +231,7 @@ pub enum GenerationError {
     Invalid,
     #[error("Draft revision or previous job changed")]
     Changed,
-    #[error("Only queued generations can be cancelled")]
+    #[error("Only queued or running generations can be cancelled")]
     NotQueued,
     #[error("Invalid queue version")]
     InvalidQueueVersion,
@@ -685,7 +685,7 @@ impl Workspace {
         })
     }
 
-    // Both callers hold the queue lock and have verified the locked job is queued.
+    // Both callers hold the queue lock and have verified the locked job is queued or running.
     async fn cancel_locked_generation(
         &self,
         conn: &mut PgConnection,
@@ -694,7 +694,7 @@ impl Workspace {
         let hold: Uuid = sqlx::query_scalar(
             "UPDATE generation_jobs SET status='cancelled', error_code=NULL,
                     updated_at=clock_timestamp()
-             WHERE id=$1 AND user_id=$2 AND status='queued' AND freeze_id IS NOT NULL
+             WHERE id=$1 AND user_id=$2 AND status IN ('queued', 'running') AND freeze_id IS NOT NULL
              RETURNING freeze_id",
         )
         .bind(id)
@@ -717,7 +717,7 @@ impl Workspace {
         .fetch_one(&mut *tx)
         .await?;
         match status {
-            JobStatus::Queued => {
+            JobStatus::Queued | JobStatus::Running => {
                 self.cancel_locked_generation(&mut tx, id).await?;
                 bump_queue_version(&mut tx).await?;
             }

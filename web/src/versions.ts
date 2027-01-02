@@ -63,6 +63,7 @@ export interface VersionFeedback {
 
 export const versionCopy = {
   en: {
+    language: 'Version tree language', name: 'English',
     title: 'Version tree', current: 'Current draft', root: 'Root', parent: 'Parent',
     loading: 'Loading versions…', loadFailed: 'Could not load versions.', refresh: 'Reload versions',
     refreshFailed: 'Could not refresh versions. Showing the last saved list. Reload versions to retry.',
@@ -98,6 +99,7 @@ export const versionCopy = {
     succeeded: 'Succeeded', failed: 'Failed', cancelled: 'Cancelled', mock: 'Simulated provider', live: 'Live', noMode: 'Not generated',
   },
   zh: {
+    language: '版本树语言', name: '简体中文',
     title: '版本树', current: '当前草稿', root: '根版本', parent: '父版本',
     loading: '正在读取版本…', loadFailed: '无法读取版本。', refresh: '重新加载版本',
     refreshFailed: '刷新失败，仍显示上次确认的版本。请点击「重新加载版本」重试。',
@@ -132,13 +134,52 @@ export const versionCopy = {
     draft: '草稿', manual: '手动版本', queued: '排队中', running: '生成中',
     succeeded: '已成功', failed: '已失败', cancelled: '已取消', mock: '模拟供应商', live: '真实', noMode: '未生成',
   },
+  'zh-Hant': {
+    language: '版本樹語言', name: '繁體中文',
+    title: '版本樹', current: '目前草稿', root: '根版本', parent: '父版本',
+    loading: '正在讀取版本…', loadFailed: '無法讀取版本。', refresh: '重新載入版本',
+    refreshFailed: '重新整理失敗，仍顯示上次確認的版本。請點選「重新載入版本」重試。',
+    genes: '音樂基因',
+    blind: '盲聽選優', exitBlind: '退出盲聽', clip: '片段',
+    blindScore: '盲聽勝場 / 總場次', history: '最近盲聽戰績', hideHistory: '收起盲聽戰績',
+    historyScope: '顯示此帳號所有歌曲最近 20 場盲聽。', historyLoading: '正在讀取盲聽戰績…',
+    noResults: '尚無盲聽戰績。', won: '勝', lost: '負',
+    recording: '正在儲存盲聽戰績…', recorded: '盲聽戰績已儲存。', retryResult: '重試儲存戰績',
+    recordFailed: '未能確認本輪戰績。', clearHistory: '清除我的盲聽戰績',
+    clearWarning: '確定清除此帳號所有歌曲的全部盲聽戰績？此操作無法復原。',
+    confirmClear: '確認清除全部戰績', cancelClear: '取消', clearing: '正在清除盲聽戰績…',
+    clearFailed: '無法清除盲聽戰績。',
+    needAudio: '盲聽需要兩個版本都有已儲存的試聽音訊。',
+    listenBoth: '順序已隨機打亂。試聽兩個片段後，選出你較喜歡的一個。選定後，本輪戰績會儲存到你的帳號。',
+    heard: '已試聽', prefer: '較喜歡這個', winner: '你的選擇',
+    saving: '正在儲存…', savedFavorite: '已收藏', fiveStars: '給 5 星', savedStars: '已評 5 星',
+    empty: '尚無版本。', none: '尚未收藏任何版本。', noHighRated: '尚無評分達 4 星的版本。',
+    filter: '篩選版本', all: '全部', favorites: '已收藏', highRated: '評分 ≥ 4',
+    sort: '排序', tree: '版本樹順序', highest: '評分由高至低', lowest: '評分由低至高',
+    winRate: '盲聽勝率', recommended: '推薦勝者',
+    recommendationHint: '在至少參加 3 場盲聽的版本中勝率最高。',
+    release: '正式版', setRelease: '設為正式版', clearRelease: '取消正式版',
+    rating: '評分', unrated: '未評分', clearRating: '清除評分',
+    favoriteStatus: '收藏狀態', yes: '已收藏', no: '未收藏',
+    favorite: '收藏', remove: '取消收藏', assign: '設為',
+    clear: '清除比較', hint: '將兩個不同版本分別設為 A 和 B，即可比較或融合基因。',
+    comparison: 'A/B 版本比較', created: '建立時間', status: '狀態', mode: '模式',
+    source: '來源', preview: '生成試聽', same: '相同', different: '不同', missing: '未設定',
+    play: '試聽', noAudio: '尚無試聽音訊', free: '播放已儲存的音訊，不額外扣除積分。',
+    blocked: '請點選音訊控制項中的播放按鈕開始試聽。',
+    draft: '草稿', manual: '手動版本', queued: '排隊中', running: '生成中',
+    succeeded: '已成功', failed: '已失敗', cancelled: '已取消', mock: '模擬供應商', live: '真實', noMode: '未生成',
+  },
 } as const
 
-export function versionMetadata(node: VersionNode, lang: Language = 'en') {
+export const versionLanguages = ['en', 'zh', 'zh-Hant'] as const
+export type VersionLanguage = typeof versionLanguages[number]
+
+export function versionMetadata(node: VersionNode, lang: VersionLanguage = 'en') {
   const copy = versionCopy[lang]
   const status = node.status === null ? (node.is_draft ? copy.draft : copy.manual) : copy[node.status]
   return {
-    created: new Date(node.created_at).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US'),
+    created: new Date(node.created_at).toLocaleString(lang === 'zh' ? 'zh-CN' : lang === 'zh-Hant' ? 'zh-Hant' : 'en-US'),
     status,
     mode: node.mock === null ? copy.noMode : node.mock ? copy.mock : copy.live,
     rating: node.rating == null ? copy.unrated : `${node.rating} / 5`,

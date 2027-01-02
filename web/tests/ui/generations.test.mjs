@@ -1143,14 +1143,16 @@ async function checkHistoryDownload(click, downloads, texts, format, label = 'Do
   assert.equal(downloads.files.length, count)
   assert.equal(downloads.links.length, count)
   const filenames = {
-    JSON: 'quya-generation-history.json', 'plain text': 'quya-generation-history.txt', Markdown: 'quya-generation-history-list.md',
+    JSON: 'quya-generation-history.json', 'compact JSON': 'quya-generation-history-compact.json',
+    'plain text': 'quya-generation-history.txt', Markdown: 'quya-generation-history-list.md',
     'HTML table': 'quya-generation-history.html',
     CSV: 'quya-generation-history.csv', TSV: 'quya-generation-history.tsv',
   }
   assert.deepEqual(downloads.links.at(-1), { download: filenames[format], href: 'blob:history-' + count })
   const file = downloads.files.at(-1)
   const types = {
-    JSON: 'application/json', 'plain text': 'text/plain', Markdown: 'text/markdown', CSV: 'text/csv', TSV: 'text/tab-separated-values',
+    JSON: 'application/json', 'compact JSON': 'application/json', 'plain text': 'text/plain', Markdown: 'text/markdown',
+    CSV: 'text/csv', TSV: 'text/tab-separated-values',
     'HTML table': 'text/html',
   }
   assert.equal(file.type, types[format] + ';charset=utf-8')
@@ -1158,6 +1160,70 @@ async function checkHistoryDownload(click, downloads, texts, format, label = 'Do
   const expected = (format === 'CSV' ? '\uFEFF' : '') + texts.at(-1)
   assert.deepEqual(new Uint8Array(await file.arrayBuffer()), new globalThis.TextEncoder().encode(expected))
 }
+
+test('history compact JSON download matches Copy compact JSON bytes, count and visible snapshot', async t => {
+  const { texts } = historyClipboard(t)
+  const downloads = historyDownloads(t)
+  const rows = [
+    { title: '星\t月 🎶', provider: 'a"b', route_model: 'first\r\nsecond', model: 'unused' },
+    { direction: { title: 'A' }, model: 'c\nd', prompt: 'omit me' },
+  ].map((params, i) => ({ ...job('row' + i, 'failed', i + 1), mock: false, params }))
+  const { render, container, click, button } = setup(t, rows, { noPreview: true })
+  await render()
+  await searchHistory(container, '星')
+  await click('Copy compact JSON')
+  const copied = texts.at(-1)
+  assert.equal(copied, JSON.stringify([{ title: '星\t月 🎶', status: 'failed', provider: 'a"b', model: 'first\r\nsecond', created_at: rows[0].created_at }]))
+  await click('Download compact JSON')
+  assert.equal(downloadFeedback(button, 'Download compact JSON').textContent, 'Compact JSON download started · 1')
+  assert.deepEqual(downloads.links.at(-1), { download: 'quya-generation-history-compact.json', href: 'blob:history-1' })
+  assert.equal(downloads.files.at(-1).type, 'application/json;charset=utf-8')
+  assert.deepEqual(new Uint8Array(await downloads.files.at(-1).arrayBuffer()), new TextEncoder().encode(copied))
+  assert.equal(texts.length, 1)
+  await searchHistory(container, 'missing')
+  await click('Download compact JSON')
+  assert.equal(downloadFeedback(button, 'Download compact JSON').textContent, 'No matching jobs to download.')
+  assert.equal(downloads.files.length, 1)
+  rows.splice(0)
+  await act(async () => globalThis.document.emit('visibilitychange'))
+  await searchHistory(container, '')
+  await click('Download compact JSON')
+  assert.equal(downloadFeedback(button, 'Download compact JSON').textContent, 'No history to download.')
+  assert.equal(downloads.files.length, 1)
+})
+
+test('headerless CSV rows copy reuses CSV escaping, counts visible rows and distinguishes empty states', async t => {
+  const { texts } = historyClipboard(t)
+  const rows = [
+    { title: ' 星,月 🎶 ', provider: 'a"b', route_model: 'first\r\nsecond', model: 'unused' },
+    { direction: { title: 'a\rb' }, model: 'c\nd', prompt: 'omit me' },
+  ].map((params, i) => ({ ...job('row' + i, 'failed', i + 1), mock: false, params }))
+  const { render, state, container, click, button, language } = setup(t, [], { noPreview: true })
+  await render()
+  await click('Copy CSV rows without header')
+  assert.equal(historyExportFeedback(button, 'Copy CSV rows without header').textContent, 'No history to copy. Clipboard unchanged.')
+  assert.deepEqual(texts, [])
+  state.rows = rows
+  await act(async () => globalThis.document.emit('visibilitychange'))
+  await searchHistory(container, '星')
+  await click('Copy CSV rows without header')
+  assert.equal(texts.at(-1), '"星,月 🎶",failed,"a""b","first\r\nsecond",' + rows[0].created_at)
+  assert.equal(historyExportFeedback(button, 'Copy CSV rows without header').textContent, 'CSV rows copied · 1')
+  assert.doesNotMatch(texts.at(-1), /^title,status,provider,model,created_at/u)
+  await searchHistory(container, 'missing')
+  await click('Copy CSV rows without header')
+  assert.equal(historyExportFeedback(button, 'Copy CSV rows without header').textContent, 'No matching jobs to copy. Clipboard unchanged.')
+  assert.equal(texts.length, 1)
+  await searchHistory(container, '')
+  await language('zh-CN')
+  await click('复制无表头 CSV 行')
+  assert.equal(texts.at(-1), [
+    '"星,月 🎶",failed,"a""b","first\r\nsecond",' + rows[0].created_at,
+    '"a\rb",failed,,"c\nd",' + rows[1].created_at,
+  ].join('\r\n'))
+  assert.equal(historyExportFeedback(button, '复制无表头 CSV 行').textContent, '已复制 CSV 行 · 2')
+  assert.equal(texts.length, 2)
+})
 
 test('history CSV preserves commas, quotes, embedded line breaks, blank cells and exact timestamps', async t => {
   const { texts } = historyClipboard(t)
@@ -4415,6 +4481,34 @@ test('history cancellation does not replace a different running preview or disca
   assert.match(container.findAll('ARTICLE')[0].textContent, /Generating/)
   assert.match(container.findAll('ARTICLE')[1].textContent, /Cancelled/)
   assert.doesNotMatch(container.textContent, /Generate again|Queue position/)
+})
+
+test('history can cancel a running simulated preview and shows the refunded terminal state', async t => {
+  const { render, click, container, state, button } = setup(t, [job('current', 'running')])
+  await render()
+  const stream = state.streams.at(-1)
+  state.respond = () => {
+    state.rows = [{ ...job('current', 'cancelled'), queue_version: 2 }]
+    return state.rows[0]
+  }
+  assert.ok(button('Cancel running job'))
+  await click('Cancel running job')
+  assert.deepEqual(state.posts, [[base + '/current/cancel', undefined]])
+  assert.equal(stream.signal.aborted, true)
+  assert.match(container.textContent, /Cancelled\. Your 5 credits were returned\./)
+  assert.ok(button('Cancelled (1)'))
+  assert.doesNotMatch(container.findAll('ARTICLE')[0].textContent, /Cancel running job|Generating|Queue position/)
+})
+
+test('running cancellation labels are complete in all three history languages', async t => {
+  for (const [lang, label] of [
+    ['en', 'Cancel running job'], ['zh', '取消生成中任务'], ['zh-TW', '取消生成中的任務'],
+  ]) {
+    const { render, language, button } = setup(t, [job('current', 'running')])
+    await render()
+    await language(lang)
+    assert.ok(button(label))
+  }
 })
 
 test('polling updates rank without SSE frames, recovers a disconnected preview and stops at completion', async t => {

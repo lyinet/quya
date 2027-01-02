@@ -433,7 +433,7 @@ target/provider-contract --test-threads=1
 
 ### S11a · Version tree and favorites / 版本树与收藏
 
-Open a saved draft. **Version tree** shows all roots of that song, with child branches in version order. The current draft is marked. A successful preview adds a child automatically. A failed attempt creates no version. Use the heart to add or remove a favorite, then try **Favorites**. The stars set a [rating](#s16). Set two versions as **A** and **B** to see local creation time, status and mode side by side. Differing values are shaded. Select a version again to deselect it or clear both. Filtering preserves the selection. English is the default. Switching to Simplified Chinese keeps the comparison and any unsaved lyrics.
+Open a saved draft. **Version tree** shows all roots of that song, with child branches in version order. The current draft is marked. A successful preview adds a child automatically. A failed attempt creates no version. Use the heart to add or remove a favorite, then try **Favorites**. The stars set a [rating](#s16). Set two versions as **A** and **B** to see local creation time, status and mode side by side. Differing values are shaded. Select a version again to deselect it or clear both. Filtering preserves the selection. English is the default. The tree toolbar switches its core labels and version metadata among English, Simplified Chinese and Traditional Chinese. The switch changes local time formatting without rereading the confirmed tree or clearing filters.
 
 打开已保存的草稿。「版本树」按版本号展示同一歌曲的多个根及各自的子分支，并标明当前草稿。成功试听会自动加入子版本，失败不产生版本。点击爱心收藏或取消收藏，可用「已收藏」筛选。星标用于[评分](#s16)。将两个不同版本分别设为 A、B，并排查看本地创建时间、状态和模式，差异行有底色。再次点击已选版本取消选择，也可清空两个选择。筛选会保留对比项。默认英文，切换简体中文保留对比和未保存的歌词。
 
@@ -832,24 +832,24 @@ rustfmt --edition 2024 --config skip_children=true --check server/src/catalog.rs
 
 ### S25 · Generation queue / 生成队列管理
 
-Open a saved draft. **Music preview** tracks the selected job. **Generation history** lists this song’s jobs across drafts and revisions. The language selector switches queue controls between English (default), Simplified Chinese and Traditional Chinese. Both areas show the position and estimated wait while a job is queued. A job waiting for an automatic retry can also be cancelled.
+Open a saved draft. **Music preview** tracks the selected job. **Generation history** lists this song’s jobs across drafts and revisions. The language selector switches queue controls between English (default), Simplified Chinese and Traditional Chinese. Both areas show the position and estimated wait while a job is queued. A job waiting for an automatic retry can also be cancelled. A running job can be cancelled from its history row while the provider call is in progress.
 
 打开已保存的草稿。「音乐试听」跟踪当前任务，「生成历史」列出本歌曲各草稿和修订的任务。语言选择器可切换英文（默认）、简体中文和繁体中文。两处都会显示排队位置和预计等待时间，等待自动重试的任务也可取消。
 
 | Action / 操作 | Result / 结果 |
 | --- | --- |
-| **Cancel queued job** / **取消排队** | Returns the 5 held credits, preserves the cancelled row and creates no version. Once the worker starts, the control disappears. / 退回冻结的 5 积分，历史保留「已取消」，不创建版本。开始生成后取消按钮消失。 |
+| **Cancel queued or running job** / **取消排队或生成中任务** / **取消排隊或生成中的任務** | Returns the 5 held credits, preserves the cancelled row and creates no version. A running provider call is discarded if its result arrives after cancellation. / 退回冻结的 5 积分，历史保留「已取消」，不创建版本。生成中的供应商结果若在取消后返回也会丢弃。 |
 | **Retry generation** / **重试生成** | On a failed row, retry its saved parameters and lyrics even if the draft has changed. Unsubmitted edits are excluded. The original failure stays visible. / 对失败记录使用原任务的参数和歌词重试，不带入草稿后续改动，保留原失败记录。 |
 | **Generate again** / **重新生成** | Explicitly resubmit a cancelled preview. **Replay parameters** also remains available on completed and cancelled rows. Each new job reserves 5 credits and adds its own child version only on success. / 显式重新提交已取消的试听。已完成和已取消的记录仍可「按参数复刻」。新任务各预扣 5 积分，仅在成功时添加独立子版本。 |
 
-在「生成歷史」查看排隊位置和預計等待時間。點選「取消排隊」可退回 5 積分並保留已取消的紀錄。點選失敗紀錄的「重試生成」可使用當時的參數和歌詞。已取消的試聽可點選「重新生成」。新任務預扣 5 積分，成功才會新增子版本。
+在「生成歷史」查看排隊位置和預計等待時間。點選「取消排隊或生成中的任務」可退回 5 積分並保留已取消的紀錄，生成中的供應商結果若在取消後返回也會丟棄。點選失敗紀錄的「重試生成」可使用當時的參數和歌詞。已取消的試聽可點選「重新生成」。新任務預扣 5 積分，成功才會新增子版本。
 
 #### API and ordering / 接口与排队规则
 
 - Apply `0015_generation_queue.sql` before [S26](#s26). It adds the terminal state `cancelled` and the `generation_queue_positions` view. The existing progress trigger records cancellation for `GET /api/jobs/{id}/events`. / 先应用 0015，再应用 [S26](#s26) 迁移。0015 新增终态 `cancelled` 和排位视图，沿用原进度触发器向事件流写入取消事件。
 - Generation detail, song history and submission responses include `queue_position` and `estimated_wait_seconds`. Both are null outside `queued`. Before 0016, positions start at 1 in `(available_at, created_at, id)` order. [S26](#s26) preserves that initial order and adds priority. Only the owner’s rows are returned. / 详情、歌曲历史和提交响应均带排位和预计等待秒数，非排队状态下两者均为空。0016 之前按可用时间、创建时间和 ID 从 1 编号。[S26](#s26) 保留初始顺序并引入优先级。接口只返回本人任务。
 - Under [S29](#s29), paused jobs keep their rank with no estimate. Allow one second for dispatch and one per unpaused queued job ahead or running job. If retry backoff is longer, its remaining delay rounded up to seconds wins. Actual wait times vary with worker availability. The browser refreshes the song every two seconds while work is active and listens to the selected job’s events. / [S29](#s29) 暂停任务保留排位且不估时。估算按调度起步 1 秒、每个排在前面的未暂停任务和每个运行中任务各加 1 秒计算，与向上取整的剩余重试延迟取较大值。仅作本地模拟参考。存在活跃任务时，页面每两秒刷新该歌曲的历史，同时监听当前任务事件。
-- Authenticated `POST /api/generations/{id}/cancel` takes no body. The worker and cancellation lock the same row. A successful cancellation returns `200` with the job and commits the status, event and zero-cost refund together. Repeating it returns the same job without another refund. Running, failed or completed jobs return `409 generation_not_queued`. A missing, unowned or legacy job without a hold returns `404`. / 取消接口需登录，无请求体。与 worker 锁定同一行，状态、事件和全额退款在同一事务中提交。成功和重复取消均返回 `200`，仅退款一次。运行中、失败或已完成返回 `409`，不存在、非本人或未冻结积分的旧任务返回 `404`。
+- Authenticated `POST /api/generations/{id}/cancel` takes no body. The worker and cancellation lock the same row. A successful queued or running cancellation returns `200` with the job and commits the status, event and zero-cost refund together. Repeating it returns the same job without another refund. Failed or completed jobs return `409 generation_not_queued`. A missing, unowned or legacy job without a hold returns `404`. / 取消接口需登录，无请求体。与 worker 锁定同一行，排队中或生成中的状态、事件和全额退款在同一事务中提交。成功和重复取消均返回 `200`，仅退款一次。失败或已完成返回 `409`，不存在、非本人或未冻结积分的旧任务返回 `404`。
 - A history retry uses `POST /api/generations/{id}/replay` with no body. The server reads its snapshot and reuses an active job for the same draft revision. The current draft can explicitly resubmit its latest failed or cancelled job with `retry_of` on `POST /api/generations`. Both paths return `202` or `402` for insufficient credits. / 历史重试复用无请求体的复刻接口，读取服务端快照，同一草稿修订有活跃任务时复用它。当前草稿可在提交时用 `retry_of` 指定最新失败或取消的任务。两种方式均返回 `202`，积分不足返回 `402`。
 
 #### Offline checks / 离线检查
@@ -1876,3 +1876,47 @@ The [HTML example](#s61) leaves the model cell blank. The same job in JSON omits
 「已复制紧凑 JSON」在写入成功后显示任务条数，内容相同的任务分别计数。历史为空时提示「没有可复制的生成历史，剪贴板未更改。」筛选后无匹配时提示「没有符合条件的任务可复制，剪贴板未更改。」两种情况均不写入剪贴板。若复制失败，请检查剪贴板权限后重试。
 
 「已複製精簡 JSON」在寫入成功後顯示任務筆數，內容相同的任務分別計數。歷史為空時提示「沒有可複製的生成歷史，剪貼簿未變更。」篩選後沒有符合條件的任務時提示「沒有符合條件的任務可複製，剪貼簿未變更。」兩種情況均不寫入剪貼簿。若複製失敗，請檢查剪貼簿權限後重試。
+
+
+<a id="s64"></a>
+
+### S64 · Download visible generation history as compact JSON / 下载可见生成历史为紧凑 JSON 文件 / 下載可見生成歷史為精簡 JSON 檔案
+
+Select **Download compact JSON** to save the visible jobs as `quya-generation-history-compact.json`. The current search, status, provider, model and creation date filters apply at click time, and jobs follow the [display order](#s46). The UTF-8 bytes exactly match **Copy compact JSON** for the same visible snapshot. The file uses `historyJSON` with zero indentation, has no BOM and has no trailing newline. The download never writes to the clipboard.
+
+点击「下载紧凑 JSON」，将点击时符合搜索、状态、供应商、模型和创建日期条件的可见任务按[显示顺序](#s46)保存为 `quya-generation-history-compact.json`。同一可见快照的 UTF-8 字节与「复制紧凑 JSON」完全一致。文件使用零缩进的 `historyJSON`，不加 BOM 或末尾换行，下载不会改写剪贴板。
+
+點選「下載精簡 JSON」，將點選當下符合搜尋、狀態、供應商、模型和建立日期條件的可見任務依[顯示順序](#s46)儲存為 `quya-generation-history-compact.json`。相同可見快照的 UTF-8 位元組與「複製精簡 JSON」完全一致。檔案使用零縮排的 `historyJSON`，沒有 BOM 或結尾換行，下載不會寫入剪貼簿。
+
+**Compact JSON download started** shows the number of visible jobs. An empty history shows “No history to download.” Filters with no matches show “No matching jobs to download.” Neither starts a download. If the download fails to start, check browser permissions and try again.
+
+「已开始下载紧凑 JSON」显示可见任务条数。历史为空时提示「没有可下载的生成历史。」筛选后无匹配时提示「没有符合条件的任务可下载。」两种情况均不发起下载。若无法开始下载，请检查浏览器权限后重试。
+
+「已開始下載精簡 JSON」顯示可見任務筆數。歷史為空時提示「沒有可下載的生成歷史。」篩選後沒有符合條件的任務時提示「沒有符合條件的任務可下載。」兩種情況均不啟動下載。若無法開始下載，請檢查瀏覽器權限後重試。
+
+<a id="s65"></a>
+
+### S65 · Copy visible generation history as CSV rows without a header / 复制可见生成历史为无表头 CSV 行 / 複製可見生成歷史為無標頭 CSV 列
+
+Select **Copy CSV rows without header** to copy the visible CSV data rows in [display order](#s46), without the `title,status,provider,model,created_at` header. The search, status, provider, model and creation date filters apply at click time. It reuses the [CSV](#s52) field order, quoting, line-break preservation and formula-prefix protection. Each visible job is one counted row, including when a field contains a line break. The operation never writes a header, prompt or lyrics.
+
+点击「复制无表头 CSV 行」，按点击时的[显示顺序](#s46)复制可见任务的 CSV 数据行，不包含 `title,status,provider,model,created_at` 表头。搜索、状态、供应商、模型和创建日期筛选均适用。它复用[CSV](#s52)的字段顺序、转义、换行保留和公式前缀防护。每条可见任务计一行，即使字段包含换行也只计一条。操作不会写入表头、提示词或歌词。
+
+點選「複製無標頭 CSV 行」，依點選當下的[顯示順序](#s46)複製可見任務的 CSV 資料列，不包含 `title,status,provider,model,created_at` 標頭。搜尋、狀態、供應商、模型和建立日期篩選均適用。它沿用[CSV](#s52)的欄位順序、跳脫、換行保留和公式前綴防護。每筆可見任務計為一列，即使欄位包含換行也只計一筆。操作不會寫入標頭、提示詞或歌詞。
+
+**CSV rows copied** shows the number of visible jobs after the clipboard write succeeds. An empty history shows “No history to copy. Clipboard unchanged.” Filters with no matches show “No matching jobs to copy. Clipboard unchanged.” Both leave the clipboard untouched. If copying fails, check clipboard access and try again.
+
+「已复制 CSV 行」在写入成功后显示可见任务条数。历史为空时提示「没有可复制的生成历史，剪贴板未更改。」筛选后无匹配时提示「没有符合条件的任务可复制，剪贴板未更改。」两种情况均不写入剪贴板。若复制失败，请检查剪贴板权限后重试。
+
+「已複製 CSV 行」在寫入成功後顯示可見任務筆數。歷史為空時提示「沒有可複製的生成歷史，剪貼簿未變更。」篩選後無匹配時提示「沒有符合條件的任務可複製，剪貼簿未變更。」兩種情況均不寫入剪貼簿。若複製失敗，請檢查剪貼簿權限後重試。
+
+
+<a id="s66"></a>
+
+### S66 · Traditional Chinese version tree interface / 版本树繁体中文界面 / 版本樹繁體中文介面
+
+The existing **Version tree** defaults to English and now exposes **English**, **简体中文** and **繁體中文** in its toolbar. The selected language covers the tree title, filters, sorting, statuses, provider mode, ratings, release actions and version metadata. Traditional Chinese uses the `zh-Hant` local time format. Switching language is local to the tree, preserves the confirmed rows and current filter, and does not issue another version-tree request. Existing search and tag controls keep their own language selector.
+
+现有「版本树」默认英文，工具栏现在提供「English」「简体中文」和「繁體中文」。所选语言会同步版本树标题、筛选、排序、状态、供应商模式、评分、正式版操作和版本元数据。繁体中文使用 `zh-Hant` 本地时间格式。切换语言只作用于当前版本树，会保留已确认的版本行和当前筛选，不会再次请求版本树。现有搜索与标签控件继续使用自己的语言选择器。
+
+現有「版本樹」預設英文，工具列現在提供「English」「简体中文」和「繁體中文」。所選語言會同步版本樹標題、篩選、排序、狀態、供應商模式、評分、正式版操作和版本中繼資料。繁體中文使用 `zh-Hant` 本機時間格式。切換語言只作用於目前版本樹，會保留已確認的版本列和目前篩選，不會再次請求版本樹。現有搜尋與標籤控制項繼續使用自己的語言選擇器。

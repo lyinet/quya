@@ -175,6 +175,19 @@ function lyricPanel(container) {
   return container.findAll('SECTION').find(el => el.getAttribute('class') === 'lyric-diff')
 }
 
+test('version tree switches its core labels to Traditional Chinese without rereading the tree', async t => {
+  const { show, state, container, click } = versions(t)
+  await show()
+  const reads = state.reads
+  assert.match(container.textContent, /Version tree/)
+  await click('Version tree language · 繁體中文')
+  assert.match(container.textContent, /版本樹/)
+  assert.match(container.textContent, /評分由高至低/)
+  assert.match(container.textContent, /模擬供應商/)
+  assert.equal(state.reads, reads)
+  assert.equal(container.findAll('BUTTON').find(button => button.textContent === '版本樹語言 · 繁體中文').getAttribute('aria-pressed'), 'true')
+})
+
 test('S22 HTML escapes unchanged, removed and added lyrics in all three languages', () => {
   const special = `</td><script>"&'</script>`
   const long = '長'.repeat(3900)
