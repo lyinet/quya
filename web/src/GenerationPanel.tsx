@@ -987,16 +987,34 @@ function historyMarkdown(rows: HistoryExportRow[]) {
   }).join('\n\n')
 }
 
+function historySingleLine(value: string) {
+  return value.replace(/\r\n|[\t\r\n]/gu, ' ')
+}
+
+function guardHistoryFormula(value: string) {
+  // CSV quotes alone do not prevent spreadsheets from interpreting formulas.
+  return /^[=+@-]/u.test(value) ? "'" + value : value
+}
+
+function historyMarkdownTableCell(value: string) {
+  const text = guardHistoryFormula(historySingleLine(value))
+  // Keep inline markup literal. A raw </td><td> can split a cell just like an unescaped pipe.
+  return text.replace(/[\\|<>&`*_[\]~]/gu, '\\$&')
+}
+
+function historyMarkdownTable(rows: HistoryExportRow[]) {
+  const line = (cells: readonly string[]) => `| ${cells.join(' | ')} |`
+  const lines = rows.map(row => line(historyColumns.map(name => historyMarkdownTableCell(row[name] ?? ''))))
+  return [line(historyColumns), line(historyColumns.map(() => '---')), ...lines].join('\n')
+}
+
 function historyTSV(rows: HistoryExportRow[]) {
-  const lines = rows.map(row => historyColumns.map(name =>
-    (row[name] ?? '').replace(/\r\n|[\t\r\n]/gu, ' '),
-  ).join('\t'))
+  const lines = rows.map(row => historyColumns.map(name => historySingleLine(row[name] ?? '')).join('\t'))
   return [historyColumns.join('\t'), ...lines].join('\n')
 }
 
 function historyCSVCell(value: string) {
-  // CSV quotes alone do not prevent spreadsheets from interpreting formulas.
-  const text = /^[=+@-]/u.test(value) ? "'" + value : value
+  const text = guardHistoryFormula(value)
   return /[",\r\n]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text
 }
 
@@ -1008,14 +1026,23 @@ function historyCSV(rows: HistoryExportRow[]) {
 const historyCopyFormats = [
   { serialize: historyJSON, label: 'copyJSON', copying: 'copyingJSON', success: 'jsonCopied', failure: 'copyJSONFailed' },
   { serialize: historyMarkdown, label: 'copyMarkdown', copying: 'copyingMarkdown', success: 'markdownCopied', failure: 'copyMarkdownFailed' },
+  {
+    serialize: historyMarkdownTable, label: 'copyMarkdownTable', copying: 'copyingMarkdownTable',
+    success: 'markdownTableCopied', failure: 'copyMarkdownTableFailed', empty: 'copyEmpty', noMatches: 'copyNoMatches',
+  },
   { serialize: historyTSV, label: 'copyTSV', copying: 'copyingTSV', success: 'tsvCopied', failure: 'copyTSVFailed' },
   { serialize: historyCSV, label: 'copyCSV', copying: 'copyingCSV', success: 'csvCopied', failure: 'copyCSVFailed' },
 ] as const
 
-function CopyHistory({ rows, lang, resultsId, format }: {
-  rows: HistoryExportRow[], lang: GenerationHistoryLanguage, resultsId: string, format: typeof historyCopyFormats[number]
+type HistoryExportProps = {
+  rows: HistoryExportRow[], hasHistory: boolean, lang: GenerationHistoryLanguage, resultsId: string
+}
+
+function CopyHistory({ rows, hasHistory, lang, resultsId, format }: HistoryExportProps & {
+  format: typeof historyCopyFormats[number]
 }) {
   const copy = generationHistoryCopy[lang]
+  const emptyFeedback = 'empty' in format ? copy[hasHistory ? format.noMatches : format.empty] : copy.nothingToCopy
   const { run, busy, clearError, error } = useAction()
   const [copied, setCopied] = useState<number>()
 
@@ -1032,15 +1059,13 @@ function CopyHistory({ rows, lang, resultsId, format }: {
       <button type="button" className="secondary-button" aria-describedby={resultsId}
         disabled={busy} onClick={copyVisible}>{copy[format.label]}</button>
       {error ? <span role="alert" className="form-error">{copy[format.failure]}</span>
-        : <span role="status">{busy ? copy[format.copying] : copied === 0 ? copy.nothingToCopy
+        : <span role="status">{busy ? copy[format.copying] : copied === 0 ? emptyFeedback
           : copied && `${copy[format.success]} · ${copied}`}</span>}
     </div>
   )
 }
 
-function DownloadHistoryCSV({ rows, hasHistory, lang, resultsId }: {
-  rows: HistoryExportRow[], hasHistory: boolean, lang: GenerationHistoryLanguage, resultsId: string
-}) {
+function DownloadHistoryCSV({ rows, hasHistory, lang, resultsId }: HistoryExportProps) {
   const copy = generationHistoryCopy[lang]
   const [result, setResult] = useState<'csvDownloadStarted' | 'downloadCSVFailed' | 'downloadEmpty' | 'downloadNoMatches'>()
 
@@ -1130,6 +1155,7 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
   // Drop pending feedback when the visible export changes, but keep it through
   // polls that return the same rows and export fields.
   const exportRows = visible.map(historyExportRow)
+  const exportProps = { rows: exportRows, hasHistory: history.length > 0, lang, resultsId }
   const exportKey = JSON.stringify([query, filter, date, provider, model, order, !history.length, exportRows])
   return (
     <section className="generation-history" aria-label={copy.title}>
@@ -1203,9 +1229,9 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
           {!visible.length && ' · ' + emptyMessage}
         </p>
         {historyCopyFormats.map(format => (
-          <CopyHistory key={exportKey + format.label} rows={exportRows} lang={lang} resultsId={resultsId} format={format} />
+          <CopyHistory key={exportKey + format.label} {...exportProps} format={format} />
         ))}
-        <DownloadHistoryCSV key={exportKey} rows={exportRows} hasHistory={history.length > 0} lang={lang} resultsId={resultsId} />
+        <DownloadHistoryCSV key={exportKey} {...exportProps} />
       </div>
       {visible.map(({ item, match }) => {
         const ready = positionReady(item, queueVersion)

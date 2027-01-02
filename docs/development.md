@@ -1614,11 +1614,11 @@ Each count shows how many jobs you would see by changing just that choice. For e
 
 每項數字表示只切換該項後可見的任務數。例如，搜尋標題並選取「失敗」和「今天」，即可看到每家供應商今天符合條件的失敗任務數。各日期範圍有重疊。沒有符合的任務時，可選取「全部日期」或點選「清除歷史篩選」。後者同時清除搜尋並保留排序。切換語言保留選擇，切換帳號重設選擇。
 
-The browser converts each RFC 3339 `created_at` to local time. Future dates appear only under **All dates**. An invalid timestamp triggers the history load error and leaves the last confirmed list intact. Filtering sends no requests and leaves polling and bulk actions unchanged. [JSON](#s47), [Markdown](#s49), [TSV](#s50) and [CSV](#s52) copy the visible jobs in [display order](#s46), with the live status and original timestamp. With no visible jobs, the clipboard stays unchanged.
+The browser converts each RFC 3339 `created_at` to local time. Future dates appear only under **All dates**. An invalid timestamp triggers the history load error and leaves the last confirmed list intact. Filtering sends no requests and leaves polling and bulk actions unchanged. [JSON](#s47), [Markdown lists](#s49), [Markdown tables](#s54), [TSV](#s50) and [CSV](#s52) copy the visible jobs in [display order](#s46), with the live status and original timestamp. With no visible jobs, the clipboard stays unchanged.
 
-浏览器将 RFC 3339 格式的 `created_at` 换算为本地时间。未来日期只在「全部日期」中显示。时间无效时，页面提示历史加载失败，保留上次确认的列表。筛选不发请求，不影响轮询和批量操作。[JSON](#s47)、[Markdown](#s49)、[TSV](#s50) 和 [CSV](#s52) 均按[显示顺序](#s46)复制可见任务，保留实时状态和原始时间戳。没有可见任务时，剪贴板保持不变。
+浏览器将 RFC 3339 格式的 `created_at` 换算为本地时间。未来日期只在「全部日期」中显示。时间无效时，页面提示历史加载失败，保留上次确认的列表。筛选不发请求，不影响轮询和批量操作。[JSON](#s47)、[Markdown 清单](#s49)、[Markdown 表格](#s54)、[TSV](#s50) 和 [CSV](#s52) 均按[显示顺序](#s46)复制可见任务，保留实时状态和原始时间戳。没有可见任务时，剪贴板保持不变。
 
-瀏覽器將 RFC 3339 格式的 `created_at` 換算為本機時間。未來日期只會出現在「全部日期」。時間無效時，頁面會提示歷史載入失敗，保留上次確認的清單。篩選不傳送請求，不影響輪詢和批次操作。[JSON](#s47)、[Markdown](#s49)、[TSV](#s50) 和 [CSV](#s52) 均依[顯示順序](#s46)複製可見任務，保留即時狀態和原始時間戳記。沒有可見任務時，剪貼簿維持不變。
+瀏覽器將 RFC 3339 格式的 `created_at` 換算為本機時間。未來日期只會出現在「全部日期」。時間無效時，頁面會提示歷史載入失敗，保留上次確認的清單。篩選不傳送請求，不影響輪詢和批次操作。[JSON](#s47)、[Markdown 清單](#s49)、[Markdown 表格](#s54)、[TSV](#s50) 和 [CSV](#s52) 均依[顯示順序](#s46)複製可見任務，保留即時狀態和原始時間戳記。沒有可見任務時，剪貼簿維持不變。
 
 <a id="s52"></a>
 
@@ -1656,3 +1656,25 @@ Select **Download CSV** beside **Copy CSV** to save `quya-generation-history.csv
 「已开始下载 CSV」显示任务条数，不含表头，字段内有换行的任务也只计一条。可在浏览器的下载列表中查看保存结果。若无法开始下载，请检查浏览器权限后重试。历史为空和没有符合条件的任务时，页面会分别提示，均不生成文件。
 
 「已開始下載 CSV」顯示任務筆數，不含標頭，欄位內有換行的任務也只計一筆。可在瀏覽器的下載清單中查看儲存結果。若無法開始下載，請檢查瀏覽器權限後重試。歷史為空和沒有符合條件的任務時，頁面會分別提示，均不產生檔案。
+
+<a id="s54"></a>
+
+### S54 · Copy visible generation history as a Markdown table / 复制可见生成历史为 Markdown 表格 / 複製可見生成歷史為 Markdown 表格
+
+Select **Copy Markdown table** beside [**Copy Markdown**](#s49) to copy the jobs matching the search, status, provider, model and [creation date](#s51) at click time. Rows follow the [display order](#s46). The five columns match [CSV](#s52) and [TSV](#s50), including the live status and original timestamp with its precision and offset. Missing values leave blank cells. Prompts and lyrics stay out of the table.
+
+点击[「复制 Markdown」](#s49)旁的「复制 Markdown 表格」，按[显示顺序](#s46)复制点击时符合搜索、状态、供应商、模型和[创建日期](#s51)条件的任务。五列与 [CSV](#s52) 和 [TSV](#s50) 一致，保留实时状态和原始时间戳的精度及时区偏移。缺失值留空，提示词和歌词不会复制。
+
+點選[「複製 Markdown」](#s49)旁的「複製 Markdown 表格」，依[顯示順序](#s46)複製點選當下符合搜尋、狀態、供應商、模型和[建立日期](#s51)條件的任務。五個欄位與 [CSV](#s52) 和 [TSV](#s50) 一致，保留即時狀態和原始時間戳記的精度與時區偏移。缺少的值留空，提示詞和歌詞不會複製。
+
+```markdown
+| title | status | provider | model | created_at |
+| --- | --- | --- | --- | --- |
+| 星\|月 Live | running | mock | '@mix | 2026-12-31T20:00:00.123456+02:00 |
+```
+
+Each tab or line break (CRLF, CR or LF) becomes one space. A leading `=`, `+`, `-` or `@` gets an apostrophe, as in CSV. Backslashes and pipes become `\\` and `\|`. HTML tags, character references and inline Markdown are escaped so text such as `</td><td>` stays in one cell. Each job occupies one line. The copied count excludes the header and separator. An empty history and no matches have separate messages. Neither writes to the clipboard, even for the header. If copying fails, check clipboard access and try again.
+
+每个制表符或换行（CRLF、CR 或 LF）替换为一个空格。与 CSV 一样，以 `=`、`+`、`-` 或 `@` 开头的值会加上前导单引号。反斜杠和竖线分别转义为 `\\` 和 `\|`。HTML 标签、字符引用和行内 Markdown 标记也会转义，确保 `</td><td>` 这样的文本留在同一单元格内。每条任务占一行，复制条数不含表头和分隔行。历史为空和筛选后无匹配时分别提示，均不写入剪贴板，连表头也不会复制。若复制失败，请检查剪贴板权限后重试。
+
+每個定位字元或換行（CRLF、CR 或 LF）替換為一個空格。與 CSV 一樣，以 `=`、`+`、`-` 或 `@` 開頭的值會加上前導單引號。反斜線和豎線分別跳脫為 `\\` 和 `\|`。HTML 標籤、字元參照和行內 Markdown 標記也會跳脫，確保 `</td><td>` 這類文字留在同一儲存格內。每筆任務占一列，複製筆數不含標頭和分隔列。歷史為空和篩選後沒有符合的任務時分別提示，均不寫入剪貼簿，連標頭也不會複製。若複製失敗，請檢查剪貼簿權限後重試。
