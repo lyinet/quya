@@ -991,6 +991,13 @@ function historySingleLine(value: string) {
   return value.replace(/\r\n|[\t\r\n]/gu, ' ')
 }
 
+function historyPlainText(rows: HistoryExportRow[]) {
+  return rows.map(row => historyColumns.map(name => {
+    const text = historySingleLine(row[name] || '—').replace(/[\v\f\u0085\u2028\u2029]/gu, ' ')
+    return `${name}: ${text}`
+  }).join(' · ')).join('\n')
+}
+
 function guardHistoryFormula(value: string) {
   // CSV quotes alone do not prevent spreadsheets from interpreting formulas.
   return /^[=+@-]/u.test(value) ? "'" + value : value
@@ -1025,6 +1032,10 @@ function historyCSV(rows: HistoryExportRow[]) {
 
 const historyCopyFormats = [
   { serialize: historyJSON, label: 'copyJSON', copying: 'copyingJSON', success: 'jsonCopied', failure: 'copyJSONFailed' },
+  {
+    serialize: historyPlainText, label: 'copyPlainText', copying: 'copyingPlainText',
+    success: 'plainTextCopied', failure: 'copyPlainTextFailed', empty: 'copyEmpty', noMatches: 'copyNoMatches',
+  },
   { serialize: historyMarkdown, label: 'copyMarkdown', copying: 'copyingMarkdown', success: 'markdownCopied', failure: 'copyMarkdownFailed' },
   {
     serialize: historyMarkdownTable, label: 'copyMarkdownTable', copying: 'copyingMarkdownTable',

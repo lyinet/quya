@@ -519,6 +519,13 @@ test('queue hints are one-based, localized, and hidden for invalid or stale data
   }
 })
 
+test('history plain text defaults to English and resolves both Chinese locale tags', () => {
+  assert.equal(generationHistoryCopy[generationLanguage('')].copyPlainText, 'Copy plain text')
+  for (const [tag, label] of [['en', 'Copy plain text'], ['zh-CN', '复制纯文本'], ['zh-TW', '複製純文字']]) {
+    assert.equal(generationHistoryCopy[generationLanguage(tag)].copyPlainText, label)
+  }
+})
+
 test('history downloads use English by default and resolve both Chinese locale tags', () => {
   assert.equal(generationHistoryCopy[generationLanguage('')].downloadJSON, 'Download JSON')
   assert.equal(generationHistoryCopy[generationLanguage('')].downloadMarkdown, 'Download Markdown')

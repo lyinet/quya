@@ -1760,3 +1760,30 @@ UTF-8 檔案內容與[複製 Markdown](#s49)逐位元組一致，不加入 BOM �
 「已开始下载 Markdown」显示任务条数。历史为空时提示「没有可下载的生成历史。」筛选后无匹配时提示「没有符合条件的任务可下载。」两种情况均不生成文件，也不会改写剪贴板。若无法开始下载，请检查浏览器权限后重试。
 
 「已開始下載 Markdown」顯示任務筆數。歷史為空時提示「沒有可下載的生成歷史。」篩選後沒有符合條件的任務時提示「沒有符合條件的任務可下載。」兩種情況均不產生檔案，也不會變更剪貼簿。若無法開始下載，請檢查瀏覽器權限後重試。
+
+<a id="s59"></a>
+
+### S59 · Copy visible generation history as a plain text list / 复制可见生成历史为纯文本列表 / 複製可見生成歷史為純文字清單
+
+Select **Copy plain text** to copy one line per visible job in [display order](#s46). The search, status, provider, model and [creation date](#s51) filters apply at click time. The list uses the same fields as [Copy JSON](#s47), including the live status and original timestamp. Prompts and lyrics stay out of the list even when a prompt matches the search.
+
+点击「复制纯文本」，按[显示顺序](#s46)复制点击时符合搜索、状态、供应商、模型和[创建日期](#s51)条件的任务，每条一行。列表沿用[复制 JSON](#s47) 的字段，保留实时状态和原始时间戳。即使搜索命中提示词，也不会复制提示词或歌词。
+
+點選「複製純文字」，依[顯示順序](#s46)複製點選當下符合搜尋、狀態、供應商、模型和[建立日期](#s51)條件的任務，每筆一行。清單沿用[複製 JSON](#s47) 的欄位，保留即時狀態和原始時間戳記。即使搜尋符合提示詞，也不會複製提示詞或歌詞。
+
+```text
+title: A [Moon] · status: running · provider: alpha · model: Slate · created_at: 2027-01-01T12:00:00.000006+02:00
+title: — · status: failed · provider: — · model: — · created_at: 2026-12-31T20:00:00Z
+```
+
+All languages use the five labels above. Missing values appear as `—`. Tabs and line breaks become spaces. Punctuation stays literal. A single LF separates jobs, with no header or trailing newline.
+
+三种语言均使用上例的五个字段名。缺失值显示为 `—`，制表符和换行替换为空格，标点原样保留。任务之间用一个 LF 分隔，无表头，末尾不加换行。
+
+三種語言均使用上例的五個欄位名稱。缺少的值顯示為 `—`，定位字元和換行替換為空格，標點原樣保留。任務之間以一個 LF 分隔，沒有表頭，結尾不加換行。
+
+**Plain text copied** shows the job count. An empty history shows “No history to copy. Clipboard unchanged.” Filters with no matches show “No matching jobs to copy. Clipboard unchanged.” Both skip the clipboard write. If copying fails, check clipboard access and try again.
+
+「已复制纯文本」显示任务条数。历史为空时提示「没有可复制的生成历史，剪贴板未更改。」筛选后无匹配时提示「没有符合条件的任务可复制，剪贴板未更改。」两种情况均不写入剪贴板。复制失败时，请检查剪贴板权限后重试。
+
+「已複製純文字」顯示任務筆數。歷史為空時提示「沒有可複製的生成歷史，剪貼簿未變更。」篩選後沒有符合條件的任務時提示「沒有符合條件的任務可複製，剪貼簿未變更。」兩種情況均不寫入剪貼簿。複製失敗時，請檢查剪貼簿權限後重試。

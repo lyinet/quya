@@ -637,6 +637,130 @@ test('history JSON copies only visible fields in screen order after search, stat
   assert.deepEqual(state.posts, [])
 })
 
+test('history plain text uses live status, all five filters and each display order', async t => {
+  const { clipboard, texts } = historyClipboard(t)
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2027-01-03T12:00:00Z') })
+  const params = { title: 'Moon', provider: 'alpha', model: 'Slate' }
+  const rows = [
+    { ...job('current', 'queued', draft.revision), params: { ...params, title: 'J *Moon*', route_model: 'Slate', model: 'ignored' } },
+    { ...job('z', 'running', 7), params: { ...params, title: 'Z 🎶', prompt: 'Moon only in prompt' } },
+    { ...job('a', 'running', 6), params: { ...params, title: ' ', direction: { title: 'A [Moon]' } } },
+    { ...job('search', 'running', 5), params: { ...params, title: 'Sun' } },
+    { ...job('status', 'failed', 4), params },
+    { ...job('provider', 'running', 3), params: { ...params, provider: 'beta' } },
+    { ...job('model', 'running', 8), params: { ...params, model: 'Lake' } },
+    { ...job('date', 'running', 1), params, created_at: '2026-12-01T12:00:00Z' },
+  ].map((row, index) => row.id === 'date' ? row : { ...row, created_at: `2027-01-01T12:00:00.00000${8 - index}+02:00` })
+  const { render, state, container, click, button } = setup(t, rows)
+  await render()
+  const label = 'Copy plain text'
+  assert.equal(button(label).getAttribute('type'), 'button')
+  assert.equal(button(label).getAttribute('aria-describedby'), historySearch(container).getAttribute('aria-describedby'))
+  const queued = clipboard.pending = Promise.withResolvers()
+  await click(label)
+  assert.match(texts[0], /^title: J \*Moon\* · status: queued/u)
+  await act(async () => state.streams.at(-1).send({ job_id: 'current', status: 'running', attempts: 2 }))
+  await act(async () => queued.resolve())
+  clipboard.pending = undefined
+  assert.equal(historyExportFeedback(button, label).textContent, '')
+  const reads = [state.historyReads, state.accountReads]
+  await searchHistory(container, ' mOoN ')
+  await click('Last 7 days (6)')
+  await click('Generating (5)')
+  await chooseHistory(container, 'Provider', 'alpha')
+  await chooseHistory(container, 'Model', 'Slate')
+  assert.equal(historyResults(container), 'Matching jobs · 3 / 8')
+  const lines = {
+    2: 'title: J *Moon* · status: running · provider: alpha · model: Slate · created_at: 2027-01-01T12:00:00.000008+02:00',
+    7: 'title: Z 🎶 · status: running · provider: alpha · model: Slate · created_at: 2027-01-01T12:00:00.000007+02:00',
+    6: 'title: A [Moon] · status: running · provider: alpha · model: Slate · created_at: 2027-01-01T12:00:00.000006+02:00',
+  }
+  for (const [order, revisions] of [['Newest first', [2, 7, 6]], ['Oldest first', [6, 7, 2]], ['Title A–Z', [6, 2, 7]]]) {
+    await click(order)
+    assert.deepEqual(historyRevisions(container), revisions)
+    assert.equal(historyExportFeedback(button, label).textContent, '')
+    await click(label)
+    assert.equal(texts.at(-1), revisions.map(revision => lines[revision]).join('\n'))
+    assert.equal(historyExportFeedback(button, label).textContent, 'Plain text copied · 3')
+  }
+  assert.equal(texts.length, 4)
+  assert.deepEqual([state.historyReads, state.accountReads], reads)
+  assert.deepEqual(state.posts, [])
+})
+
+test('history plain text keeps identical UTF-8 bytes and one line per job in all languages', async t => {
+  const { texts } = historyClipboard(t)
+  const rows = [
+    { ...job('literal', 'failed'), params: { title: '  +曲芽\tA\r\nB\rC\nD\u2028E\u2029F\vG\fH\u0085🎵  ',
+      provider: 'a|b\tc', route_model: 'x\\y\n"z"', prompt: 'hidden prompt', lyrics: 'hidden lyrics' } },
+    { ...job('empty', 'failed'), mock: false, params: {} },
+  ]
+  const { render, click, button, language } = setup(t, rows, { noPreview: true })
+  const encoder = new globalThis.TextEncoder()
+  const expected = encoder.encode(
+    'title: +曲芽 A B C D E F G H 🎵 · status: failed · provider: a|b c · model: x\\y "z" · created_at: 2026-12-31T20:00:00Z\n' +
+    'title: — · status: failed · provider: — · model: — · created_at: 2026-12-31T20:00:00Z',
+  )
+  await render()
+  for (const [lang, label, success] of [
+    ['en', 'Copy plain text', 'Plain text copied · 2'],
+    ['zh', '复制纯文本', '已复制纯文本 · 2'],
+    ['zh-TW', '複製純文字', '已複製純文字 · 2'],
+  ]) {
+    await language(lang)
+    const count = texts.length
+    await click(label)
+    assert.equal(texts.length, count + 1)
+    assert.deepEqual(encoder.encode(texts.at(-1)), expected)
+    assert.equal(historyExportFeedback(button, label).textContent, success)
+  }
+})
+
+const historyCopyEmptyFeedback = {
+  en: { empty: 'No history to copy. Clipboard unchanged.', noMatches: 'No matching jobs to copy. Clipboard unchanged.' },
+  zh: { empty: '没有可复制的生成历史，剪贴板未更改。', noMatches: '没有符合条件的任务可复制，剪贴板未更改。' },
+  'zh-TW': { empty: '沒有可複製的生成歷史，剪貼簿未變更。', noMatches: '沒有符合條件的任務可複製，剪貼簿未變更。' },
+}
+
+test('history plain text distinguishes empty history and no matches, then retries in all languages', t =>
+  checkHistoryCopyFeedback(t, 'plain text', 'title: — · status: failed · provider: mock · model: — · created_at: 2026-12-31T20:00:00Z', {
+    zhSuffix: '纯文本', twSuffix: '純文字', emptyFeedback: historyCopyEmptyFeedback,
+  }))
+
+test('history plain text switches empty feedback during a pending copy without changing the query', async t => {
+  const { clipboard, texts } = historyClipboard(t)
+  const { render, state, container, language, button, click } = setup(t, [job('one', 'failed')], { noPreview: true })
+  const labels = [['en', 'Copy plain text'], ['zh', '复制纯文本'], ['zh-TW', '複製純文字']]
+  const feedback = label => historyExportFeedback(button, label).textContent
+  await render()
+  clipboard.pending = Promise.withResolvers()
+  await click('Copy plain text')
+  assert.equal(feedback('Copy plain text'), 'Copying plain text…')
+  assert.equal(texts.length, 1)
+
+  await searchHistory(container, 'absent')
+  for (const [lang, label] of labels) {
+    await language(lang)
+    await click(label)
+    assert.equal(feedback(label), historyCopyEmptyFeedback[lang].noMatches)
+  }
+  assert.equal(texts.length, 1)
+
+  // Both views have zero visible rows. Only the underlying history changes.
+  state.rows = []
+  await act(async () => globalThis.document.emit('visibilitychange'))
+  assert.equal(historySearch(container).value, 'absent')
+  assert.equal(feedback('複製純文字'), '')
+  for (const [lang, label] of labels) {
+    await language(lang)
+    await click(label)
+    assert.equal(feedback(label), historyCopyEmptyFeedback[lang].empty)
+  }
+  await act(async () => clipboard.pending.reject(new Error('Synthetic late denial')))
+  assert.equal(feedback('複製純文字'), historyCopyEmptyFeedback['zh-TW'].empty)
+  assert.equal(texts.length, 1)
+})
+
 test('history Markdown copies the live visible projection as an escaped list in sorted order', async t => {
   const { texts } = historyClipboard(t)
   const rows = [
@@ -777,10 +901,8 @@ test('history Markdown table keeps inline HTML and Markdown in their cells and c
 })
 
 test('history Markdown table distinguishes empty history and no matches, then retries in all languages', t =>
-  checkHistoryCopyFeedback(t, 'Markdown table', historyMarkdownTableHeader + '\n', 'Markdown 表格', {
-    en: { empty: 'No history to copy. Clipboard unchanged.', noMatches: 'No matching jobs to copy. Clipboard unchanged.' },
-    zh: { empty: '没有可复制的生成历史，剪贴板未更改。', noMatches: '没有符合条件的任务可复制，剪贴板未更改。' },
-    'zh-TW': { empty: '沒有可複製的生成歷史，剪貼簿未變更。', noMatches: '沒有符合條件的任務可複製，剪貼簿未變更。' },
+  checkHistoryCopyFeedback(t, 'Markdown table', historyMarkdownTableHeader + '\n', {
+    zhSuffix: ' Markdown 表格', emptyFeedback: historyCopyEmptyFeedback,
   }))
 
 const historyTSVHeader = 'title\tstatus\tprovider\tmodel\tcreated_at'
@@ -1277,16 +1399,19 @@ for (const [format, header] of [['TSV', historyTSVHeader + '\n'], ['CSV', histor
     t => checkHistoryCopyFeedback(t, format, header))
 }
 
-async function checkHistoryCopyFeedback(t, format, header, chineseFormat = format, emptyFeedback = {}) {
+async function checkHistoryCopyFeedback(t, format, header, {
+  zhSuffix = ' ' + format, twSuffix = zhSuffix, emptyFeedback = {},
+} = {}) {
   const { clipboard, texts } = historyClipboard(t)
   const { render, state, container, language, button, click } = setup(t, [], { noPreview: true })
+  const name = format[0].toUpperCase() + format.slice(1)
   const labels = [
     ['en', `Copy ${format}`, 'No saved generations for this song yet.', 'No jobs match your search.',
-      'Nothing to copy. Clipboard unchanged.', `Copying ${format}…`, `Could not copy ${format}. Check clipboard access and try again.`, `${format} copied · 1`],
-    ['zh', `复制 ${chineseFormat}`, '这首歌还没有保存的生成任务。', '没有匹配搜索词的任务。',
-      '没有可复制的记录，剪贴板未更改。', `正在复制 ${chineseFormat}…`, `无法复制 ${chineseFormat}，请检查剪贴板权限后重试。`, `已复制 ${chineseFormat} · 1`],
-    ['zh-TW', `複製 ${chineseFormat}`, '這首歌還沒有保存的生成任務。', '沒有符合搜尋詞的任務。',
-      '沒有可複製的紀錄，剪貼簿未變更。', `正在複製 ${chineseFormat}…`, `無法複製 ${chineseFormat}，請檢查剪貼簿權限後重試。`, `已複製 ${chineseFormat} · 1`],
+      'Nothing to copy. Clipboard unchanged.', `Copying ${format}…`, `Could not copy ${format}. Check clipboard access and try again.`, `${name} copied · 1`],
+    ['zh', `复制${zhSuffix}`, '这首歌还没有保存的生成任务。', '没有匹配搜索词的任务。',
+      '没有可复制的记录，剪贴板未更改。', `正在复制${zhSuffix}…`, `无法复制${zhSuffix}，请检查剪贴板权限后重试。`, `已复制${zhSuffix} · 1`],
+    ['zh-TW', `複製${twSuffix}`, '這首歌還沒有保存的生成任務。', '沒有符合搜尋詞的任務。',
+      '沒有可複製的紀錄，剪貼簿未變更。', `正在複製${twSuffix}…`, `無法複製${twSuffix}，請檢查剪貼簿權限後重試。`, `已複製${twSuffix} · 1`],
   ]
   const feedback = label => historyExportFeedback(button, label).textContent
   await render()
@@ -1323,6 +1448,7 @@ async function checkHistoryCopyFeedback(t, format, header, chineseFormat = forma
     clipboard.pending = undefined
     await click(label)
     assert.equal(feedback(label), success)
+    assert.equal(texts.length, count + 2)
   }
   assert.equal(texts.length, 6)
   assert.ok(texts.every(text => text.startsWith(header)))
