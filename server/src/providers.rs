@@ -153,13 +153,20 @@ pub(crate) fn preview_request(
         source_revision: i32,
         direction: crate::producers::Direction,
         sections: Vec<crate::drafts::LyricSection>,
+        arrangement: Option<Vec<Option<crate::drafts::SectionArrangement>>>,
     }
 
     let data: Snapshot = serde_json::from_str(snapshot).map_err(|_| ProviderError::InvalidInput)?;
     if data.provider != "mock"
         || data.source_revision < 1
         || !(1..=32).contains(&data.sections.len())
-        || data.sections.iter().any(|s| !s.valid())
+        || data
+            .sections
+            .iter()
+            .any(|s| !s.valid() || s.energy_plan.is_some() || s.arrangement.is_some())
+        || data.arrangement.as_ref().is_some_and(|values| {
+            values.len() != data.sections.len() || values.iter().flatten().any(|a| !a.valid())
+        })
     {
         return Err(ProviderError::InvalidInput);
     }
@@ -168,15 +175,18 @@ pub(crate) fn preview_request(
     if data.simulate_failure {
         return Err(ProviderError::SimulatedFailure);
     }
+    let mut prompt = serde_json::json!({
+        "direction": data.direction,
+        "sections": data.sections,
+    });
+    if let Some(arrangement) = data.arrangement {
+        prompt["arrangement"] = serde_json::json!(arrangement);
+    }
     let request = MusicRequest {
         idempotency_key: id.to_string(),
         revision: data.source_revision,
         model: MOCK_MUSIC_MODEL.into(),
-        prompt: serde_json::json!({
-            "direction": data.direction,
-            "sections": data.sections,
-        })
-        .to_string(),
+        prompt: prompt.to_string(),
     };
     Ok((request, data.simulate_recovery))
 }

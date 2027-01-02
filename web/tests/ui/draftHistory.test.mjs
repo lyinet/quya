@@ -322,6 +322,25 @@ test('draft merge refuses mismatched receipts and reports a stale write without 
   assert.equal(snapshots.length, 3)
 })
 
+test('section energy differences show the planned and applied points in branch comparisons', async t => {
+  const energy_plan = { level: 3, density: 'medium' }
+  const arrangement = { level: 2, density: 'sparse', cue: 'space' }
+  const changed = { ...first, revision: 2, sections: [{ ...first.sections[0], energy_plan, arrangement }] }
+  const { render, click, choose, table, log } = fixture(t, [first, changed, third])
+  await render()
+  await click('Draft branches')
+  await choose('Second version', 2)
+  await click('Compare drafts')
+  assert.equal(table('Lyrics'), undefined)
+  assert.deepEqual(table('Section energy').findAll('TD').map(el => el.textContent),
+    ['—', 'Plan · 3/5 · Medium · Generation settings · 2/5 · Sparse · Let notes ring between phrases.'])
+  await choose('Draft history language', 'zh')
+  assert.match(table('段落能量编排').textContent, /计划.*适中.*生成参数.*稀疏/)
+  await choose('草稿历史语言', 'zh-TW')
+  assert.match(table('段落能量編排').textContent, /計畫.*適中.*產生參數.*稀疏/)
+  assert.deepEqual(log, [])
+})
+
 test('draft branches compare two noncurrent snapshots in either direction and localize the result', async t => {
   const { render, click, choose, table, button, log } = fixture(t)
   await render()

@@ -1,5 +1,5 @@
 import { alignSections, meters, type AlignedLine, type LyricAlignment } from './alignment'
-import { validSections, type Section } from './drafts'
+import { sameEnergy, validSections, type Section } from './drafts'
 import { diffItems, sideBySide } from './lyricDiff'
 import { sameMelody, validMelody, type MelodyNote } from './melody'
 
@@ -42,7 +42,7 @@ export function mergeRows(a: DraftSnapshot, b: DraftSnapshot) {
     const left = a.sections[i]
     const right = b.sections[i]
     const conflict = !left || !right || left.kind !== right.kind || left.text !== right.text ||
-      (left.chords ?? []).join() !== (right.chords ?? []).join()
+      (left.chords ?? []).join() !== (right.chords ?? []).join() || !sameEnergy(left, right)
     return { left, right, conflict }
   })
   const x = a.alignment?.settings

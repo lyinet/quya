@@ -98,6 +98,8 @@ pub(super) async fn detail(Session(repo): Session, path: Id) -> Result<Json<Draf
 }
 
 /// Reuse the same client UUID on retries. 首次传 start，重试和编辑均沿用同一草稿 ID。
+/// Save energy_plan for preview. Only arrangement is used for generation.
+/// energy_plan 保存预览，生成只用 arrangement。energy_plan 儲存預覽，產生時只用 arrangement。
 #[utoipa::path(put, path = "/drafts/{id}", params(("id" = Uuid, Path)), request_body = SaveDraft,
     responses((status = 200, body = Draft), (status = 400, body = ErrorResponse),
         (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse),

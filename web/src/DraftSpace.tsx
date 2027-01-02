@@ -3,7 +3,7 @@ import type { FormEvent, RefObject } from 'react'
 import type { AuthSession } from './auth'
 import { Load, RequestError, useAction, useWorkspaceApi } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
-import { destination, draftPayload, validChords, validSections } from './drafts'
+import { destination, draftPayload, sameEnergy, validChords, validEnergy, validSections } from './drafts'
 import type { Draft, DraftRoute, DraftSummary, Section, Source } from './drafts'
 import { sameMelody } from './melody'
 import type { MelodyNote } from './melody'
@@ -102,6 +102,7 @@ function confirmsSave(draftId: string, saved: Draft | undefined, snapshot: Snaps
       const actual = sections[i]
       const received = actual?.chords === undefined ? [] : actual.chords
       return actual?.kind === kind && actual.text === text && validChords(received) &&
+        validEnergy(actual) && sameEnergy(submitted[i], actual) &&
         received.length === chords.length && chords.every((chord, j) => chord === received[j])
     })
   if (result?.id !== draftId || !matches(result.sections) || !Number.isSafeInteger(result.revision)) return false
@@ -286,7 +287,8 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
           saveReplacement={saved && validSections(sections) ? persist : undefined}
           revision={saved?.revision} analysisLanguage={generationLanguage[0]} editNumber={editNumber}
           dirty={dirty} busy={busy} canSave={Boolean(canSave)} error={error}
-          unconfirmed={errorCode === 'draft_unconfirmed'} />
+          unconfirmed={errorCode === 'draft_unconfirmed'}
+          hasArrangement={!!saved?.sections.some(s => s.energy_plan || s.arrangement)} />
       </fieldset>}
       {saved && !draftRemoved && <DraftHistory api={api} draft={saved} dirty={dirty} busy={busy || deleting}
         error={history.error ? history.errorStatus === 409 ? 'stale' : 'unconfirmed' : undefined}

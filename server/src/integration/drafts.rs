@@ -577,6 +577,22 @@ fn draft_routes_require_auth_and_expose_structured_sections() {
         assert_eq!(schemas[name]["properties"]["melody"]["maxItems"], 512);
     }
     assert_eq!(schemas["MelodyNote"]["properties"]["pitch"]["maximum"], 127);
+    for (key, model) in [
+        ("energy_plan", "EnergyPlan"),
+        ("arrangement", "SectionArrangement"),
+    ] {
+        assert!(schemas["LyricSection"]["properties"][key].is_object());
+        assert_eq!(schemas[model]["properties"]["level"]["minimum"], 1);
+        assert_eq!(schemas[model]["properties"]["level"]["maximum"], 5);
+    }
+    assert_eq!(
+        schemas["InstrumentDensity"]["enum"],
+        json!(["sparse", "medium", "dense"])
+    );
+    assert_eq!(
+        schemas["ArrangementCue"]["enum"].as_array().unwrap().len(),
+        8
+    );
     assert_eq!(
         schemas["LyricSection"]["properties"]["chords"]["maxItems"],
         64

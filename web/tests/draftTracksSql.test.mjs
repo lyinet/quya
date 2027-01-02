@@ -45,11 +45,11 @@ function fixture(t) {
   return {
     db,
     readDraft: (id = 'draft', owner = 'owner') => detail.get({ $1: owner, $2: id }),
-    create: (melody, alignment = null) => insert.get({
-      $1: 'version', $2: 'draft', $3: sections, $4: JSON.stringify(melody), $5: alignment,
+    create: (melody, alignment = null, content = sections) => insert.get({
+      $1: 'version', $2: 'draft', $3: content, $4: JSON.stringify(melody), $5: alignment,
     }),
-    edit: (melody, alignment = null) => update.run({
-      $1: 'version', $2: sections, $3: JSON.stringify(melody), $4: alignment,
+    edit: (melody, alignment = null, content = sections) => update.run({
+      $1: 'version', $2: content, $3: JSON.stringify(melody), $4: alignment,
     }),
   }
 }
@@ -93,6 +93,29 @@ function historyFixture(t) {
   })
   return { db, readDraft, create, edit, lookup, list, byOwner, snapshot, save, apply }
 }
+
+test('section energy SQL keeps independent plans and generation settings across saves and checkouts', t => {
+  const { readDraft, create, edit, snapshot, save, apply } = historyFixture(t)
+  const section = { kind: 'verse', text: 'Fixture', chords: ['C'], energy_plan: { level: 1, density: 'sparse' } }
+  const planned = JSON.stringify([section])
+  const melody = [{ pitch: 64, start: 4, end: 8 }]
+  create(melody, null, planned)
+  save(null)
+  assert.equal(readDraft().sections, planned)
+  const applied = JSON.stringify([{ ...section, energy_plan: { level: 4, density: 'medium' },
+    arrangement: { ...section.energy_plan, cue: 'space' } }])
+  edit(melody, null, applied)
+  save(1)
+  assert.equal(readDraft().sections, applied)
+  assert.equal(snapshot(1).sections, planned)
+  assert.equal(snapshot(2).sections, applied)
+  assert.equal(readDraft('draft', 'guest'), undefined)
+  apply(2, 1, snapshot(1))
+  assert.equal(readDraft().sections, planned)
+  apply(3, 2, snapshot(2))
+  assert.equal(readDraft().sections, applied)
+  assert.deepEqual(JSON.parse(readDraft().melody), melody)
+})
 
 test('draft merge SQL records both parents, keeps both branches and rejects missing or invalid parents', t => {
   const { db, readDraft, create, list, byOwner, snapshot, save, apply } = historyFixture(t)

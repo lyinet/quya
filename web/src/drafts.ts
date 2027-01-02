@@ -25,10 +25,37 @@ export const kinds = {
   outro: ['Outro', '尾声', '尾聲'],
 } as const
 
+export const energyLevels = [1, 2, 3, 4, 5] as const
+export const densities = ['sparse', 'medium', 'dense'] as const
+export const arrangementCues = ['space', 'pulse', 'drive', 'build', 'lift', 'drop', 'layer', 'thin'] as const
+export type EnergyPlan = { level: typeof energyLevels[number], density: typeof densities[number] }
+export type SectionArrangement = EnergyPlan & { cue: typeof arrangementCues[number] }
+
 export interface Section {
   kind: keyof typeof kinds
   text: string
   chords?: string[]
+  energy_plan?: EnergyPlan
+  arrangement?: SectionArrangement
+}
+
+function validPoint(point: EnergyPlan, fields: number) {
+  return !!point && Object.keys(point).length === fields &&
+    energyLevels.includes(point.level) && densities.includes(point.density)
+}
+
+export function validEnergy({ energy_plan: plan, arrangement }: Section) {
+  return (plan === undefined || validPoint(plan, 2)) &&
+    (arrangement === undefined || (validPoint(arrangement, 3) && arrangementCues.includes(arrangement.cue)))
+}
+
+export function sameArrangement(a?: SectionArrangement, b?: SectionArrangement) {
+  return a?.level === b?.level && a?.density === b?.density && a?.cue === b?.cue
+}
+
+export function sameEnergy(a: Section, b: Section) {
+  return a.energy_plan?.level === b.energy_plan?.level && a.energy_plan?.density === b.energy_plan?.density &&
+    sameArrangement(a.arrangement, b.arrangement)
 }
 
 export const chordLimit = 64
@@ -60,10 +87,15 @@ function pitchClass(note: string) {
   return (sharps.indexOf(note[0]) + offset + 12) % 12
 }
 
-export function chordTones(chord: string) {
+export function chordParts(chord: string) {
   const parts = parseChord(chord)
   if (!parts) throw new RangeError('Invalid chord')
   const [, root, quality, bass] = parts
+  return { root, quality, bass, bassPitch: pitchClass(bass ?? root) }
+}
+
+export function chordTones(chord: string) {
+  const { root, quality, bass } = chordParts(chord)
   const tones = new Set(qualities[quality].map(n => (n + pitchClass(root)) % 12))
   if (bass) tones.add(pitchClass(bass))
   return tones
@@ -134,9 +166,11 @@ export interface Draft extends DraftSummary, Source {
 export const sectionLimit = 32
 
 export function validSections(sections: Section[]) {
-  return sections.length > 0 && sections.length <= sectionLimit && sections.every(({ kind, text, chords }) =>
-    Object.hasOwn(kinds, kind) && !!text.trim() && !text.includes('\0') && [...text].length <= 4000 &&
-    (chords === undefined || validChords(chords)))
+  return sections.length > 0 && sections.length <= sectionLimit && sections.every(section => {
+    const { kind, text, chords } = section
+    return Object.hasOwn(kinds, kind) && !!text.trim() && !text.includes('\0') && [...text].length <= 4000 &&
+      (chords === undefined || validChords(chords)) && validEnergy(section)
+  })
 }
 
 export function nextSection(sections: Section[]): Section {

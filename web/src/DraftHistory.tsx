@@ -12,6 +12,7 @@ import {
 } from './generations'
 import { Locale } from './locale'
 import { pitchName, type MelodyNote } from './melody'
+import { energySummary, sectionEnergyCopy } from './sectionEnergyCopy'
 import { Load, type RequestApi } from './WorkspaceApi'
 import './draftHistory.css'
 
@@ -52,6 +53,13 @@ function Changes({ a, b, lang }: { a: DraftSnapshot, b: DraftSnapshot, lang: Lan
     [c.melody, diff.melody.map(row => format(row, c.note, note))],
     [c.alignment, [...diff.settings.map(basic), ...diff.lines.map(row => format(row, c.line, line))]],
   ]
+  const energy: string[][] = []
+  for (let i = 0; i < Math.max(a.sections.length, b.sections.length); i++) {
+    const left = energySummary(lang, a.sections[i])
+    const right = energySummary(lang, b.sections[i])
+    if (left !== right) energy.push([c.section + ' ' + (i + 1), left || '—', right || '—'])
+  }
+  if (energy.length) groups.push([sectionEnergyCopy[lang].title, energy])
   return <div className="draft-differences">
     {groups.map(([name, rows]) => <section key={name}>
       <h3>{name} · {rows.length}</h3>

@@ -4,6 +4,8 @@ import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { alignmentCopy } from '../src/alignmentCopy.ts'
 import { chordFitCopy } from '../src/chordFitCopy.ts'
+import { chordVariantCopy } from '../src/chordVariantCopy.ts'
+import { sectionEnergyCopy } from '../src/sectionEnergyCopy.ts'
 import { draftHistoryCopy } from '../src/draftHistoryCopy.ts'
 import { generationHistoryLanguages, generationLanguage } from '../src/generations.ts'
 import { language } from '../src/language.ts'
@@ -49,7 +51,7 @@ async function draftDocs(path) {
   const found = new Map()
   for await (const line of lines) {
     if (line.startsWith('### 4.')) break
-    const id = line.match(/\(docs\/development\.md#(s11[56]|s12[0156])\)/)?.[1]
+    const id = line.match(/\(docs\/development\.md#(s11[56]|s12[0156]|s13[01])\)/)?.[1]
     if (!id) continue
     const lang = path === 'README.en.md' ? 'en' : line.startsWith('**繁體中文**') ? 'zh-Hant' : 'zh'
     const key = lang + '.' + id
@@ -57,6 +59,44 @@ async function draftDocs(path) {
   }
   return found
 }
+
+test('section energy and chord variations match both READMEs and all three developer guide translations', async () => {
+  const lang = generationLanguage(language(null))
+  assert.equal(lang, 'en')
+  assert.equal(sectionEnergyCopy[lang].title, 'Section energy')
+  assert.equal(chordVariantCopy[lang].title, 'Chord variations')
+  const en = await draftDocs('README.en.md')
+  const zh = await draftDocs('README.md')
+  const lines = createInterface({ input: createReadStream(new URL('../../docs/development.md', import.meta.url)) })
+  const guides = new Map()
+  let id
+  for await (const line of lines) {
+    if (line.startsWith('<a id=')) id = line.match(/^<a id="(s13[01])"><\/a>$/)?.[1]
+    if (!id) continue
+    if (line.startsWith('**Targeted checks')) break
+    const label = line.match(/^\*\*(English|简体中文|繁體中文)\*\*/)?.[1]
+    if (!label) continue
+    const key = label + '.' + id
+    guides.set(key, (guides.get(key) ?? '') + line)
+  }
+  for (const [i, locale] of locales.entries()) {
+    const readme = locale === 'en' ? en : zh
+    const languageName = ['English', '简体中文', '繁體中文'][i]
+    const a = sectionEnergyCopy[locale]
+    const b = chordVariantCopy[locale]
+    for (const [anchor, shared, extra, terms] of [
+      ['s130', [a.title, a.level, a.density, a.apply, a.undo], [a.curve, a.sparse, a.medium, a.dense],
+        ['energy_plan', 'arrangement', 'params.arrangement', '1–5']],
+      ['s131', [b.title, b.substitute, b.borrow, b.fit, b.apply, b.undo], [b.seed, b.key, b.generate, b.playCurrent, b.playCandidate],
+        ['chordVariant', 'chordFit', '4294967295', 'Web Audio', '120']],
+    ]) {
+      const entry = readme.get(locale + '.' + anchor)
+      const guide = guides.get(languageName + '.' + anchor)
+      for (const text of [...shared, ...extra]) assert.ok(entry?.includes(text), 'README ' + locale + ' ' + text)
+      for (const text of [...shared, ...terms]) assert.ok(guide?.includes(text), 'Guide ' + locale + ' ' + text)
+    }
+  }
+})
 
 test('the README links reach all six draft guides and use the actual labels in each language', async () => {
   const english = await draftDocs('README.en.md')

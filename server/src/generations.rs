@@ -23,7 +23,7 @@ use crate::{
     channels::ChannelError,
     credits::{self, CreditError, Operation},
     domain::{JobStatus, NewVersion},
-    drafts::Genes,
+    drafts::{Genes, LyricSection},
     project_budget::{self, ProjectBudgetError},
     providers::{MOCK_MUSIC_COST, MOCK_MUSIC_MODEL, MockScenario, PreviewPlan, PreviewRecovery},
     repository::{Channels, Workspace},
@@ -322,7 +322,7 @@ struct Source {
     project_id: Uuid,
     revision: i32,
     params: Value,
-    sections: Value,
+    sections: sqlx::types::Json<Vec<LyricSection>>,
 }
 
 #[derive(FromRow)]
@@ -345,7 +345,22 @@ impl Source {
         name: Option<String>,
     ) -> Value {
         let mut params = self.params;
-        params["sections"] = self.sections;
+        // Only the applied settings belong to the job. Keep empty positions
+        // when a draft gains sections after applying an arrangement.
+        let mut sections = self.sections.0;
+        let arrangement: Vec<_> = sections
+            .iter_mut()
+            .map(|section| {
+                section.energy_plan = None;
+                section.arrangement.take()
+            })
+            .collect();
+        if arrangement.iter().any(Option::is_some) {
+            params["arrangement"] = json!(arrangement);
+        } else if let Some(snapshot) = params.as_object_mut() {
+            snapshot.remove("arrangement");
+        }
+        params["sections"] = json!(sections);
         params["provider_profile"] = json!(profile);
         if let Some(snapshot) = params.as_object_mut() {
             snapshot.remove("provider_profile_copy");
@@ -1155,6 +1170,47 @@ mod tests {
     }
 
     #[test]
+    fn energy_only_applied_parameters_reach_history_and_the_provider() {
+        use crate::providers::preview_request;
+        let id = Uuid::nil();
+        let source = |sections: Value| {
+            Source {
+                song_id: id,
+                project_id: id,
+                revision: 3,
+                params: json!({"provider":"mock","source_revision":3,"arrangement":["stale"],
+                "direction":{"title":"Test","genre":"pop","mood":"calm",
+                    "instruments":["synth"],"vocals":"soft","perspective":"first"}}),
+                sections: sqlx::types::Json(serde_json::from_value(sections).unwrap()),
+            }
+            .preview_params(ProviderProfile::Balanced, None, None)
+        };
+        let prompt = |snapshot: &Value| {
+            let request = preview_request(id, &snapshot.to_string()).unwrap().0;
+            serde_json::from_str::<Value>(&request.prompt).unwrap()
+        };
+        let original =
+            json!([{"kind":"verse","text":"One","chords":["C"]},{"kind":"chorus","text":"Two"}]);
+        let legacy = source(original.clone());
+        assert!(legacy.get("arrangement").is_none());
+        let mut sections = original.clone();
+        sections[1]["energy_plan"] = json!({"level":1,"density":"sparse"});
+        assert_eq!(source(sections.clone()), legacy);
+        let applied = json!({"level":5,"density":"dense","cue":"lift"});
+        sections[1]["arrangement"] = applied.clone();
+        let mut job = source(sections);
+        assert_eq!(job["sections"], original);
+        assert_eq!(job["arrangement"], json!([null, applied]));
+        let mut expected = prompt(&legacy);
+        expected["arrangement"] = job["arrangement"].clone();
+        assert_eq!(prompt(&job), expected);
+        job["arrangement"][1]["level"] = json!(6);
+        assert!(preview_request(id, &job.to_string()).is_err());
+        job["arrangement"] = json!([applied]);
+        assert!(preview_request(id, &job.to_string()).is_err());
+    }
+
+    #[test]
     fn a_new_preview_replaces_the_entire_source_profile() {
         let source = || Source {
             song_id: Uuid::nil(),
@@ -1162,7 +1218,9 @@ mod tests {
             revision: 2,
             params: json!({"provider_profile": "fast", "provider_profile_copy": 7, "provider_profile_name": "Stale",
                            "direction": {"title": "Orbit"}}),
-            sections: json!([{"kind":"verse", "text":"Synthetic"}]),
+            sections: sqlx::types::Json(
+                serde_json::from_value(json!([{"kind":"verse", "text":"Synthetic"}])).unwrap(),
+            ),
         };
         let mut expected = json!({
             "direction": {"title": "Orbit"},

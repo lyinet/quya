@@ -2,11 +2,13 @@
 mod alignment;
 mod chords;
 mod comparison;
+mod energy;
 mod history;
 mod melody;
 mod reuse;
 pub use alignment::{AlignmentSettings, LyricAlignment};
 pub use comparison::{ComparedVersion, ComparisonError, VersionComparison};
+pub use energy::{EnergyPlan, SectionArrangement};
 pub use history::{ChangeHead, DraftNode, DraftSnapshot};
 pub use melody::MelodyNote;
 pub(crate) use reuse::Genes;
@@ -45,11 +47,33 @@ pub struct LyricSection {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schema(max_items = 64)]
     pub chords: Vec<String>,
+    /// Energy curve preview. 能量曲线预览。能量曲線預覽。
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = EnergyPlan, required = false)]
+    pub energy_plan: Option<EnergyPlan>,
+    /// Applied generation settings. 已应用的生成参数。已套用的產生參數。
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = SectionArrangement, required = false)]
+    pub arrangement: Option<SectionArrangement>,
 }
 
 impl LyricSection {
     pub(crate) fn valid(&self) -> bool {
-        valid_text(&self.text, 4000) && chords::valid(&self.chords)
+        valid_text(&self.text, 4000)
+            && chords::valid(&self.chords)
+            && self.energy_plan.as_ref().is_none_or(EnergyPlan::valid)
+            && self
+                .arrangement
+                .as_ref()
+                .is_none_or(SectionArrangement::valid)
     }
 }
 
@@ -94,6 +118,8 @@ fn release_section(section: Value) -> Option<LyricSection> {
         kind: serde_json::from_value(section["kind"].clone()).ok()?,
         text: text.to_owned(),
         chords: Vec::new(),
+        energy_plan: None,
+        arrangement: None,
     })
 }
 

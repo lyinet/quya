@@ -371,6 +371,8 @@ mod tests {
             kind: SectionKind::Chorus,
             text: "  乙\n\nA  ".into(),
             chords: Vec::new(),
+            energy_plan: None,
+            arrangement: None,
         }];
         assert!(matches!(
             reference.validate(song, &version, &sections),

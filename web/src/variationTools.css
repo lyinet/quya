@@ -1,0 +1,7 @@
+.variation-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.variation-tools button { max-width: 100%; white-space: normal; }
+.variation-tools span { color: var(--muted); font-size: .85rem; }
+.variation-tools button[aria-pressed=true] { background: var(--focus-ink); color: var(--surface); }
+.variation-settings { align-items: end; }
+.variation-settings label:first-child { flex: 1 1 12rem; }
+.variation-settings label:nth-child(2) { flex: 0 1 9rem; }

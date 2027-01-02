@@ -8,7 +8,10 @@ import type { GenerationHistoryLanguage } from './generations'
 import { Locale } from './locale'
 import { ChordEditor, Transpose } from './ChordEditor'
 import { PianoRoll } from './PianoRoll'
+import { SectionEnergyPanel } from './SectionEnergyPanel'
+import { sectionEnergyCopy } from './sectionEnergyCopy'
 import { ChordFitPanel } from './ChordFitPanel'
+import { ChordVariantPanel } from './ChordVariantPanel'
 import type { MelodyNote } from './melody'
 import { AlignmentPanel } from './AlignmentPanel'
 import type { AlignmentSettings } from './alignment'
@@ -76,10 +79,11 @@ type EditorProps = StructureProps & {
   canSave: boolean
   error: string
   unconfirmed: boolean
+  hasArrangement: boolean
 }
 
 export function LyricStructureEditor({
-  melody, editMelody, alignment, editAlignment,
+  melody, editMelody, alignment, editAlignment, hasArrangement,
   sections, update, api, lockedSection, saveReplacement, revision, analysisLanguage, editNumber, dirty, busy, canSave, error, unconfirmed,
 }: EditorProps) {
   const locale = useContext(Locale)
@@ -88,6 +92,7 @@ export function LyricStructureEditor({
   const copy = structureCopy[lang]
   const paper = useRef<HTMLElement>(null)
   const [keys, setKeys] = useState(() => sections.map((_, i) => i))
+  const nextKey = useRef(sections.length)
   // A reused chorus locks its text until first save. Its accompaniment is editable.
   const [lockedKey] = useState(() => lockedSection && keys[sections.indexOf(lockedSection)])
   const [picker, setPicker] = useState<{ index: number, edit: number, target?: RhymeTarget }>()
@@ -95,14 +100,15 @@ export function LyricStructureEditor({
   const words = rhymeCopy[lang]
   const full = sections.length >= sectionLimit
   const invalid = sections.map(s => !validSections([s]))
+  const unconfirmedMessage = hasArrangement || sections.some(s => s.energy_plan || s.arrangement)
+    ? sectionEnergyCopy[lang].unconfirmed : copy.unconfirmed
 
   // Keep each textarea and its controls with the section on structural edits.
   // Typing changes an object in place in the order, so patch keeps the keys.
   function arrange(next: Section[]) {
     if (next === sections) return
     const existing = new Map(sections.map((section, i) => [section, keys[i]]))
-    let nextKey = Math.max(...keys) + 1
-    setKeys(next.map(section => existing.get(section) ?? nextKey++))
+    setKeys(next.map(section => existing.get(section) ?? nextKey.current++))
     update(next)
   }
 
@@ -173,9 +179,12 @@ export function LyricStructureEditor({
     </div>
     {invalid.includes(true) && <p className="structure-note">* {copy.fill}</p>}
     <TemplatePicker lang={lang} sections={sections} update={arrange} />
+    <SectionEnergyPanel lang={lang} sections={sections} sectionKeys={keys} update={update} busy={busy} />
     <Transpose lang={lang} sections={sections} update={update} />
     <PianoRoll lang={lang} notes={melody} change={editMelody} meter={alignment?.meter ?? '4/4'} disabled={busy} />
     <ChordFitPanel lang={lang} sections={sections} melody={melody} meter={alignment?.meter ?? '4/4'} update={update} />
+    <ChordVariantPanel lang={lang} sections={sections} melody={melody} meter={alignment?.meter ?? '4/4'}
+      update={update} disabled={busy} />
     <AlignmentPanel lang={lang} sections={sections} settings={alignment} change={editAlignment} onJump={jump} />
     <p className="structure-note">{words.help}</p>
     {full && <p className="structure-note" role="status">{copy.full}</p>}
@@ -227,6 +236,6 @@ export function LyricStructureEditor({
         : `${dirty ? copy.dirty : copy.saved} · ${copy.revision} ${revision}`}</span>
       <button className="primary-button" disabled={busy || !canSave}>{busy ? copy.saving : copy.save}</button>
     </div>
-    {error && <p role="alert" className="form-error">{unconfirmed ? copy.unconfirmed : error}</p>}
+    {error && <p role="alert" className="form-error">{unconfirmed ? unconfirmedMessage : error}</p>}
   </section>
 }

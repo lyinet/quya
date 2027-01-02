@@ -167,6 +167,8 @@ fn shared_sections(value: Option<Value>) -> Vec<LyricSection> {
         .filter_map(|mut v| {
             let fields = v.as_object_mut()?;
             let mut section = LyricSection {
+                energy_plan: None,
+                arrangement: None,
                 kind: serde_json::from_value(fields.remove("kind")?).ok()?,
                 text: fields.get("text")?.as_str()?.to_owned(),
                 chords: fields

@@ -2575,3 +2575,45 @@ cargo test --locked --offline -j 1 -p quya-server --lib --bin quya-server -- dra
 cd web
 node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec --test-name-pattern='^(draft merge|melody varia|melody preview|rhythm fallback|draft track controls|the README links)' tests/draftTrackCopy.test.mjs tests/draftTracksSql.test.mjs tests/ui/draftHistory.test.mjs tests/ui/melodyVariants.test.mjs
 ~~~
+
+<a id="s130"></a>
+
+### S130 · Section energy / 段落能量编排 / 段落能量編排
+
+**English** · In **Section energy**, the line tracks **Energy level** (1–5) and the bars show **Instrument density**. Section type supplies the initial values. `energyCurve` compares adjacent sections to suggest a transition. **Apply arrangement** copies the current plan and cue into generation settings. **Undo arrangement** restores just those settings by section, keeping later edits. **Save draft** preserves the plan and applied settings independently. Reopening clears the undo stack.
+
+**简体中文** · 在「段落能量编排」中，折线显示「能量等级」（1–5），柱形显示「乐器密度」。初值取决于段落类型。`energyCurve` 比较相邻段落并给出衔接建议。「应用编排建议」把计划和提示写入生成参数。「撤销编排」按段落恢复参数，保留后续编辑。「保存草稿」分别保留计划与已应用参数。重开后撤销记录清空。
+
+**繁體中文** · 在「段落能量編排」中，折線顯示「能量等級」（1–5），長條顯示「樂器密度」。初值取決於段落類型。`energyCurve` 比較相鄰段落並給出銜接建議。「套用編排建議」把計畫和提示寫入產生參數。「復原編排」依段落還原參數，保留後續編輯。「儲存草稿」分別保留計畫與已套用參數。重開後復原記錄清空。
+
+**English** · Each section in `PUT /api/drafts/{id}` accepts optional `energy_plan` and `arrangement` objects. Both use the existing JSONB section snapshots. Only applied values enter `params.arrangement` in section order. A missing entry gets `null` when other sections have settings. If none do, the job omits the field.
+
+**简体中文** · `PUT /api/drafts/{id}` 的段落可包含 `energy_plan` 和 `arrangement`，沿用原有 JSONB 段落快照。只有已应用的值按段落顺序进入 `params.arrangement`，未应用的段落用 `null` 占位。全曲均未应用时省略该字段。
+
+**繁體中文** · `PUT /api/drafts/{id}` 的段落可包含 `energy_plan` 和 `arrangement`，沿用原有 JSONB 段落快照。只有已套用的值依段落順序寫入 `params.arrangement`，未套用的段落以 `null` 保留位置。全曲皆未套用時省略該欄位。
+
+~~~json
+{"revision":7,"sections":[{"kind":"verse","text":"Sample","energy_plan":{"level":4,"density":"dense"},"arrangement":{"level":2,"density":"sparse","cue":"space"}}]}
+~~~
+
+<a id="s131"></a>
+
+### S131 · Chord variations / 和弦进行变体 / 和弦進行變體
+
+**English** · In **Chord variations**, `chordVariant` uses the same ordered sections, mode, major key and integer seed (0–4294967295) to reproduce a result. Each group of up to four bars per section changes one chord and keeps the slash bass. **Common-tone substitution** shares at least two tones. **Borrow from parallel minor** uses triads from the selected major key’s parallel natural minor.
+
+**简体中文** · 在「和弦进行变体」中，`chordVariant` 用相同的有序段落、模式、大调和整数种子（0–4294967295）复现结果。每段按四小节分组，末组可不足四小节，每组改一处并保留斜线低音。「共同音替换」至少保留两个共同音。「同主音小调借用」从所选大调的同主音自然小调取三和弦。
+
+**繁體中文** · 在「和弦進行變體」中，`chordVariant` 用相同的有序段落、模式、大調和整數種子（0–4294967295）重現結果。每段按四小節分組，末組可不足四小節，每組改一處並保留斜線低音。「共同音替換」至少保留兩個共同音。「同主音小調借用」從所選大調的同主音自然小調取三和弦。
+
+**English** · **Melody fit** uses `chordFit` to measure the percentage of accompanied melody time on chord tones. No overlap means no score. Local Web Audio plays one chord per bar at 120 BPM. Changing the meter, sections or melody stops playback and invalidates the preview. **Apply chord variation** updates only chords. **Undo chord variation** preserves later lyrics, melody and energy edits. Undo before editing an affected chord list. Saving keeps the chords. Reopening clears the undo stack.
+
+**简体中文** · 「旋律贴合度」用 `chordFit` 计算有伴奏的旋律时长中和弦内音的占比，无重叠时不评分。本地 Web Audio 以每分钟 120 拍播放，每小节一个和弦。改变拍号、段落或旋律会停止试听并使预览失效。「应用和弦变体」只改和弦。「撤销和弦变体」保留后续歌词、旋律和能量编辑。请在手动修改相关和弦列表前撤销。保存后保留和弦，重开后清空撤销记录。
+
+**繁體中文** · 「旋律貼合度」用 `chordFit` 計算有伴奏的旋律時長中和弦內音的占比，無重疊時不評分。本機 Web Audio 以每分鐘 120 拍播放，每小節一個和弦。改變拍號、段落或旋律會停止試聽並使預覽失效。「套用和弦變體」只改和弦。「復原和弦變體」保留後續歌詞、旋律和能量編輯。請在手動修改相關和弦清單前復原。儲存後保留和弦，重開後清空復原記錄。
+
+**Targeted checks from web / 在 web 目录定向验证 / 在 web 目錄定向驗證**
+
+~~~sh
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec --test-name-pattern='^(section energy|chord variants|chord variations|chord playback)' tests/ui/sectionEnergy.test.mjs tests/ui/chordVariants.test.mjs tests/ui/draftHistory.test.mjs tests/draftTracksSql.test.mjs tests/draftTrackCopy.test.mjs
+~~~

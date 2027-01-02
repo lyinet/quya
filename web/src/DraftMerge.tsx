@@ -4,6 +4,7 @@ import { draftHistoryCopy } from './draftHistoryCopy'
 import { kinds, type Section } from './drafts'
 import type { GenerationHistoryLanguage } from './generations'
 import { pitchName } from './melody'
+import { energySummary } from './sectionEnergyCopy'
 
 type Props = {
   a: DraftSnapshot
@@ -33,6 +34,7 @@ export function DraftMerge({ a, b, lang, dirty, busy, change, cancel }: Props) {
       <strong>{kinds[section.kind][lang === 'en' ? 0 : lang === 'zh' ? 1 : 2]}</strong>
       <p>{section.text}</p>
       <small>{c.chords} · {section.chords?.join(' · ') || '—'}</small>
+      {(section.energy_plan || section.arrangement) && <p>{energySummary(lang, section)}</p>}
     </>
   }
 

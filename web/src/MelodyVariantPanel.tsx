@@ -1,51 +1,18 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { pitchName, type MelodyNote } from './melody'
-import { playMelody, previewBpm } from './melodyPlayback'
+import { playMelody } from './melodyPlayback'
 import { melodyVariantCopy } from './melodyVariantCopy'
 import { maxSeed, melodyVariant, parseSeed, variationKinds, type VariationKind } from './melodyVariants'
 import type { RollProps } from './PianoRoll'
+import { VariationAudition } from './VariationAudition'
 import './melodyVariants.css'
 
 type Comparison = Pick<RollProps, 'lang' | 'notes'> & { candidate: MelodyNote[] }
-type Track = 'current' | 'candidate'
 
 function Audition({ lang, notes, candidate }: Comparison) {
-  const c = melodyVariantCopy[lang]
-  const [playing, setPlaying] = useState<Track>()
-  const [failed, setFailed] = useState(false)
-  const stop = useRef<(() => void) | undefined>(undefined)
-  useEffect(() => () => stop.current?.(), [])
-
-  function halt() {
-    stop.current?.()
-    stop.current = undefined
-    setPlaying(undefined)
-  }
-  function play(track: Track) {
-    halt()
-    setFailed(false)
-    const origin = Math.min(notes[0].start, candidate[0].start)
-    try {
-      stop.current = playMelody(track === 'current' ? notes : candidate, origin, error => {
-        setPlaying(undefined)
-        setFailed(error)
-      })
-      setPlaying(track)
-    } catch {
-      setFailed(true)
-    }
-  }
-  return <>
-    <div className="variation-tools">
-      <button type="button" className="secondary-button" aria-pressed={playing === 'current'}
-        onClick={() => play('current')}>{c.playCurrent}</button>
-      <button type="button" className="secondary-button" aria-pressed={playing === 'candidate'}
-        onClick={() => play('candidate')}>{c.playCandidate}</button>
-      <button type="button" className="secondary-button" disabled={!playing} onClick={halt}>{c.stop}</button>
-      <span role="status">{playing && c.playing + ' · ' + c[playing] + ' · '}{previewBpm} {c.tempo}</span>
-    </div>
-    {failed && <p role="alert" className="form-error">{c.audioError}</p>}
-  </>
+  const origin = Math.min(notes[0].start, candidate[0].start)
+  return <VariationAudition lang={lang} labels={melodyVariantCopy[lang]} start={(track, finished) =>
+    playMelody(track === 'current' ? notes : candidate, origin, finished)} />
 }
 
 function Contours({ lang, notes, candidate }: Comparison) {

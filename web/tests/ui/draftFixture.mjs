@@ -2,6 +2,14 @@ import assert from 'node:assert/strict'
 import { act, DraftEditor, h, Locale, mount } from './render.mjs'
 import { alignSections } from '../../src/alignment.ts'
 
+// Scope the chart's SVG support to tests that open the energy panel.
+export function enableDraftSvg(t) {
+  const { document } = globalThis
+  const create = document.createElementNS
+  document.createElementNS = (namespaceURI, name) => Object.assign(document.createElement(name), { namespaceURI })
+  t.after(() => { document.createElementNS = create })
+}
+
 export function editor(t, sections, lang = 'en', tracks = {}) {
   const view = mount(t)
   const calls = []
