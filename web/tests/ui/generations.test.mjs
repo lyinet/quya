@@ -931,6 +931,67 @@ test('history CSV download distinguishes empty and filtered results, reports fai
   assert.deepEqual(texts, [])
 })
 
+test('history Markdown table download is byte-for-byte the copied table in display order', async t => {
+  const { texts } = historyClipboard(t)
+  const downloads = historyDownloads(t)
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2027, 0, 2, 12).getTime() })
+  const stamp = days => new Date(2027, 0, 2 - days, 12).toISOString()
+  const rows = [
+    { ...job('newer', 'running', 3), created_at: stamp(0), params: { title: 'Z Moon', provider: 'alpha', route_model: 'Slate' } },
+    { ...job('older', 'running', 2), created_at: stamp(3), params: { title: 'A Moon', provider: 'alpha', route_model: 'Slate' } },
+    { ...job('other', 'failed', 1), created_at: stamp(10), params: { title: 'Moon', provider: 'beta', route_model: 'Slate' } },
+  ]
+  const { render, container, click, button } = setup(t, rows, { noPreview: true })
+  await render()
+  await searchHistory(container, 'moon')
+  await click('Last 7 days (2)')
+  await click('Generating (2)')
+  await chooseHistory(container, 'Provider', 'alpha')
+  await chooseHistory(container, 'Model', 'Slate')
+  await click('Oldest first')
+  await click('Copy Markdown table')
+  const copied = texts.at(-1)
+  assert.equal(copied, [
+    historyMarkdownTableHeader,
+    `| A Moon | running | alpha | Slate | ${stamp(3)} |`,
+    `| Z Moon | running | alpha | Slate | ${stamp(0)} |`,
+  ].join('\n'))
+  await click('Download Markdown table')
+  assert.equal(downloads.links.at(-1).download, 'quya-generation-history.md')
+  assert.equal(downloads.files.at(-1).type, 'text/markdown;charset=utf-8')
+  assert.deepEqual(new Uint8Array(await downloads.files.at(-1).arrayBuffer()), new TextEncoder().encode(copied))
+  assert.equal(texts.length, 1)
+  assert.equal(downloadFeedback(button, 'Download Markdown table').textContent, 'Markdown table download started · 2')
+})
+
+test('history Markdown table download distinguishes empty history and no matches in all languages', async t => {
+  const { texts } = historyClipboard(t)
+  const downloads = historyDownloads(t)
+  const { render, state, container, language, button, click } = setup(t, [], { noPreview: true })
+  const labels = [
+    ['en', 'Download Markdown table', 'No history to download.', 'No matching jobs to download.'],
+    ['zh', '下载 Markdown 表格', '没有可下载的生成历史。', '没有符合条件的任务可下载。'],
+    ['zh-TW', '下載 Markdown 表格', '沒有可下載的生成歷史。', '沒有符合條件的任務可下載。'],
+  ]
+  await render()
+  for (const [lang, label, empty] of labels) {
+    await language(lang)
+    await click(label)
+    assert.equal(downloadFeedback(button, label).textContent, empty)
+  }
+  state.rows = [job('one', 'failed')]
+  await act(async () => globalThis.document.emit('visibilitychange'))
+  await searchHistory(container, 'missing')
+  for (const [lang, label, , noMatches] of labels) {
+    await language(lang)
+    await click(label)
+    assert.equal(downloadFeedback(button, label).textContent, noMatches)
+  }
+  assert.deepEqual(downloads.files, [])
+  assert.deepEqual(downloads.links, [])
+  assert.deepEqual(texts, [])
+})
+
 test('history TSV follows live status, all four filters and the visible sort order', async t => {
   const { clipboard, texts } = historyClipboard(t)
   const rows = [

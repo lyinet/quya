@@ -1678,3 +1678,19 @@ Each tab or line break (CRLF, CR or LF) becomes one space. A leading `=`, `+`, `
 每个制表符或换行（CRLF、CR 或 LF）替换为一个空格。与 CSV 一样，以 `=`、`+`、`-` 或 `@` 开头的值会加上前导单引号。反斜杠和竖线分别转义为 `\\` 和 `\|`。HTML 标签、字符引用和行内 Markdown 标记也会转义，确保 `</td><td>` 这样的文本留在同一单元格内。每条任务占一行，复制条数不含表头和分隔行。历史为空和筛选后无匹配时分别提示，均不写入剪贴板，连表头也不会复制。若复制失败，请检查剪贴板权限后重试。
 
 每個定位字元或換行（CRLF、CR 或 LF）替換為一個空格。與 CSV 一樣，以 `=`、`+`、`-` 或 `@` 開頭的值會加上前導單引號。反斜線和豎線分別跳脫為 `\\` 和 `\|`。HTML 標籤、字元參照和行內 Markdown 標記也會跳脫，確保 `</td><td>` 這類文字留在同一儲存格內。每筆任務占一列，複製筆數不含標頭和分隔列。歷史為空和篩選後沒有符合的任務時分別提示，均不寫入剪貼簿，連標頭也不會複製。若複製失敗，請檢查剪貼簿權限後重試。
+
+<a id="s55"></a>
+
+### S55 · Download visible generation history as a Markdown table file / 下载可见生成历史为 Markdown 表格文件 / 下載可見生成歷史為 Markdown 表格檔案
+
+Select **Download Markdown table** beside **Copy Markdown table** to save the visible jobs matching the search, status, provider, model and [creation date](#s51) at click time. Rows follow the [display order](#s46). The file is named `quya-generation-history.md`, and its text is exactly the [S54 Markdown table](#s54), character for character. It has the same five columns, live status, original timestamp, blank-cell behavior, escaping and formula-prefix protection. It does not add a BOM or a trailing line break, and it never writes to the clipboard.
+
+点击「复制 Markdown 表格」旁的「下载 Markdown 表格」，将点击时符合搜索、状态、供应商、模型和[创建日期](#s51)条件的可见任务按[显示顺序](#s46)保存为 `quya-generation-history.md`。文件文本与 [S54 Markdown 表格](#s54) 逐字一致，使用相同的五列、实时状态、原始时间戳、缺失值留空、转义和公式前缀防护。不添加 BOM 或末尾换行，也不会写入剪贴板。
+
+點選「複製 Markdown 表格」旁的「下載 Markdown 表格」，將點選當下符合搜尋、狀態、供應商、模型和[建立時間](#s51)條件的可見任務依[顯示順序](#s46)儲存為 `quya-generation-history.md`。檔案文字與 [S54 Markdown 表格](#s54) 逐字一致，使用相同的五個欄位、即時狀態、原始時間戳記、缺少的值留空、跳脫處理和公式前綴防護。不加入 BOM 或結尾換行，也不會寫入剪貼簿。
+
+**Markdown table download started** shows the job count, excluding the header and separator. If starting the download fails, check browser permissions and try again. An empty history and no matching jobs have separate messages. Neither case creates a file or changes the clipboard.
+
+「已开始下载 Markdown 表格」显示任务条数，不含表头和分隔行。若无法开始下载，请检查浏览器权限后重试。历史为空和没有符合条件的任务时分别提示，均不生成文件，也不改写剪贴板。
+
+「已開始下載 Markdown 表格」顯示任務筆數，不含標頭和分隔列。若無法開始下載，請檢查瀏覽器權限後重試。歷史為空和沒有符合條件的任務時分別提示，均不產生檔案，也不變更剪貼簿。

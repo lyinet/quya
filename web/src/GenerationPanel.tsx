@@ -1091,6 +1091,31 @@ function DownloadHistoryCSV({ rows, hasHistory, lang, resultsId }: HistoryExport
   )
 }
 
+function DownloadHistoryMarkdownTable({ rows, hasHistory, lang, resultsId }: HistoryExportProps) {
+  const copy = generationHistoryCopy[lang]
+  const [result, setResult] = useState<'markdownTableDownloadStarted' | 'markdownTableDownloadFailed' | 'downloadEmpty' | 'downloadNoMatches'>()
+
+  function downloadVisible() {
+    if (!rows.length) return setResult(hasHistory ? 'downloadNoMatches' : 'downloadEmpty')
+    try {
+      const file = new Blob([historyMarkdownTable(rows)], { type: 'text/markdown;charset=utf-8' })
+      downloadBlob('quya-generation-history.md', file)
+      setResult('markdownTableDownloadStarted')
+    } catch {
+      setResult('markdownTableDownloadFailed')
+    }
+  }
+
+  return (
+    <div className="history-copy">
+      <button type="button" className="secondary-button" aria-describedby={resultsId}
+        onClick={downloadVisible}>{copy.downloadMarkdownTable}</button>
+      {result === 'markdownTableDownloadFailed' ? <span role="alert" className="form-error">{copy[result]}</span>
+        : <span role="status">{result && copy[result]}{result === 'markdownTableDownloadStarted' && ` · ${rows.length}`}</span>}
+    </div>
+  )
+}
+
 function HistoryItems({ history, current, lang, receipt, queueVersion, paused, busy, pending, execute }: {
   history: GenerationHistory[], current?: Generation, lang: GenerationHistoryLanguage, receipt?: QueueRetry,
   queueVersion: number, paused: boolean, busy: boolean, pending?: Command, execute: (action: Command) => void
@@ -1232,6 +1257,7 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
           <CopyHistory key={exportKey + format.label} {...exportProps} format={format} />
         ))}
         <DownloadHistoryCSV key={exportKey} {...exportProps} />
+        <DownloadHistoryMarkdownTable key={exportKey + '-markdown-table'} {...exportProps} />
       </div>
       {visible.map(({ item, match }) => {
         const ready = positionReady(item, queueVersion)
