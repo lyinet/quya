@@ -1,0 +1,17 @@
+{
+  "settings": { "meter": "4/4", "bars_per_line": 1 },
+  "sections": [
+    { "kind": "verse", "text": "三颗星\r\n\r\n🌙 ！！\r\n霧，落。\r\n紙船漂過小河" },
+    { "kind": "chorus", "text": "Moon’s orbit!\nPainted 2 星\nBlue sky, paper kite\nWalked\n小风 🎶 走到岸边 12A" }
+  ],
+  "lines": [
+    { "section": 1, "line": 1, "syllables": 3, "bars": [3], "delta": -1, "flagged": false },
+    { "section": 1, "line": 4, "syllables": 2, "bars": [2], "delta": -2, "flagged": true },
+    { "section": 1, "line": 5, "syllables": 6, "bars": [4, 2], "delta": 2, "flagged": true },
+    { "section": 2, "line": 1, "syllables": 3, "bars": [3], "delta": -1, "flagged": false },
+    { "section": 2, "line": 2, "syllables": 4, "bars": [4], "delta": 0, "flagged": false },
+    { "section": 2, "line": 3, "syllables": 5, "bars": [4, 1], "delta": 1, "flagged": false },
+    { "section": 2, "line": 4, "syllables": 1, "bars": [1], "delta": -3, "flagged": true },
+    { "section": 2, "line": 5, "syllables": 9, "bars": [4, 4, 1], "delta": 5, "flagged": true }
+  ]
+}

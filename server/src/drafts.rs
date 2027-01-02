@@ -1,8 +1,12 @@
 //! A stable draft ID names one editable lyric version across request retries.
+mod alignment;
 mod chords;
 mod comparison;
+mod melody;
 mod reuse;
+pub use alignment::{AlignmentSettings, LyricAlignment};
 pub use comparison::{ComparedVersion, ComparisonError, VersionComparison};
+pub use melody::MelodyNote;
 pub(crate) use reuse::Genes;
 pub use reuse::{DraftReuse, VersionReuse};
 
@@ -115,6 +119,21 @@ pub struct SaveDraft {
     start: Option<DraftStart>,
     #[schema(min_items = 1, max_items = 32)]
     sections: Vec<LyricSection>,
+    /// Ordered monophonic track. Omit to preserve, send [] to clear. 单声部旋律轨道。
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Vec<MelodyNote>, required = false, max_items = 512)]
+    melody: Option<Vec<MelodyNote>>,
+    /// Omit to retain the meter, send null to clear. Counts are computed on save. 小节对齐设置。
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<AlignmentSettings>, required = false)]
+    alignment: Option<Option<AlignmentSettings>>,
+}
+
+// Distinguish an omitted field from explicit null, allowed only for nullable T.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 /// Restore lyrics into a new child version without changing either source version.
@@ -145,6 +164,11 @@ pub struct Draft {
     reuse: Option<DraftReuse>,
     #[sqlx(json)]
     sections: Vec<LyricSection>,
+    #[sqlx(json)]
+    #[schema(max_items = 512)]
+    melody: Vec<MelodyNote>,
+    #[sqlx(json(nullable))]
+    alignment: Option<LyricAlignment>,
 }
 
 #[derive(FromRow, Serialize, ToSchema)]
@@ -201,6 +225,11 @@ impl SaveDraft {
             && self.start.as_ref().is_none_or(DraftStart::valid)
             && (1..=32).contains(&self.sections.len())
             && self.sections.iter().all(LyricSection::valid)
+            && self.melody.as_deref().is_none_or(melody::valid)
+            && self
+                .alignment
+                .flatten()
+                .is_none_or(AlignmentSettings::valid)
     }
 }
 
@@ -211,7 +240,7 @@ const DETAIL: &str =
              AND j.user_id = s.user_id AND j.source_revision = l.revision
              ORDER BY j.created_at DESC, j.id DESC LIMIT 1) AS generation_id,
             (v.params->>'session_id')::uuid AS session_id, v.params->'direction' AS direction,
-            v.params->'reuse' AS reuse, l.sections
+            v.params->'reuse' AS reuse, l.sections, l.melody, l.alignment
      FROM lyrics l JOIN song_versions v ON v.id = l.version_id
      JOIN active_songs s ON s.id = v.song_id JOIN projects p ON p.id = s.project_id
      WHERE s.user_id = $1 AND l.draft_id = $2";
@@ -378,12 +407,24 @@ impl Workspace {
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
+        let alignment = input
+            .alignment
+            .unwrap_or_else(|| {
+                current
+                    .as_ref()
+                    .and_then(|d| d.alignment.as_ref().map(|a| a.settings))
+            })
+            .map(|settings| settings.align(&input.sections));
         if let Some(draft) = current {
             let same_start = input.start.as_ref().is_none_or(|s| s.matches(&draft));
             if !same_start || input.revision > draft.revision {
                 return Err(DraftError::Changed);
             }
-            if draft.sections == input.sections {
+            let melody = input.melody.as_ref().unwrap_or(&draft.melody);
+            if draft.sections == input.sections
+                && draft.melody == *melody
+                && draft.alignment == alignment
+            {
                 tx.commit().await?;
                 return Ok(draft);
             }
@@ -391,11 +432,13 @@ impl Workspace {
                 return Err(DraftError::Changed);
             }
             sqlx::query(
-                "UPDATE lyrics SET sections = $2, revision = revision + 1,
+                "UPDATE lyrics SET sections = $2, melody = $3, alignment = $4, revision = revision + 1,
                          updated_at = clock_timestamp() WHERE version_id = $1",
             )
             .bind(draft.version_id)
             .bind(Json(&input.sections))
+            .bind(Json(melody))
+            .bind(alignment.map(Json))
             .execute(&mut *tx)
             .await?;
         } else {
@@ -404,13 +447,15 @@ impl Workspace {
             // A UUID already used by another owner behaves like an inaccessible
             // resource. The transaction also rolls back any new project and song.
             sqlx::query(
-                "INSERT INTO lyrics (version_id, draft_id, sections, updated_at)
-                         VALUES ($1,$2,$3,clock_timestamp())
+                "INSERT INTO lyrics (version_id, draft_id, sections, melody, alignment, updated_at)
+                         VALUES ($1,$2,$3,$4,$5,clock_timestamp())
                          ON CONFLICT (draft_id) DO NOTHING RETURNING id",
             )
             .bind(version)
             .bind(id)
             .bind(Json(&input.sections))
+            .bind(Json(input.melody.as_deref().unwrap_or_default()))
+            .bind(alignment.map(Json))
             .fetch_one(&mut *tx)
             .await?;
         }

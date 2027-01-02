@@ -15,7 +15,7 @@ const en = {
   duplicate: 'Duplicate section', duplicateShort: 'Duplicate', add: 'Add section',
   locked: reuseCopy.en.locked, placeholder: 'Write a line, then press Enter for the next…',
   revision: 'Revision', dirty: 'Unsaved changes', saved: 'Saved', first: 'First save creates one version.',
-  unconfirmed: 'Could not confirm the saved lyrics. Your edits are still here. Try saving again.',
+  unconfirmed: 'Could not confirm the saved lyrics, melody or alignment. Your edits are still here. Try saving again.',
   saving: 'Saving…', save: 'Save draft',
 }
 
@@ -35,7 +35,7 @@ export const structureCopy = {
     duplicate: '复制段落', duplicateShort: '复制', add: '添加段落',
     locked: reuseCopy.zh.locked, placeholder: '写下一句歌词，回车换行…',
     revision: '修订', dirty: '更改尚未保存', saved: '已保存', first: '首次保存会新建一个版本。',
-    unconfirmed: '无法确认已保存的歌词。修改仍在编辑器中，请再次保存。',
+    unconfirmed: '无法确认已保存的歌词、旋律或对齐结果。修改仍在编辑器中，请再次保存。',
     saving: '保存中…', save: '保存草稿',
   },
   'zh-Hant': {
@@ -52,7 +52,7 @@ export const structureCopy = {
     duplicate: '複製段落', duplicateShort: '複製', add: '新增段落',
     locked: '首次儲存後即可編輯沿用的副歌。', placeholder: '寫下一句歌詞，按 Enter 換行…',
     revision: '修訂', dirty: '變更尚未儲存', saved: '已儲存', first: '首次儲存會建立一個版本。',
-    unconfirmed: '無法確認已儲存的歌詞。變更仍在編輯器中，請再次儲存。',
+    unconfirmed: '無法確認已儲存的歌詞、旋律或對齊結果。變更仍在編輯器中，請再次儲存。',
     saving: '儲存中…', save: '儲存草稿',
   },
 } satisfies Record<GenerationHistoryLanguage, Record<keyof typeof en, string>>

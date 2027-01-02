@@ -1,5 +1,7 @@
 import type { DraftReuse } from './reuse'
 import type { Direction } from './producers'
+import type { MelodyNote } from './melody'
+import type { LyricAlignment } from './alignment'
 
 export type DraftRoute = '/drafts' | `/drafts/${string}`
 
@@ -89,6 +91,8 @@ export interface Draft extends DraftSummary, Source {
   generation_id: string | null
   reuse: DraftReuse | null
   sections: Section[]
+  melody?: MelodyNote[]
+  alignment?: LyricAlignment | null
 }
 
 export const sectionLimit = 32

@@ -7,6 +7,10 @@ import { generationHistoryCopy, generationHistoryLanguages, generationLanguage }
 import type { GenerationHistoryLanguage } from './generations'
 import { Locale } from './locale'
 import { ChordEditor, Transpose } from './ChordEditor'
+import { PianoRoll } from './PianoRoll'
+import type { MelodyNote } from './melody'
+import { AlignmentPanel } from './AlignmentPanel'
+import type { AlignmentSettings } from './alignment'
 import { LyricAnalysisPanel } from './LyricAnalysisPanel'
 import { RhymePicker } from './RhymePicker'
 import { rhymeCopy } from './rhymeCopy'
@@ -57,6 +61,10 @@ const nameIndex = { en: 0, zh: 1, 'zh-Hant': 2 } as const
 
 type EditorProps = StructureProps & {
   api: RequestApi
+  melody: MelodyNote[]
+  editMelody: (notes: MelodyNote[]) => void
+  alignment: AlignmentSettings | null
+  editAlignment: (settings: AlignmentSettings | null) => void
   lockedSection?: Section
   saveReplacement?: (next: Section[]) => void
   revision?: number
@@ -70,6 +78,7 @@ type EditorProps = StructureProps & {
 }
 
 export function LyricStructureEditor({
+  melody, editMelody, alignment, editAlignment,
   sections, update, api, lockedSection, saveReplacement, revision, analysisLanguage, editNumber, dirty, busy, canSave, error, unconfirmed,
 }: EditorProps) {
   const locale = useContext(Locale)
@@ -130,15 +139,15 @@ export function LyricStructureEditor({
     field?.setSelectionRange?.(start, end)
   }, [busy, editNumber])
 
-  function jump(section: number, line?: number) {
+  function jump(section: number, line?: number, range?: { start: number, end: number }) {
     const field = paper.current?.querySelectorAll('textarea')[section - 1]
     if (!field) return
     field.focus()
     if (line !== undefined) {
       // The DOM normalizes CRLF. Use the textarea's own UTF-16 offsets.
-      const lines = field.value.split('\n')
+      const lines = (field.value ?? field.defaultValue).split('\n')
       const start = lines.slice(0, line - 1).reduce((n, text) => n + text.length + 1, 0)
-      field.setSelectionRange(start, start + lines[line - 1].length)
+      field.setSelectionRange(start + (range?.start ?? 0), start + (range?.end ?? lines[line - 1].length))
     }
   }
 
@@ -164,6 +173,8 @@ export function LyricStructureEditor({
     {invalid.includes(true) && <p className="structure-note">* {copy.fill}</p>}
     <TemplatePicker lang={lang} sections={sections} update={arrange} />
     <Transpose lang={lang} sections={sections} update={update} />
+    <PianoRoll lang={lang} notes={melody} change={editMelody} disabled={busy} />
+    <AlignmentPanel lang={lang} sections={sections} settings={alignment} change={editAlignment} onJump={jump} />
     <p className="structure-note">{words.help}</p>
     {full && <p className="structure-note" role="status">{copy.full}</p>}
     {sections.map((section, i) => {

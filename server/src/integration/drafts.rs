@@ -46,6 +46,102 @@ pub(super) async fn save(app: &Router, auth: &str, path: &str, body: &Value, sta
 }
 
 #[tokio::test]
+async fn invalid_melody_is_rejected_before_any_database_access() {
+    use quya_server::drafts::DraftError;
+    let state = AppState::unconfigured();
+    state.db.close().await;
+    let repo = Workspace::new(state.db, Uuid::new_v4());
+    for melody in [
+        json!([{"pitch":128,"start":0,"end":1}]),
+        json!([{"pitch":60,"start":2,"end":2}]),
+        json!([{"pitch":60,"start":1,"end":3},{"pitch":61,"start":2,"end":4}]),
+    ] {
+        let input = serde_json::from_value(json!({
+            "revision":1, "sections":[{"kind":"verse","text":"Fixture"}], "melody":melody
+        }))
+        .unwrap();
+        assert!(matches!(
+            repo.save_draft(Uuid::new_v4(), input).await,
+            Err(DraftError::Invalid)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn draft_alignment_roundtrip_recounts_changed_lyrics_and_keeps_melody() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let state = AppState::new(db, Uuid::new_v4().to_string());
+        let auth = issue_token(&state, owner, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let path = format!("{LIST}/{}", Uuid::new_v4());
+        let mut body = start(&app, &auth).await;
+        body["sections"] = json!([{"kind":"verse","text":"星光"}]);
+        body["melody"] = json!([{"pitch":60,"start":0,"end":1}]);
+        body["alignment"] = json!({"meter":"4/4","bars_per_line":1});
+        let first = save(&app, &auth, &path, &body, S::OK).await;
+        assert_eq!(first["alignment"]["lines"][0]["delta"], -2);
+        let mut edit = json!({"revision":1,"sections":body["sections"],
+            "alignment":{"meter":"3/4","bars_per_line":1}});
+        let next = save(&app, &auth, &path, &edit, S::OK).await;
+        assert_eq!(next["revision"], 2);
+        assert_eq!(next["alignment"]["lines"][0]["flagged"], false);
+        assert_eq!(save(&app, &auth, &path, &edit, S::OK).await, next);
+        edit["revision"] = json!(2);
+        edit["alignment"]["bars_per_line"] = json!(0);
+        save(&app, &auth, &path, &edit, S::BAD_REQUEST).await;
+        edit.as_object_mut().unwrap().remove("alignment");
+        edit["sections"][0]["text"] = json!("星光灯塔远");
+        let changed = save(&app, &auth, &path, &edit, S::OK).await;
+        assert_eq!(changed["alignment"]["lines"][0]["bars"], json!([3, 2]));
+        assert_eq!(changed["melody"], body["melody"]);
+        assert_eq!(request(&app, &auth, &path, None, S::OK).await, changed);
+        edit["revision"] = json!(3);
+        edit["alignment"] = Value::Null;
+        let cleared = save(&app, &auth, &path, &edit, S::OK).await;
+        assert_eq!(cleared["revision"], 4);
+        assert_eq!(cleared["alignment"], Value::Null);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn draft_melody_roundtrip_retry_clear_and_legacy_edit() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let state = AppState::new(db, Uuid::new_v4().to_string());
+        let auth = issue_token(&state, owner, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let path = format!("{LIST}/{}", Uuid::new_v4());
+        let mut body = start(&app, &auth).await;
+        body["melody"] = json!([{"pitch":62,"start":1,"end":5}]);
+        let first = save(&app, &auth, &path, &body, S::OK).await;
+        assert_eq!(first["melody"], body["melody"]);
+        let mut edit = json!({"revision":1, "sections":body["sections"],
+            "melody":[{"pitch":63,"start":0,"end":4},{"pitch":64,"start":4,"end":8}]});
+        let next = save(&app, &auth, &path, &edit, S::OK).await;
+        assert_eq!(next["revision"], 2);
+        assert_eq!(next["melody"], edit["melody"]);
+        assert_eq!(save(&app, &auth, &path, &edit, S::OK).await, next);
+        edit["melody"] = json!([]);
+        save(&app, &auth, &path, &edit, S::CONFLICT).await;
+        let legacy = json!({"revision":2,"sections":[{"kind":"verse","text":"New"}]});
+        let kept = save(&app, &auth, &path, &legacy, S::OK).await;
+        assert_eq!(kept["melody"], next["melody"]);
+        edit["revision"] = json!(3);
+        edit["melody"] = json!([{"pitch":60,"start":0,"end":4},{"pitch":62,"start":3,"end":5}]);
+        save(&app, &auth, &path, &edit, S::BAD_REQUEST).await;
+        assert_eq!(request(&app, &auth, &path, None, S::OK).await, kept);
+        edit["melody"] = json!([]);
+        assert_eq!(
+            save(&app, &auth, &path, &edit, S::OK).await["melody"],
+            json!([])
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn chord_edits_persist_with_lyric_revisions() {
     with_database(|db| async move {
         let owner = user(&db).await;
@@ -302,6 +398,16 @@ fn draft_routes_require_auth_and_expose_structured_sections() {
         "#/components/schemas/RestoreLyrics"
     );
     let schemas = &doc["components"]["schemas"];
+    assert_eq!(
+        schemas["AlignmentSettings"]["properties"]["bars_per_line"]["maximum"],
+        4
+    );
+    assert_eq!(schemas["Meter"]["enum"], json!(["2/4", "3/4", "4/4", "6/8"]));
+    assert!(schemas["LyricAlignment"]["properties"]["lines"].is_object());
+    for name in ["SaveDraft", "Draft"] {
+        assert_eq!(schemas[name]["properties"]["melody"]["maxItems"], 512);
+    }
+    assert_eq!(schemas["MelodyNote"]["properties"]["pitch"]["maximum"], 127);
     assert_eq!(
         schemas["LyricSection"]["properties"]["chords"]["maxItems"],
         64

@@ -2424,3 +2424,46 @@ cargo test --locked --offline -j 1 -p quya-server --lib --bin quya-server -- dra
 cd web
 node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec --test-name-pattern='chord|share|public app|owner can revoke|deleted version' tests/chords.test.mjs tests/ui/lyricStructure.test.mjs tests/shareLinksSql.test.mjs tests/ui/shareLinks.test.mjs
 ~~~
+
+<a id="s115"></a>
+
+### S115 · Melody piano roll / 旋律钢琴卷帘 / 旋律鋼琴捲簾
+
+**English** · After migration 0033 apply `0034_draft_melody.sql`, then `0035_draft_alignment.sql`. Existing drafts start with an empty melody and no alignment. The piano roll displays beats starting at 1. Storage starts at tick 0 with four ticks per beat. For example, `start=0` and `end=4` occupy the first beat. The next note may start at tick 4.
+
+**简体中文** · 在迁移 0033 之后依次应用 `0034_draft_melody.sql` 和 `0035_draft_alignment.sql`。旧草稿默认为空旋律、无对齐。卷帘从第 1 拍显示，存储从第 0 格计数，每拍四格。例如 `start=0`、`end=4` 占第一拍，下一个音符可从第 4 格开始。
+
+**繁體中文** · 在遷移 0033 之後依序套用 `0034_draft_melody.sql` 和 `0035_draft_alignment.sql`。舊草稿預設為空旋律、無對齊。捲簾從第 1 拍顯示，儲存從第 0 格計數，每拍四格。例如 `start=0`、`end=4` 佔第一拍，下一個音符可從第 4 格開始。
+
+| Field or action / 字段或操作 / 欄位或操作 | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `melody` | Up to 512 notes in time order across the draft. Omit to keep the track or send `[]` to clear it. | 整份草稿按时间排列，最多 512 个音符。省略保留，传 `[]` 清空。 | 整份草稿依時間排列，最多 512 個音符。省略保留，傳入 `[]` 清空。 |
+| `pitch`, `start`, `end` | Integers only. MIDI pitch 0–127 and `0 ≤ start < end ≤ 4096`. The end is exclusive. Overlaps are invalid even across pitches. | 均为整数。MIDI 音高 0–127，`0 ≤ start < end ≤ 4096`。不含终点，不同音高也不能重叠。 | 均為整數。MIDI 音高 0–127，`0 ≤ start < end ≤ 4096`。不含終點，不同音高也不能重疊。 |
+| ← → ↑ ↓ | Focus a note to move it. Shift with ← or → adjusts its start. Alt with ← or → adjusts its end. Delete removes it. | 聚焦音符后用方向键移动。Shift 加左右键改起点，Alt 加左右键改终点，Delete 删除。 | 聚焦音符後用方向鍵移動。Shift 加左右鍵改起點，Alt 加左右鍵改終點，Delete 刪除。 |
+| Quantize / 量化 | Round both edges to whole beats, keeping at least one beat per note. A collision cancels the operation. Transposing beyond the pitch limits also leaves the entire track unchanged. | 起止取整拍，每个音符至少一拍。量化导致重叠或移调越界时整轨保持原样。 | 起訖取整拍，每個音符至少一拍。量化導致重疊或移調越界時整軌保持原樣。 |
+
+<a id="s116"></a>
+
+### S116 · Bar and syllable alignment / 小节与音节对齐 / 小節與音節對齊
+
+**English** · Choose 2/4, 3/4, 4/4 or 6/8 and 1–4 bars per line. Each bar has 2, 3, 4 or 6 syllable slots respectively. In 6/8 a slot is one eighth note. The target is slots per bar × bars per line. Each Han character and each digit counts as one. English counts use spelling estimates. Blank and punctuation-only lines keep their source positions and contribute no rows. A ↳ marks a word continuing into another bar.
+
+**简体中文** · 可选 2/4、3/4、4/4 或 6/8 拍，每行 1–4 小节。每小节分别有 2、3、4、6 个音节位，6/8 每位对应一个八分音符。目标为每小节位数乘以每行小节数。每个汉字和每位数字各算一个音节，英文按拼写估算。空行和纯标点行跳过，后续行号不变。↳ 表示单词延续到下一小节。
+
+**繁體中文** · 可選 2/4、3/4、4/4 或 6/8 拍，每行 1–4 小節。每小節分別有 2、3、4、6 個音節位，6/8 每位對應一個八分音符。目標為每小節位數乘以每行小節數。每個漢字和每位數字各算一個音節，英文依拼寫估算。空行與純標點行略過，後續行號不變。↳ 表示單字延續到下一小節。
+
+| Draft API / 草稿接口 / 草稿介面 | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `PUT /api/drafts/{id}` | Send `revision`, `sections` and optional `melody` and `alignment`. Creation uses revision 0 and `start`. A change to either feature advances the revision. An identical retry keeps it. | 传修订号和段落，可带旋律与对齐设置。首存传修订号 0 和 `start`。单改旋律或对齐也增加修订号，相同内容重试不增加。 | 傳入修訂號與段落，可帶旋律及對齊設定。首次儲存傳修訂號 0 和 `start`。單改旋律或對齊也增加修訂號，相同內容重試不增加。 |
+| `alignment` | Send only `meter` and `bars_per_line`. Omission retains the settings. The server recomputes results from the submitted lyrics. Send `null` to remove alignment. | 只传 `meter` 和 `bars_per_line`，省略对齐字段则沿用设置。服务端根据本次歌词重算结果，传 `null` 移除对齐。 | 只傳 `meter` 和 `bars_per_line`，省略對齊欄位則沿用設定。伺服器依本次歌詞重算結果，傳入 `null` 移除對齊。 |
+| `GET /api/drafts/{id}` | Returns the melody and either null or an alignment with `settings` and `lines`. Each row has one-based `section` and `line`, `syllables`, occupancy in `bars`, `delta` and `flagged`. | 返回旋律和对齐结果。未启用时对齐为 null，否则含设置和逐行统计。段落与行号从 1 开始。每行记录音节数、各小节占用、偏差和标记。 | 傳回旋律與對齊結果。未啟用時對齊為 null，否則含設定與逐行統計。段落與行號從 1 開始。每行記錄音節數、各小節佔用、偏差與標記。 |
+| `delta = syllables − target` | Flag an absolute difference ≥ 2. With one 4/4 bar, six syllables give `bars=[4,2]` and `delta=+2`. Suggestions select surplus words or put the cursor after the last word on short lines. | 绝对偏差 ≥ 2 时标记。目标为一个 4/4 小节时，六个音节得到 `bars=[4,2]`、`delta=+2`。建议只选中超出位置的词，或将光标放在短行末词之后。 | 絕對偏差 ≥ 2 時標記。目標為一個 4/4 小節時，六個音節得到 `bars=[4,2]`、`delta=+2`。建議只選取超出位置的詞，或將游標放在短行末詞之後。 |
+| `400` / `409` | Correct invalid notes or settings. For a revision conflict, keep a copy of local edits before reopening. | 修正无效音符或设置。发生修订冲突时，先保留本地修改再重开。 | 修正無效音符或設定。發生修訂衝突時，先保留本機變更再重新開啟。 |
+
+**Targeted synthetic checks / 定向合成验证 / 定向合成驗證**
+
+~~~sh
+cargo test --locked --offline -j 1 -p quya-server --lib --bin quya-server -- drafts::melody::tests drafts::alignment::tests invalid_melody_is_rejected draft_routes_require_auth_and_expose_structured_sections --test-threads=1
+cd web
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec tests/draftTrackCopy.test.mjs tests/melody.test.mjs tests/alignment.test.mjs tests/draftTracksSql.test.mjs tests/ui/pianoRoll.test.mjs tests/ui/alignment.test.mjs
+~~~

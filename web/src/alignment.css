@@ -1,0 +1,29 @@
+.alignment {
+  display: grid;
+  min-width: 0;
+  gap: .75rem;
+  grid-template-columns: minmax(0, 1fr);
+  font-variant-numeric: tabular-nums;
+}
+.alignment-tools { display: flex; align-items: center; gap: .5rem 1rem; flex-wrap: wrap; font-size: .88rem; }
+.alignment-tools label { flex: 1 1 7rem; }
+.alignment-tools select { font-size: .9rem; padding: .5rem; }
+.alignment-tools strong { color: var(--focus-ink); }
+.alignment-lines { list-style: none; margin: 0; padding: 0; max-height: 28rem; overflow: auto; }
+.alignment-lines li { padding: .75rem; border-bottom: 1px solid var(--line); }
+.alignment-lines li[data-flagged=true] { border-left: 3px solid var(--focus-ink); background: var(--tint); }
+.alignment-bars { display: flex; flex-wrap: wrap; gap: .4rem; margin: .45rem 0; }
+.alignment-bars > div {
+  display: grid;
+  gap: .3rem;
+  flex: 1 1 7rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: .45rem .65rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+}
+.alignment-bars > div[data-overflow=true] { border-style: dashed; border-color: var(--focus-ink); }
+.alignment-bars small { color: var(--muted); }
+.alignment-bars span { white-space: pre-wrap; }

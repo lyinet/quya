@@ -5,6 +5,10 @@ import { Load, RequestError, useAction, useWorkspaceApi } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import { destination, draftPayload, validChords, validSections } from './drafts'
 import type { Draft, DraftRoute, DraftSummary, Section, Source } from './drafts'
+import { sameMelody } from './melody'
+import type { MelodyNote } from './melody'
+import { alignSections, sameAlignment } from './alignment'
+import type { AlignmentSettings, LyricAlignment } from './alignment'
 import type { ProducerRoute } from './producers'
 import { DirectionDetails } from './DirectionDetails'
 import { Locale, useText } from './locale'
@@ -87,7 +91,10 @@ export function DraftEditor(props: EditorProps) {
     onReuse={choice => saved && setSeed(seedDraft(saved, choice))} />
 }
 
-function confirmsSave(draftId: string, saved: Draft | undefined, submitted: Section[], result: Draft) {
+type Snapshot = { sections: Section[], melody: MelodyNote[], alignment: LyricAlignment | null }
+
+function confirmsSave(draftId: string, saved: Draft | undefined, snapshot: Snapshot, result: Draft) {
+  const { sections: submitted, melody, alignment } = snapshot
   const matches = (sections: Section[]) => Array.isArray(sections) && sections.length === submitted.length &&
     submitted.every(({ kind, text, chords = [] }, i) => {
       const actual = sections[i]
@@ -96,11 +103,14 @@ function confirmsSave(draftId: string, saved: Draft | undefined, submitted: Sect
         received.length === chords.length && chords.every((chord, j) => chord === received[j])
     })
   if (result?.id !== draftId || !matches(result.sections) || !Number.isSafeInteger(result.revision)) return false
+  if (!sameMelody(melody, result.melody === undefined && !saved?.melody?.length ? [] : result.melody)) return false
+  if ((saved?.alignment && result.alignment === undefined) || !sameAlignment(alignment, result.alignment)) return false
   if (!saved) return result.revision > 0
   // save_draft returns the existing revision for an identical snapshot.
   return result.id === saved.id && result.project_id === saved.project_id && result.song_id === saved.song_id &&
     result.version_id === saved.version_id &&
-    (result.revision > saved.revision || (result.revision === saved.revision && matches(saved.sections)))
+    (result.revision > saved.revision || (result.revision === saved.revision &&
+      matches(saved.sections) && sameMelody(melody, saved.melody ?? []) && sameAlignment(alignment, saved.alignment)))
 }
 
 function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, onReuse }: EditorProps & {
@@ -123,6 +133,8 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
   const item = (saved ?? source).direction
   const [title, setTitle] = useState(item.title)
   const [sections, setSections] = useState<Section[]>(() => saved?.sections ?? [seed?.section ?? {kind: 'verse', text: ''}])
+  const [melody, setMelody] = useState<MelodyNote[]>(() => saved?.melody ?? [])
+  const [alignment, setAlignment] = useState<AlignmentSettings | null>(() => saved?.alignment?.settings ?? null)
   const [editNumber, setEditNumber] = useState(0)
   const [dirty, setDirty] = useState(false)
   const { run, busy, error, errorCode } = useAction()
@@ -169,12 +181,18 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
   function persist(nextSections: Section[]) {
     if (busy || deleting || draftRemoved || !validSections(nextSections)) return
     const start = source && { ...source, ...destination(project?.id ?? '', name, song?.id ?? '', title) }
-    const payload = draftPayload(nextSections, saved?.revision ?? 0, start)
+    const payload = {
+      ...draftPayload(nextSections, saved?.revision ?? 0, start),
+      ...((melody.length || saved?.melody?.length) && { melody }),
+      ...((alignment || saved?.alignment) && { alignment }),
+    }
+    // Rhyme replacement submits the new text before the editor state has updated.
+    const snapshot = { sections: nextSections, melody, alignment: alignment && alignSections(nextSections, alignment) }
     void run(async signal => {
       const result = await api<Draft>(`/api/drafts/${id}`, {
         method: 'PUT', signal, body: JSON.stringify(payload),
       })
-      if (!confirmsSave(id, saved, nextSections, result)) {
+      if (!confirmsSave(id, saved, snapshot, result)) {
         throw new RequestError(structureCopy.en.unconfirmed, structureCopy.zh.unconfirmed, undefined, 'draft_unconfirmed')
       }
       return result
@@ -223,6 +241,8 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
             deletedVersions={deletedVersions} language={generationLanguage} onVersion={setLatest} />}
         </aside>
         <LyricStructureEditor api={api} sections={sections} update={update} lockedSection={seed?.section}
+          melody={melody} editMelody={next => { setMelody(next); setDirty(true) }}
+          alignment={alignment} editAlignment={next => { setAlignment(next); setDirty(true) }}
           saveReplacement={saved && validSections(sections) ? persist : undefined}
           revision={saved?.revision} analysisLanguage={generationLanguage[0]} editNumber={editNumber}
           dirty={dirty} busy={busy} canSave={Boolean(canSave)} error={error}

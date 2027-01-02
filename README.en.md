@@ -20,11 +20,17 @@ The **Inspiration inbox** stores text, voice, humming, photo, video, ambient, st
 
 ### 3. Edit a lyric draft
 
+Open **Melody · Piano roll**. Click an empty cell to place a note or use **Add note** to append one. Drag the center up or down for pitch and sideways for timing. Drag either edge to change the start or end. Select a note and choose **Delete note** to remove it. **Quantize to beats** rounds both edges to whole beats. The melody ±1 semitone buttons transpose the entire track. Notes can touch but cannot overlap. [S115 · Piano roll](docs/development.md#s115)
+
+Choose **Add bar & syllable alignment**, then set **Time signature** and **Bars per line**. The default is one bar of 4/4. A line with six syllables fills four slots and spills two into a second bar. A difference of two or more syllables in either direction gets a **Check fit** flag. Select a suggestion to place the cursor or highlight a range for editing. You decide what to change. [S116 · Bar and syllable alignment](docs/development.md#s116)
+
+Choose **Save draft** to keep the melody and alignment with your lyrics. Reopen the draft and expand the piano roll to continue. The lyric editor defaults to English and also offers Simplified and Traditional Chinese.
+
 Under **Chord progression**, choose **Add a common chord** or enter a symbol such as `F#m7` or `Bb/D` and press Enter. Use ← and → to reorder chords and × to remove one. **Transpose all sections** moves every root and slash bass by one semitone. Choose **Save draft** to keep the changes with this revision. Reopen the draft to continue. [S110 · Chord progressions](docs/development.md#s110)
 
 Use **Add section**, **Duplicate** and ↑/↓ to arrange verses, choruses and bridges. Under **Structure template**, preview **Verse & chorus**, **Pop with bridge** or **AABA**, then choose **Apply template**. Extra sections stay at the end. Select a starred section to fix it. After analysis, select a line number to edit the original line. **Save draft** records the revision. [S100 · Lyric structure](docs/development.md#s100)
 
-Select a word anywhere in a lyric section, or place the cursor on a line to use its ending. Choose **Find rhymes** below the text. The local dictionary groups **Same rhyme** and **Near rhyme** suggestions and labels each word’s part of speech. Choosing a word in a complete, saved draft **saves all pending lyric edits** in the new revision. For a new or incomplete draft, finish the sections and choose **Save draft**. [S106 · Rhyme suggestions](docs/development.md#s106)
+Select a word anywhere in a lyric section, or place the cursor on a line to use its ending. Choose **Find rhymes** below the text. The local dictionary groups **Same rhyme** and **Near rhyme** suggestions and labels each word’s part of speech. Choosing a word in a complete, saved draft **saves all pending changes** in the new revision, including melody and alignment edits. For a new or incomplete draft, finish the sections and choose **Save draft**. [S106 · Rhyme suggestions](docs/development.md#s106)
 
 Open a new or saved draft. Below **Add section**, choose **Rhyme & rhythm → Analyze lyrics** to check the current text, including unsaved edits. Each row shows its section and line, character count and estimated syllables. Matching endings share a color and group number. Suggestions point to repeated or similar lines, unusually long or short lines and unmatched endings. Editing or reordering sections clears the report. Analysis does not save a version or spend credits. [S95 · Lyric analysis](docs/development.md#s95)
 

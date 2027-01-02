@@ -55,6 +55,18 @@ struct LyricSuggestion {
 
 const MAX_LINES: usize = 512;
 
+fn normalize(word: &str) -> String {
+    word.replace(['\'', '’'], "").to_ascii_lowercase()
+}
+
+// The draft grid needs counts only, without the pairwise rhyme and repeat analysis.
+pub(crate) fn syllable_count(text: &str) -> usize {
+    sounds::tokens(text)
+        .into_iter()
+        .map(|word| sounds::syllables(&normalize(word)))
+        .sum()
+}
+
 // At most one insertion, deletion or substitution. Avoid treating a single
 // shared word or a tiny refrain as a near match.
 fn one_edit<T: Eq>(a: &[T], b: &[T]) -> bool {
@@ -96,10 +108,7 @@ impl AnalyzeLyrics {
                 if index == MAX_LINES {
                     return None;
                 }
-                let words: Vec<_> = tokens
-                    .iter()
-                    .map(|word| word.replace(['\'', '’'], "").to_ascii_lowercase())
-                    .collect();
+                let words: Vec<_> = tokens.iter().map(|word| normalize(word)).collect();
                 let letters: Vec<_> = words.iter().flat_map(|word| word.chars()).collect();
                 let mut near = None;
                 let mut exact = None;
