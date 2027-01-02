@@ -7606,3 +7606,109 @@ test('simulated provider ignores an obsolete attempt of a batch retry on a diffe
   assert.deepEqual(state.versions, [7])
   assert.equal(state.posts.length, 1)
 })
+
+test('version batch deleting the open draft retires the editor and keeps the deletion receipt', async t => {
+  const { render, state, click, container } = setup(t, [], { tree: true })
+  state.nodes = [{ id: 'original', version_number: 1, parent_version_id: null, is_draft: true,
+    status: null, mock: null, favorite: false, is_release: false, rating: null, created_at: '2030-01-01T00:00:00Z' }]
+  state.respond = path => {
+    assert.equal(path, '/api/songs/song/versions/batch')
+    const { action } = state.posts.at(-1)[1]
+    if (action === 'delete') state.nodes = []
+    return [{ version_id: 'original', status: action === 'delete' ? 'deleted' : 'ready' }]
+  }
+  await render()
+  await click('Select V1')
+  await click('Preview deletion')
+  assert.match(container.textContent, /V1 · Current draft · Will be deleted/)
+  await click('Delete listed leaves')
+  assert.match(container.textContent, /V1 · Deleted/)
+  assert.match(container.textContent, /This draft was deleted/)
+  assert.doesNotMatch(container.textContent, /Save draft|Generate preview/)
+  assert.match(container.textContent, /All drafts/)
+})
+
+test('deleting an older version keeps the submitted preview stream, pause choice and cancellation refund', async t => {
+  const { render, state, click, container, button } = setup(t, [], { tree: true })
+  const original = { id: 'original', version_number: 1, parent_version_id: null, is_draft: true,
+    status: null, mock: null, favorite: false, is_release: false, rating: null, created_at: '2030-01-01T00:00:00Z' }
+  state.nodes = [original, { ...original, id: 'old', version_number: 2, parent_version_id: 'original',
+    is_draft: false, mock: true, status: 'succeeded' }]
+  const oldJob = { ...job('old-job', 'succeeded', 1), version_number: 2, version_id: 'old', cost_credits: 5 }
+  state.rows = [oldJob]
+  state.account = () => ({ ...emptyQueue, ...accountQueue(state.rows) })
+  state.respond = path => {
+    if (path === base) {
+      state.rows = [job('fresh', 'queued'), oldJob]
+      return state.rows[0]
+    }
+    if (path === base + '/fresh/cancel') {
+      state.rows[0] = { ...job('fresh', 'cancelled'), queue_version: 2 }
+      return state.rows[0]
+    }
+    assert.equal(path, '/api/songs/song/versions/batch')
+    const { action } = state.posts.at(-1)[1]
+    if (action === 'delete') {
+      state.nodes = [original]
+      state.rows[1] = { ...oldJob, version_id: null, version_number: null }
+    }
+    return [{ version_id: 'old', status: action === 'delete' ? 'deleted' : 'ready' }]
+  }
+  await render()
+  await click('Generate preview')
+  const stream = state.streams.at(-1)
+  assert.equal(stream.signal.aborted, false)
+  const schedule = () => container.findAll('SELECT').find(s => s.textContent.includes('In 1 hour'))
+  await act(async () => { schedule().value = 'hour'; schedule().emit('change') })
+  const reads = state.historyReads
+  await click('Select V2')
+  await click('Preview deletion')
+  await click('Delete listed leaves')
+  assert.match(container.textContent, /V2 · Deleted/)
+  assert.equal(stream.signal.aborted, false, 'deleting the previous output must keep the new job connected')
+  assert.ok(state.historyReads > reads)
+  assert.equal(schedule().value, 'hour')
+  assert.equal(container.findAll('PROGRESS')[0].getAttribute('value'), '1')
+  assert.equal(button('Cancel queued job').getAttribute('disabled'), null)
+  await click('Cancel queued job')
+  assert.equal(stream.signal.aborted, true)
+  assert.match(container.textContent, /credits were returned/i)
+  assert.equal(state.posts.filter(([url]) => url.endsWith('/cancel')).length, 1)
+  assert.equal(state.posts.filter(([url]) => url === base).length, 1)
+})
+
+test('deleting the displayed preview hides its player but preserves the successful job in all languages', async t => {
+  const { render, state, click, container, language } = setup(t, [], { tree: true })
+  const root = { id: 'original', version_number: 1, parent_version_id: null, is_draft: true,
+    status: null, mock: null, favorite: false, is_release: false, rating: null, created_at: '2030-01-01T00:00:00Z' }
+  state.nodes = [root]
+  await render()
+  state.respond = path => {
+    if (path === base) {
+      state.nodes.push({ ...root, id: 'output', version_number: 2, parent_version_id: root.id,
+        is_draft: false, status: 'succeeded', mock: true })
+      state.rows = [{ ...job('done', 'succeeded'), version_number: 2, version_id: 'output',
+        audio_url: base + '/done/audio', cost_credits: 5 }]
+      return state.rows[0]
+    }
+    assert.equal(path, '/api/songs/song/versions/batch')
+    const deleting = state.posts.at(-1)[1].action === 'delete'
+    if (deleting) state.nodes = [root]
+    // Deliberately leave the history response stale.
+    return [{ version_id: 'output', status: deleting ? 'deleted' : 'ready' }]
+  }
+  await click('Generate preview')
+  assert.ok(container.findAll('AUDIO').length)
+  await click('Select V2')
+  await click('Preview deletion')
+  await click('Delete listed leaves')
+  assert.equal(container.findAll('AUDIO').length, 0)
+  assert.match(container.textContent, /This preview version was deleted/)
+  assert.match(container.textContent, /Completed \(1\)/)
+  assert.doesNotMatch(container.textContent, /Generate preview|Saved V2/)
+  await language('zh')
+  assert.match(container.textContent, /此试听版本已删除/)
+  await language('zh-Hant')
+  assert.match(container.textContent, /此試聽版本已刪除/)
+  assert.equal(state.posts.length, 3)
+})

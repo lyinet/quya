@@ -1,4 +1,15 @@
 .version-tree { margin-top: 1.25rem; gap: .75rem; font-size: .92rem; }
+.version-batch {
+  display: grid;
+  gap: .65rem;
+  padding: .9rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.version-batch ul { margin: .55rem 0; padding-inline-start: 1.3rem; }
+.version-batch li { margin-block: .25rem; }
+.version-batch [role="group"] .version-actions { margin-top: .8rem; }
 .version-toolbar, .version-filters, .version-order, .version-rating, .version-actions, .version-list li {
   display: flex;
   align-items: center;

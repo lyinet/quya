@@ -7,6 +7,9 @@ import { LyricComparison } from './LyricComparison'
 import { ReleaseSheetActions } from './ReleaseSheetActions'
 import { useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
+import { useVersionBatch } from './useVersionBatch'
+import { batchCopy } from './versionBatch'
+import type { VersionOutcome } from './versionBatch'
 import {
   blindResultsUrl, blindWinRate, comparisonReducer, emptyComparison, loadVersions, needsVersionRead, recommendedVersionId,
   isRestoredVersion, restoreLyricsPath, saveBlindResult, saveFavorite, saveRating, saveRelease, saveTags, sides,
@@ -33,6 +36,9 @@ interface Props {
   generationLanguage?: GenerationHistoryLanguage
   allowReuse: boolean
   onReuse: (choice: ReuseChoice) => void
+  onDeleting?: (pending: boolean) => void
+  onDeleted?: (ids: Set<string>) => void
+  draftRemoved?: boolean
 }
 
 interface TagChange {
@@ -73,7 +79,8 @@ export function VersionTree(props: Props) {
   return <SongVersions key={props.songId} {...props} />
 }
 
-function SongVersions({ api, songId, currentId, revision, base, latest, generationLanguage, allowReuse, onReuse }: Props) {
+function SongVersions({ api, songId, currentId, revision, base, latest, generationLanguage, allowReuse, onReuse,
+  onDeleting, onDeleted, draftRemoved }: Props) {
   const locale = useContext(Locale)
   const [selectedLanguage, setSelectedLanguage] = useState<VersionLanguage>()
   const lang = selectedLanguage ?? locale
@@ -91,17 +98,23 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
   const restoring = useAction()
   const [restoreSourceId, setRestoreSourceId] = useState<string>()
   const [restoreNotice, setRestoreNotice] = useState('')
-  const busy = editing || tagging
   // Save results independently from optional stars and hearts, even after closing the dialog.
   const recording = useAction()
   const clearing = useAction()
   const historyPending = useRef(false)
   const [lastPick, setLastPick] = useState<BlindPick | null>(null)
   const [historyRevision, setHistoryRevision] = useState(0)
-  const historyBusy = recording.busy || clearing.busy
-  const writing = busy || historyBusy || restoring.busy
   const key = `${songId}:${attempt}`
   const loading = needsVersionRead(result, key, latest)
+  const nodes = result?.nodes ?? []
+  const batch = useVersionBatch({
+    api, songId, nodes, currentId, lang, canDeleteCurrent: allowReuse, apply: applyBatch, setDeleting: onDeleting,
+    disabled: loading || !!result?.refreshFailed || !!unconfirmed || editing || tagging ||
+      recording.busy || clearing.busy || restoring.busy,
+  })
+  const busy = editing || tagging || batch.busy
+  const historyBusy = recording.busy || clearing.busy
+  const writing = busy || historyBusy || restoring.busy
   const read = useEffectEvent((signal: AbortSignal) => loadVersions(api, songId, signal))
   useEffect(() => {
     // A background read must not overwrite a confirmed write.
@@ -129,6 +142,30 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
     })
     return () => controller.abort()
   }, [key, latest, loading, writing, clearError, unconfirmed])
+
+  function applyBatch(items: VersionOutcome[]) {
+    const statuses = new Map(items.map(item => [item.version_id, item.status]))
+    const removed = new Set(items.filter(item => item.status === 'deleted').map(item => item.version_id))
+    setResult(previous => {
+      if (!previous?.nodes) return previous
+      const nodes = previous.nodes.filter(node => !removed.has(node.id)).map(node => {
+        const status = statuses.get(node.id)
+        return status === 'favorited' || status === 'unfavorited' ? { ...node, favorite: status === 'favorited' } : node
+      })
+      return { ...previous, nodes }
+    })
+    if (removed.size) {
+      if (sides.some(side => removed.has(selection[side] ?? ''))) select('clear')
+      if (reuseId && removed.has(reuseId)) setReuseId(null)
+      setLastPick(null)
+      onDeleted?.(removed)
+    }
+    // Deletion also changes blind scores. Refresh after conflicts to discover
+    // children that may have been created since the preview.
+    if (items.some(item => item.status !== 'favorited' && item.status !== 'unfavorited')) {
+      setAttempt(value => value + 1)
+    }
+  }
 
   function applyScores(scores: BlindScore[] | null) {
     setResult(prev => {
@@ -228,7 +265,6 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
   }
 
   const snapshotKey = result?.snapshotKey
-  const nodes = result?.nodes ?? []
   const release = nodes.find(node => node.is_release)
   const recommendedId = recommendedVersionId(nodes)
   const allRows = versionRows(nodes)
@@ -274,7 +310,7 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
       {/* Remount to abort a pending export when the language or saved snapshot changes. */}
       {result?.nodes && <ReleaseSheetActions key={`${lang}:${release?.id}:${loading}:${writing}`}
         api={api} songId={songId} release={release} disabled={writing || loading || !!result.refreshFailed} />}
-      {!allowReuse && <p>{reuse.saveFirst}</p>}
+      {draftRemoved ? <p role="status">{batchCopy[lang].removedDraft}</p> : !allowReuse && <p>{reuse.saveFirst}</p>}
       {loading && <p role="status">{copy.loading}</p>}
       {!loading && !result?.nodes && <p role="alert" className="form-error">{copy.loadFailed}</p>}
       {!loading && result?.refreshFailed && <p role="alert" className="form-error">{copy.refreshFailed}</p>}
@@ -287,9 +323,10 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
       {lastPick && <RecordStatus feedback={blind} />}
       {clearing.busy && <p role="status">{copy.clearing}</p>}
       {clearing.error && <p role="alert" className="form-error">{copy.clearFailed} {clearing.error}</p>}
-      <BlindHistory api={api} revision={`${snapshotKey}:${historyRevision}`} busy={historyBusy}
+      <BlindHistory api={api} revision={`${snapshotKey}:${historyRevision}`} busy={historyBusy || batch.busy}
         clear={() => void writeHistory('clear')} />
       {result?.nodes && <>
+        {batch.panel}
         {nodes.length > 1 && <div className="version-toolbar">
           <p role="status">
             {(!a || !b) && copy.hint} {a && `A · V${a.node.version_number}`} {a && b && '↔'} {b && `B · V${b.node.version_number}`}
@@ -347,6 +384,7 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
                     save={(tags, done) => setTags({ id: node.id, name, tags, done })} />
                 </div>
                 <div className="version-actions">
+                  {batch.toggle(node)}
                   {!recommended && releaseAction}
                   <button type="button" aria-label={`${favoriteLabel} ${name}`} title={favoriteLabel}
                     aria-pressed={node.favorite} disabled={busy || loading}

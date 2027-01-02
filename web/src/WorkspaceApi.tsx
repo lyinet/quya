@@ -63,6 +63,10 @@ export function useWorkspaceApi({ session, setSession }: {
         if (url === deleteProfilePath) {
           throw new RequestError('Reload copies to check the list.', '请重新加载副本以核对列表。', 401)
         }
+        if ((options.method === 'DELETE' && url.startsWith('/api/project-templates/')) ||
+          (url.endsWith('/versions/batch') && typeof options.body === 'string' && JSON.parse(options.body).action === 'delete')) {
+          throw new RequestError('Confirm deletion again.', '请再次确认删除。', 401)
+        }
         response = await send(next)
       }
       if (response.status === 401) {

@@ -3,14 +3,22 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{PgConnection, PgPool, Result, Row};
+use sqlx::{FromRow, PgConnection, PgPool, Result, Row};
 use uuid::Uuid;
 
 use crate::domain::{
     BlindResult, BlindScore, ChannelCapability, CreditAccount, CreditLedgerEntry, GenerationJob,
     Inspiration, JobEvent, Lyrics, MusicGene, NewVersion, Project, ProjectTemplate, Song,
-    SongVersion, VersionNode,
+    SongVersion, TemplateDetail, TemplateSong, TemplateVersion, VersionNode,
 };
+
+#[derive(Debug, thiserror::Error)]
+pub enum TemplateError {
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+    #[error("Template name already in use")]
+    NameTaken,
+}
 
 #[derive(Clone, Copy)]
 pub struct Page {
@@ -46,6 +54,34 @@ struct VersionSnapshot {
     satisfaction: Option<i16>,
     sections: Option<Value>,
     forbidden_words: Vec<String>,
+}
+
+impl ProjectSnapshot {
+    fn preview(self) -> Vec<TemplateSong> {
+        self.songs
+            .into_iter()
+            .map(|song| TemplateSong {
+                title: song.title,
+                versions: song
+                    .versions
+                    .into_iter()
+                    .map(|version| TemplateVersion {
+                        version_number: version.version_number,
+                        sections: version
+                            .sections
+                            .as_ref()
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|section| {
+                                serde_json::from_value(section["kind"].clone()).ok()
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
 }
 
 impl Page {
@@ -88,6 +124,14 @@ impl Workspace {
             .await
     }
 
+    pub async fn project_stats(&self, project_id: Uuid) -> Result<crate::domain::ProjectStats> {
+        sqlx::query_as(include_str!("project_stats.sql"))
+            .bind(self.user_id)
+            .bind(project_id)
+            .fetch_one(&self.db)
+            .await
+    }
+
     pub async fn projects(&self, page: Page) -> Result<Vec<Project>> {
         sqlx::query_as(
             "SELECT * FROM projects WHERE user_id = $1
@@ -102,7 +146,8 @@ impl Workspace {
 
     pub async fn project_templates(&self, page: Page) -> Result<Vec<ProjectTemplate>> {
         sqlx::query_as(
-            "SELECT * FROM project_templates WHERE user_id = $1
+            "SELECT id, user_id, name, description, song_count, version_count, created_at, updated_at
+             FROM project_templates WHERE user_id = $1
              ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
         )
         .bind(self.user_id)
@@ -112,13 +157,93 @@ impl Workspace {
         .await
     }
 
+    pub async fn template_detail(&self, id: Uuid) -> Result<TemplateDetail> {
+        let row = sqlx::query("SELECT * FROM project_templates WHERE user_id = $1 AND id = $2")
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_one(&self.db)
+            .await?;
+        let snapshot: ProjectSnapshot = serde_json::from_value(row.try_get("snapshot")?)
+            .map_err(|e| sqlx::Error::Decode(e.into()))?;
+        Ok(TemplateDetail {
+            template: ProjectTemplate::from_row(&row)?,
+            songs: snapshot.preview(),
+        })
+    }
+
+    // Serialize both name writers per owner. S68 already allowed duplicate names,
+    // so existing snapshots must remain readable and individually renameable.
+    async fn check_template_name(
+        &self,
+        conn: &mut PgConnection,
+        name: &str,
+        editing: Option<Uuid>,
+    ) -> Result<(), TemplateError> {
+        sqlx::query("SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(self.user_id)
+            .fetch_one(&mut *conn)
+            .await?;
+        if let Some(id) = editing {
+            sqlx::query(
+                "SELECT id FROM project_templates WHERE user_id = $1 AND id = $2 FOR UPDATE",
+            )
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await?;
+        }
+        let taken: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM project_templates
+             WHERE user_id = $1 AND lower(name) = lower($2) AND id IS DISTINCT FROM $3)",
+        )
+        .bind(self.user_id)
+        .bind(name)
+        .bind(editing)
+        .fetch_one(conn)
+        .await?;
+        if taken {
+            return Err(TemplateError::NameTaken);
+        }
+        Ok(())
+    }
+
+    pub async fn rename_project_template(
+        &self,
+        id: Uuid,
+        name: &str,
+    ) -> Result<ProjectTemplate, TemplateError> {
+        let mut tx = self.db.begin().await?;
+        self.check_template_name(&mut tx, name, Some(id)).await?;
+        let template = sqlx::query_as(
+            "UPDATE project_templates SET name = $3, updated_at = now()
+             WHERE user_id = $1 AND id = $2 RETURNING *",
+        )
+        .bind(self.user_id)
+        .bind(id)
+        .bind(name)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(template)
+    }
+
+    pub async fn delete_project_template(&self, id: Uuid) -> Result<()> {
+        sqlx::query("DELETE FROM project_templates WHERE user_id = $1 AND id = $2 RETURNING id")
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_one(&self.db)
+            .await?;
+        Ok(())
+    }
+
     pub async fn save_project_template(
         &self,
         project_id: Uuid,
         name: &str,
-    ) -> Result<ProjectTemplate> {
+    ) -> Result<ProjectTemplate, TemplateError> {
         let mut tx = self.db.begin().await?;
         let snapshot = self.snapshot_project(&mut tx, project_id).await?;
+        self.check_template_name(&mut tx, name, None).await?;
         let song_count = i32::try_from(snapshot.songs.len()).unwrap_or(i32::MAX);
         let version_count = i32::try_from(
             snapshot
@@ -878,4 +1003,32 @@ impl Channels {
         .fetch_all(&self.0)
         .await
     }
+}
+
+#[test]
+fn template_preview_only_exposes_ordered_structure() {
+    use serde_json::json;
+    let mut version = json!({
+        "source_id":Uuid::new_v4(), "version_number":1, "favorite":false, "is_release":false,
+        "tags":[], "change_summary":"", "params":{}, "genes":{}, "forbidden_words":["hidden"],
+        "sections":[{"kind":"verse","text":"synthetic","annotation":"note"},
+                    {"kind":"chorus","text":"hook"},{"kind":"verse","text":"repeat"}]
+    });
+    let first = version.clone();
+    version["version_number"] = json!(3);
+    version["sections"] = Value::Null;
+    let snapshot: ProjectSnapshot = serde_json::from_value(json!({
+        "name":"Demo", "description":"", "songs":[
+            {"title":"Song", "versions":[first, version]}, {"title":"Empty","versions":[]}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(
+        json!(snapshot.preview()),
+        json!([
+            {"title":"Song","versions":[{"version_number":1,"sections":["verse","chorus","verse"]},
+                                        {"version_number":3,"sections":[]}]},
+            {"title":"Empty","versions":[]}
+        ])
+    );
 }

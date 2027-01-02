@@ -18,18 +18,20 @@ use axum::{
 };
 use futures_util::stream;
 use quya_server::{
-    drafts::RestoreLyrics,
     domain::{
         BlindResult, BlindScore, CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, NewVersion,
-        Project, ProjectTemplate, Song, SongVersion, VersionNode,
+        Project, ProjectStats, ProjectTemplate, Song, SongVersion, TemplateDetail, TemplateSong,
+        TemplateVersion, VersionNode,
     },
+    drafts::RestoreLyrics,
     generations::{
         CancelQueuedGenerations, DefaultProviderProfile, DuplicateProviderProfile, Generation,
         GenerationHistory, GenerationQueue, ProviderProfile, ProviderProfileCopy, ProviderProfiles,
         QueueCancellation, QueueMove, QueueRetry, RenameProviderProfile, ReorderGeneration,
         RetryFailedGenerations, SetQueuePause, SubmitGeneration,
     },
-    repository::Workspace,
+    repository::{TemplateError, Workspace},
+    version_batch::{BatchAction, BatchStatus, VersionBatch, VersionOutcome},
 };
 use serde::Deserialize;
 use utoipa::{
@@ -49,7 +51,14 @@ pub(super) fn routes() -> Router<AppState> {
         .merge(producers::routes())
         .route("/projects", get(projects).post(create_project))
         .route("/project-templates", get(project_templates))
+        .route(
+            "/project-templates/{template_id}",
+            get(template_detail)
+                .patch(rename_project_template)
+                .delete(delete_project_template),
+        )
         .route("/projects/{project_id}", get(project))
+        .route("/projects/{project_id}/stats", get(project_stats))
         .route(
             "/projects/{project_id}/template",
             post(save_project_template),
@@ -66,6 +75,7 @@ pub(super) fn routes() -> Router<AppState> {
             get(versions).post(create_version),
         )
         .route("/songs/{song_id}/version-tree", get(version_tree))
+        .route("/songs/{song_id}/versions/batch", post(batch_versions))
         .route("/songs/{song_id}/version-search", post(search_versions))
         .route("/versions/{version_id}/tags", put(set_tags))
         .route("/versions/{version_id}", get(version))
@@ -144,6 +154,48 @@ struct SaveProjectTemplate {
     name: String,
 }
 
+impl From<TemplateError> for ApiError {
+    fn from(error: TemplateError) -> Self {
+        match error {
+            TemplateError::NameTaken => Self::new(
+                StatusCode::CONFLICT,
+                "template_name_taken",
+                "This template name is already in use. / 模板名称已被使用。 / 範本名稱已被使用。",
+            ),
+            TemplateError::Database(sqlx::Error::RowNotFound) => Self::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "Project or template unavailable. / 项目或模板不可用。 / 專案或範本無法使用。",
+            ),
+            TemplateError::Database(_) => Self::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "Template request failed. / 模板请求失败。 / 範本請求失敗。",
+            ),
+        }
+    }
+}
+
+fn template_id(path: Id) -> Result<uuid::Uuid, ApiError> {
+    id(path).map_err(|_| {
+        ApiError::bad_request("Invalid template ID. / 模板编号无效。 / 範本編號無效。")
+    })
+}
+
+fn template_name(payload: Payload<SaveProjectTemplate>) -> Result<String, ApiError> {
+    let invalid = || {
+        ApiError::bad_request(
+            "Use 1–120 characters on one line for the template name. / 模板名称应为 1 至 120 个字符，限单行。 / 範本名稱應為 1 至 120 個字元，限單行。",
+        )
+    };
+    let input = body(payload).map_err(|_| invalid())?;
+    let value = input.name.trim();
+    if !(1..=120).contains(&value.chars().count()) || value.contains(char::is_control) {
+        return Err(invalid());
+    }
+    Ok(value.to_owned())
+}
+
 fn tag(raw: &str) -> Result<&str, ApiError> {
     // Match JavaScript trim(): include the BOM and reject NEL as a control character.
     let value = raw.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'));
@@ -220,18 +272,62 @@ async fn project_templates(
 #[utoipa::path(post, path = "/projects/{project_id}/template",
     params(("project_id" = Uuid, Path)), request_body = SaveProjectTemplate,
     responses((status = 201, body = ProjectTemplate), (status = 400, body = ErrorResponse),
-        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse),
+        (status = 409, body = ErrorResponse)),
     security(("bearerAuth" = [])))]
 async fn save_project_template(
     Session(repo): Session,
     path: Id,
     payload: Payload<SaveProjectTemplate>,
 ) -> Result<(StatusCode, Json<ProjectTemplate>), ApiError> {
-    let input = body(payload)?;
     let template = repo
-        .save_project_template(id(path)?, name(&input.name)?)
+        .save_project_template(id(path)?, &template_name(payload)?)
         .await?;
     Ok((StatusCode::CREATED, Json(template)))
+}
+
+#[utoipa::path(get, path = "/project-templates/{template_id}",
+    params(("template_id" = Uuid, Path)),
+    responses((status = 200, body = TemplateDetail), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn template_detail(
+    Session(repo): Session,
+    path: Id,
+) -> Result<Json<TemplateDetail>, ApiError> {
+    Ok(Json(
+        repo.template_detail(template_id(path)?)
+            .await
+            .map_err(TemplateError::from)?,
+    ))
+}
+
+#[utoipa::path(patch, path = "/project-templates/{template_id}",
+    params(("template_id" = Uuid, Path)), request_body = SaveProjectTemplate,
+    responses((status = 200, body = ProjectTemplate), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse),
+        (status = 409, body = ErrorResponse)), security(("bearerAuth" = [])))]
+async fn rename_project_template(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<SaveProjectTemplate>,
+) -> Result<Json<ProjectTemplate>, ApiError> {
+    Ok(Json(
+        repo.rename_project_template(template_id(path)?, &template_name(payload)?)
+            .await?,
+    ))
+}
+
+#[utoipa::path(delete, path = "/project-templates/{template_id}",
+    params(("template_id" = Uuid, Path)),
+    responses((status = 204), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn delete_project_template(Session(repo): Session, path: Id) -> Result<StatusCode, ApiError> {
+    repo.delete_project_template(template_id(path)?)
+        .await
+        .map_err(TemplateError::from)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(post, path = "/projects/{project_id}/clone",
@@ -279,6 +375,33 @@ async fn create_project_from_template(
     security(("bearerAuth" = [])))]
 async fn project(Session(repo): Session, path: Id) -> Result<Json<Project>, ApiError> {
     Ok(Json(repo.project(id(path)?).await?))
+}
+
+/// Project counts and settled credits in a single account-scoped snapshot.
+#[utoipa::path(get, path = "/projects/{project_id}/stats", params(("project_id" = Uuid, Path)),
+    responses((status = 200, body = ProjectStats), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn project_stats(Session(repo): Session, path: Id) -> Result<Json<ProjectStats>, ApiError> {
+    let project_id = id(path).map_err(|_| {
+        ApiError::bad_request("Invalid project ID. / 项目编号无效。 / 專案編號無效。")
+    })?;
+    let stats = repo
+        .project_stats(project_id)
+        .await
+        .map_err(|error| match error {
+            sqlx::Error::RowNotFound => ApiError::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "Project unavailable. / 项目不可用。 / 專案無法使用。",
+            ),
+            _ => ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "Could not load project statistics. / 无法读取项目统计。 / 無法載入專案統計。",
+            ),
+        })?;
+    Ok(Json(stats))
 }
 
 #[utoipa::path(post, path = "/projects/{project_id}/songs",
@@ -365,6 +488,40 @@ async fn version_tree(
     query: ListQuery,
 ) -> Result<Json<Vec<VersionNode>>, ApiError> {
     Ok(Json(repo.version_tree(id(path)?, page(query)?).await?))
+}
+
+/// Preview or edit up to 100 distinct versions in request order.
+#[utoipa::path(post, path = "/songs/{song_id}/versions/batch",
+    params(("song_id" = Uuid, Path)), request_body = VersionBatch,
+    responses((status = 200, body = [VersionOutcome]), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn batch_versions(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<VersionBatch>,
+) -> Result<Json<Vec<VersionOutcome>>, ApiError> {
+    let invalid = || {
+        ApiError::bad_request(
+            "Choose an action and 1–100 distinct versions for one song. / 请选择操作及同一首歌的 1 至 100 个不同版本。 / 請選擇操作及同一首歌的 1 至 100 個不同版本。",
+        )
+    };
+    let song_id = id(path).map_err(|_| invalid())?;
+    let input = body(payload).map_err(|_| invalid())?;
+    if !input.valid() {
+        return Err(invalid());
+    }
+    let outcomes = repo.batch_versions(song_id, input).await.map_err(|error| match error {
+        sqlx::Error::RowNotFound => ApiError::new(
+            StatusCode::NOT_FOUND, "not_found",
+            "Song unavailable. / 歌曲不可用。 / 歌曲無法使用。",
+        ),
+        _ => ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR, "internal_error",
+            "Reload the version tree to check results. / 请重新加载版本树核对结果。 / 請重新載入版本樹核對結果。",
+        ),
+    })?;
+    Ok(Json(outcomes))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -640,8 +797,9 @@ impl Modify for BearerAuth {
 #[derive(OpenApi)]
 #[openapi(
     paths(projects, create_project, project_templates, save_project_template, clone_project,
-        create_project_from_template, project, songs, create_song, song, versions, create_version, version,
-        version_tree, search_versions, set_tags, set_favorite, set_release, set_rating,
+        create_project_from_template, template_detail, rename_project_template, delete_project_template,
+        project, project_stats, songs, create_song, song, versions, create_version, version,
+        version_tree, batch_versions, search_versions, set_tags, set_favorite, set_release, set_rating,
         blind_results, record_blind_result, clear_blind_results,
         drafts::list, drafts::detail, drafts::save, drafts::reuse, drafts::release_sheet, drafts::lyric_pair, drafts::restore_lyrics,
         generations::profiles, generations::set_default_profile, generations::profile_copies,
@@ -654,6 +812,8 @@ impl Modify for BearerAuth {
         inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze,
         producers::list, producers::detail, producers::chat, producers::directions),
     components(schemas(CreateProject, CreateSong, CopyProject, SaveProjectTemplate, NewVersion, Project, ProjectTemplate, Song, SongVersion, RestoreLyrics,
+        ProjectStats, TemplateDetail, TemplateSong, TemplateVersion,
+        VersionBatch, BatchAction, VersionOutcome, BatchStatus,
         VersionNode, VersionSearch, SetVersionTags, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,
         CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, Generation, GenerationHistory, ReorderGeneration, QueueMove, SubmitGeneration, ProviderProfile, DuplicateProviderProfile, ProviderProfileCopy, RenameProviderProfile,
         ProviderProfiles, DefaultProviderProfile, GenerationQueue, SetQueuePause, CancelQueuedGenerations, QueueCancellation, RetryFailedGenerations, QueueRetry)),

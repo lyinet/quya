@@ -1925,17 +1925,17 @@ The existing **Version tree** defaults to English and now exposes **English**, *
 
 ### S68 · Project templates and cloning / 项目模板与克隆 / 專案範本與複製
 
-The draft library’s Projects panel lists the current account’s projects and immutable project templates. **Save as template** captures the project description, songs, version numbers, parent links, lyrics, parameters, genes, tags, favorite and release flags, and ratings. **Clone project** and **Create project from template** create new project, song, and version IDs while preserving that tree. They never copy `generation_jobs`, `generation_job_events`, frozen credits, or credit ledger rows. The four authenticated API paths are `GET /api/project-templates`, `POST /api/projects/{project_id}/template`, `POST /api/projects/{project_id}/clone`, and `POST /api/project-templates/{template_id}/projects`.
+The draft library’s Projects panel lists the current account’s projects and templates with immutable content snapshots. **Save as template** captures the project description, songs, version numbers, parent links, lyrics, parameters, genes, tags, favorite and release flags, and ratings. **Clone project** and **Create project from template** create new project, song, and version IDs while preserving that tree. They never copy `generation_jobs`, `generation_job_events`, frozen credits, or credit ledger rows. The four authenticated API paths are `GET /api/project-templates`, `POST /api/projects/{project_id}/template`, `POST /api/projects/{project_id}/clone`, and `POST /api/project-templates/{template_id}/projects`.
 
-草稿库的「项目」面板列出当前账号的项目和不可变项目模板。「存为模板」会保存项目描述、歌曲、版本号、父子关系、歌词、参数、基因、标签、收藏、正式版标记和评分。「克隆项目」与「从模板新建项目」会重新生成项目、歌曲和版本 ID，同时保留版本树。它们不会复制 `generation_jobs`、`generation_job_events`、冻结积分或积分流水。四个登录 API 路径分别是 `GET /api/project-templates`、`POST /api/projects/{project_id}/template`、`POST /api/projects/{project_id}/clone` 和 `POST /api/project-templates/{template_id}/projects`。
+草稿库的「项目」面板列出当前账号的项目和模板。模板的内容快照保持不变。「存为模板」会保存项目描述、歌曲、版本号、父子关系、歌词、参数、基因、标签、收藏、正式版标记和评分。「克隆项目」与「从模板新建项目」会重新生成项目、歌曲和版本 ID，同时保留版本树。它们不会复制 `generation_jobs`、`generation_job_events`、冻结积分或积分流水。四个登录 API 路径分别是 `GET /api/project-templates`、`POST /api/projects/{project_id}/template`、`POST /api/projects/{project_id}/clone` 和 `POST /api/project-templates/{template_id}/projects`。
 
-草稿庫的「專案」面板列出目前帳號的專案和不可變專案範本。「儲存為範本」會保存專案描述、歌曲、版本號、父子關係、歌詞、參數、基因、標籤、收藏、正式版標記和評分。「複製專案」與「從範本建立專案」會重新產生專案、歌曲和版本 ID，同時保留版本樹。它們不會複製 `generation_jobs`、`generation_job_events`、凍結積分或積分明細。四個登入 API 路徑分別是 `GET /api/project-templates`、`POST /api/projects/{project_id}/template`、`POST /api/project-templates/{template_id}/projects` 和 `POST /api/projects/{project_id}/clone`。
+草稿庫的「專案」面板列出目前帳號的專案和範本。範本的內容快照維持不變。「儲存為範本」會保存專案描述、歌曲、版本號、父子關係、歌詞、參數、基因、標籤、收藏、正式版標記和評分。「複製專案」與「從範本建立專案」會重新產生專案、歌曲和版本 ID，同時保留版本樹。它們不會複製 `generation_jobs`、`generation_job_events`、凍結積分或積分明細。四個登入 API 路徑分別是 `GET /api/project-templates`、`POST /api/projects/{project_id}/template`、`POST /api/project-templates/{template_id}/projects` 和 `POST /api/projects/{project_id}/clone`。
 
-The panel has separate empty states for no projects and no templates. A failed or stale operation keeps the current list intact and reports that the project change could not be confirmed. Its language selector has complete English, Simplified Chinese, and Traditional Chinese keys.
+The panel has separate empty states for no projects and no templates. A failed operation keeps the current list visible. On a name conflict, edit the name and retry. Its language selector has complete English, Simplified Chinese, and Traditional Chinese keys.
 
-「项目」面板分别处理没有项目和没有模板的空态。操作失败或版本过期时保留当前列表，并明确提示无法确认项目变更。面板语言选择器包含完整的英文、简体中文和繁体中文键。
+「项目」面板分别处理没有项目和没有模板的空态。操作失败时保留当前列表。重名时修改名称后重试。面板语言选择器包含完整的英文、简体中文和繁体中文键。
 
-「專案」面板分別處理沒有專案和沒有範本的空態。操作失敗或版本過期時保留目前列表，並明確提示無法確認專案變更。面板語言選擇器包含完整的英文、簡體中文和繁體中文鍵。
+「專案」面板分別處理沒有專案和沒有範本的空態。操作失敗時保留目前清單。重名時修改名稱後重試。面板語言選擇器包含完整的英文、簡體中文和繁體中文鍵。
 
 <a id="s69"></a>
 
@@ -1946,3 +1946,45 @@ Queue pause is account-wide. A running job continues, while every newly submitte
 队列暂停按账号生效。运行中的任务会继续执行，暂停账号新提交的任务会保持 `queued`，保留预扣积分和已确认排位，并在恢复前排除在 worker 领取范围之外。排队任务可以通过带版本校验的操作上移、下移或置顶。队列版本过期时返回明确冲突，界面要求刷新。合成调度测试验证新任务在暂停期间保持排队且没有预计等待时间，恢复后才会被选中。三语 UI 测试覆盖暂停、排队中已暂停状态、恢复、位置和排序控件。
 
 佇列暫停按帳號生效。執行中的任務會繼續處理，暫停帳號新提交的任務會保持 `queued`，保留預扣積分和已確認排位，並在恢復前排除於 worker 領取範圍之外。排隊任務可以透過帶版本驗證的操作上移、下移或置頂。佇列版本過期時返回明確衝突，介面要求重新整理。合成調度測試驗證新任務在暫停期間保持排隊且沒有預計等待時間，恢復後才會被選取。三語 UI 測試涵蓋暫停、排隊中已暫停狀態、恢復、位置和排序控制項。
+
+<a id="s70"></a>
+
+### S70 · Template management / 模板管理 / 範本管理
+
+In **Projects → Project templates**, choose **Preview template**, **Rename template** or **Delete template**. Review the name before **Confirm deletion**. Use authenticated `GET`, `PATCH` with `{"name":"New name"}`, and `DELETE` at `/api/project-templates/{template_id}`. The preview returns counts and ordered section types per song and version. Saving and renaming share an account lock. Duplicate names return 409, and missing or inaccessible templates return 404. Confirming deletion removes only the snapshot.
+
+在草稿库「项目 → 项目模板」中选择「预览模板」查看歌曲数、版本数和段落顺序。选择「重命名模板」修改名称，或选择「删除模板」后核对名称并点击「确认删除」。保存和重命名共用账号锁，同名返回 409，不存在或无权访问均返回 404。确认删除仅移除模板快照。
+
+在草稿庫「專案 → 專案範本」中選擇「預覽範本」查看歌曲數、版本數和段落順序。選擇「重新命名範本」修改名稱，或選擇「刪除範本」後核對名稱並點選「確認刪除」。儲存和重新命名共用帳號鎖，同名回傳 409，不存在或無權存取均回傳 404。確認刪除只會移除範本快照。
+
+<a id="s71"></a>
+
+### S71 · Batch version actions / 版本树批量操作 / 版本樹批次操作
+
+In a saved draft’s version tree, use **Select**, then **Favorite selected**, **Unfavorite selected** or **Preview deletion**. **Delete listed leaves** also removes associated lyrics and blind results. Parents and drafts referenced by jobs are kept. POST `/api/songs/{song_id}/versions/batch` accepts 1–100 distinct `version_ids` and an `action` of `favorite`, `unfavorite`, `preview_delete` or `delete`. The UI submits only confirmed leaves. The server checks all children before deleting any selected node. Replies preserve input order. Inaccessible IDs return `unavailable`.
+
+在已保存草稿的版本树点击「选择」，每批选择 1 至 100 个版本，使用「批量收藏」「批量取消收藏」或「预览删除清单」。点击「确认删除清单中的叶子版本」后重新检查整棵树，删除版本也会删除关联歌词和盲听战绩。父版本和被生成任务引用的草稿均保留，按请求顺序逐项反馈。
+
+在已儲存草稿的版本樹點選「選取」，每批選取 1 至 100 個版本，使用「批次加入收藏」「批次取消收藏」或「預覽刪除清單」。點選「確認刪除清單中的葉節點版本」後重新檢查整棵樹，刪除版本也會刪除關聯歌詞和盲聽戰績。父版本和被生成任務引用的草稿均保留，依請求順序逐項回報。
+
+<a id="s72"></a>
+
+### S72 · Project statistics / 项目统计 / 專案統計
+
+Open **Project statistics** in the draft library’s **Projects** list or choose **Project details → View statistics**. Use **Refresh statistics** for a new snapshot. English is the default. The project language selector changes both entries and the panel. The version tree has its own language buttons.
+
+在草稿库「项目」列表中点击「项目统计」，或选择「项目详情 → 查看统计」。点击「刷新统计」重新读取。默认英文，使用「项目语言」切换两个入口和面板的语言。版本树可单独切换语言。
+
+在草稿庫「專案」清單中點選「專案統計」，或選擇「專案詳情 → 查看統計」。點選「重新整理統計」重新載入。預設英文，使用「專案語言」切換兩個入口和面板的語言。版本樹可單獨切換語言。
+
+Authenticated `GET /api/projects/{project_id}/stats` counts songs, saved versions and jobs in the selected project. Each queued, running, succeeded, failed or cancelled job counts once, even after deleting its output version. A retry with a new job ID counts separately. Successful settlements contribute the amount held minus the amount returned. Successful older jobs without a hold use their recorded cost. Full refunds and unused amounts from partial settlements count as returned credits. Pending holds and top-ups are excluded. An empty project shows zero counts and a prompt to save a draft. Missing and inaccessible projects both return 404.
+
+统计仅覆盖当前账号所选项目的歌曲、已保存版本和生成任务，任务按排队中、运行中、已成功、已失败、已取消分列。删除输出版本不会删除任务，新任务编号的重试单独计数。消耗按成功结算的预扣减退回差额计算，无预扣的旧成功任务按记录成本计算。全额退款和部分结算退回的差额都计入退还，未结算预扣和充值不计入。空项目显示零值并提示保存草稿，不存在或无权访问均返回 404。
+
+統計只涵蓋目前帳號所選專案的歌曲、已儲存版本和生成任務，任務依排隊中、執行中、已成功、已失敗、已取消分列。刪除輸出版本不會刪除任務，新任務編號的重試單獨計數。消耗按成功結算的預扣減去退回差額計算，無預扣的舊成功任務按記錄成本計算。全額退款和部分結算退回的差額都計入退還，未結算預扣和儲值不列入。空專案顯示零值並提示儲存草稿，不存在或無權存取均回傳 404。
+
+`last_activity_at` uses the latest project, song, version, lyric, job, settlement or blind round timestamp. Migration `0024_project_version_activity.sql` tracks version metadata changes and deletions. Empty projects use the project timestamp.
+
+最近活动取项目、歌曲、版本、歌词、任务、结算和盲听记录的最新时间。迁移 0024 记录版本元数据变更和删除时间，空项目使用项目时间。
+
+最近活動取專案、歌曲、版本、歌詞、任務、結算和盲聽記錄的最新時間。遷移 0024 記錄版本中繼資料變更和刪除時間，空專案使用專案時間。

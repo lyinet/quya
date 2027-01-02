@@ -80,6 +80,11 @@ pub(super) async fn request_with_method(
             StatusCode::NOT_FOUND => "not_found",
             StatusCode::PAYMENT_REQUIRED => "insufficient_credits",
             StatusCode::CONFLICT if path == "/api/generations" => "generation_changed",
+            StatusCode::CONFLICT
+                if path.ends_with("/template") || path.starts_with("/api/project-templates/") =>
+            {
+                "template_name_taken"
+            }
             StatusCode::CONFLICT if path == "/api/provider-profiles/rename" => "profile_name_taken",
             StatusCode::CONFLICT
                 if matches!(
@@ -139,7 +144,9 @@ fn openapi_declares_catalog_security_and_payloads() {
         }
     }
     for (path, method, status) in [
+        ("/api/project-templates/{template_id}", "delete", "204"),
         ("/api/songs/{song_id}/version-tree", "get", "200"),
+        ("/api/songs/{song_id}/versions/batch", "post", "200"),
         ("/api/songs/{song_id}/version-search", "post", "200"),
         ("/api/versions/{version_id}/tags", "put", "204"),
         ("/api/songs/{song_id}/release-sheet", "get", "200"),
@@ -162,6 +169,24 @@ fn openapi_declares_catalog_security_and_payloads() {
     for (path, method, status, model) in [
         ("/api/project-templates", "get", "200", "ProjectTemplate"),
         (
+            "/api/projects/{project_id}/stats",
+            "get",
+            "200",
+            "ProjectStats",
+        ),
+        (
+            "/api/project-templates/{template_id}",
+            "get",
+            "200",
+            "TemplateDetail",
+        ),
+        (
+            "/api/project-templates/{template_id}",
+            "patch",
+            "200",
+            "ProjectTemplate",
+        ),
+        (
             "/api/projects/{project_id}/template",
             "post",
             "201",
@@ -178,7 +203,7 @@ fn openapi_declares_catalog_security_and_payloads() {
         let operation = &doc["paths"][path][method];
         assert_eq!(operation["security"], json!([{"bearerAuth": []}]), "{path}");
         let schema = &operation["responses"][status]["content"]["application/json"]["schema"];
-        let reference = if method == "get" {
+        let reference = if path == "/api/project-templates" {
             &schema["items"]["$ref"]
         } else {
             &schema["$ref"]
@@ -585,6 +610,19 @@ async fn project_templates_and_clones_preserve_version_trees_without_jobs_or_cre
         .await;
         let templates = request(&app, &access, "/api/project-templates", None, S::OK).await;
         assert_eq!(templates.as_array().unwrap().len(), 1);
+        let path = format!(
+            "/api/project-templates/{}",
+            template["id"].as_str().unwrap()
+        );
+        let detail = request(&app, &access, &path, None, S::OK).await;
+        assert_eq!(detail["template"], template);
+        assert_eq!(
+            detail["songs"][0]["versions"],
+            json!([
+                {"version_number":1,"sections":["verse"]},
+                {"version_number":2,"sections":["chorus"]}
+            ])
+        );
 
         let from_template = request(
             &app,
@@ -641,6 +679,78 @@ async fn project_templates_and_clones_preserve_version_trees_without_jobs_or_cre
     .await;
 }
 
+#[tokio::test]
+async fn project_template_management_is_private_and_preserves_snapshots() {
+    use StatusCode as S;
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        let repo = Workspace::new(db.clone(), owner);
+        let project = repo
+            .create_project("Synthetic", "Empty snapshot")
+            .await
+            .unwrap();
+        let first = repo
+            .save_project_template(project.id, "First")
+            .await
+            .unwrap();
+        let second = repo
+            .save_project_template(project.id, "Second")
+            .await
+            .unwrap();
+        let foreign = Workspace::new(db.clone(), other);
+        let other_project = foreign.create_project("Unrelated", "").await.unwrap();
+        foreign
+            .save_project_template(other_project.id, "First")
+            .await
+            .unwrap();
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let access = issue_token(&state, owner, "access", 60).unwrap();
+        let outsider = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let path = format!("/api/project-templates/{}", first.id);
+        for (method, data) in [
+            ("GET", None),
+            ("PATCH", Some(json!({"name":"First"}))),
+            ("DELETE", None),
+        ] {
+            request_with_method(&app, &outsider, method, &path, data, S::NOT_FOUND).await;
+        }
+        request(
+            &app,
+            &access,
+            &format!("/api/projects/{}/template", project.id),
+            Some(json!({"name":" FIRST "})),
+            S::CONFLICT,
+        )
+        .await;
+        for (value, status) in [
+            (" ", S::BAD_REQUEST),
+            (" second ", S::CONFLICT),
+            (" New ", S::OK),
+        ] {
+            request_with_method(
+                &app,
+                &access,
+                "PATCH",
+                &path,
+                Some(json!({"name":value})),
+                status,
+            )
+            .await;
+        }
+        let detail = request(&app, &access, &path, None, S::OK).await;
+        assert_eq!(detail["template"]["name"], "New");
+        assert_eq!(detail["songs"], json!([]));
+        request_with_method(&app, &access, "DELETE", &path, None, S::NO_CONTENT).await;
+        request(&app, &access, &path, None, S::NOT_FOUND).await;
+        let list = request(&app, &access, "/api/project-templates", None, S::OK).await;
+        assert_eq!(list, json!([second]));
+        assert_eq!(repo.project(project.id).await.unwrap().name, "Synthetic");
+    })
+    .await;
+}
+
 async fn preview_pair(db: &sqlx::PgPool, owner: Uuid) -> (Uuid, Uuid, Uuid) {
     let repo = quya_server::repository::Workspace::new(db.clone(), owner);
     let project = repo.create_project("Synthetic", "").await.unwrap();
@@ -664,6 +774,81 @@ async fn preview_pair(db: &sqlx::PgPool, owner: Uuid) -> (Uuid, Uuid, Uuid) {
         .unwrap();
     }
     (song.id, ids[0], ids[1])
+}
+
+#[tokio::test]
+async fn version_batch_rechecks_leaves_and_scopes_mixed_results_to_one_owned_song() {
+    use StatusCode as S;
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        let (song, parent, leaf) = preview_pair(&db, owner).await;
+        let (_, sibling, _) = preview_pair(&db, owner).await;
+        let (_, foreign, _) = preview_pair(&db, other).await;
+        let repo = Workspace::new(db.clone(), owner);
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let access = issue_token(&state, owner, "access", 60).unwrap();
+        let outsider = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let path = format!("/api/songs/{song}/versions/batch");
+        let payload = |action: &str| {
+            Some(json!({
+                "action":action, "version_ids":[leaf, parent, sibling, foreign]
+            }))
+        };
+        request(&app, &outsider, &path, payload("delete"), S::NOT_FOUND).await;
+        for ids in [vec![], vec![parent, parent]] {
+            request(
+                &app,
+                &access,
+                &path,
+                Some(json!({"action":"delete","version_ids":ids})),
+                S::BAD_REQUEST,
+            )
+            .await;
+        }
+        for (action, favorite) in [("favorite", true), ("unfavorite", false)] {
+            let result = request(&app, &access, &path, payload(action), S::OK).await;
+            assert_eq!(result[0]["version_id"], json!(leaf));
+            assert_eq!(
+                result[0]["status"],
+                if favorite { "favorited" } else { "unfavorited" }
+            );
+            assert_eq!(result[2]["status"], "unavailable");
+            assert_eq!(result[3]["status"], "unavailable");
+            assert_eq!(repo.version(parent).await.unwrap().favorite, favorite);
+            assert_eq!(repo.version(leaf).await.unwrap().favorite, favorite);
+            assert!(!repo.version(sibling).await.unwrap().favorite);
+        }
+        let preview = request(&app, &access, &path, payload("preview_delete"), S::OK).await;
+        assert_eq!(preview[1]["status"], "ready");
+        // The confirmed parent just acquired a child. Listing the child first
+        // must not turn its parent into a deletion candidate in this batch.
+        sqlx::query("UPDATE song_versions SET parent_version_id = $1 WHERE id = $2")
+            .bind(parent)
+            .bind(leaf)
+            .execute(&db)
+            .await
+            .unwrap();
+        let result = request(&app, &access, &path, payload("delete"), S::OK).await;
+        assert_eq!(
+            result,
+            json!([
+                {"version_id":leaf,"status":"deleted"},
+                {"version_id":parent,"status":"has_children"},
+                {"version_id":sibling,"status":"unavailable"},
+                {"version_id":foreign,"status":"unavailable"}
+            ])
+        );
+        assert!(matches!(
+            repo.version(leaf).await,
+            Err(sqlx::Error::RowNotFound)
+        ));
+        assert!(repo.version(parent).await.is_ok());
+        assert!(repo.version(sibling).await.is_ok());
+        assert!(Workspace::new(db, other).version(foreign).await.is_ok());
+    })
+    .await;
 }
 
 #[tokio::test]

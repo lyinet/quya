@@ -93,6 +93,9 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
   const backLabel = seed ? draftNavigationLabels(seed.source.reuse, lang).back
     : back ? t('Back to directions', '返回创作方向') : t('All drafts', '全部草稿')
   const [latest, setLatest] = useState<number | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [draftRemoved, setDraftRemoved] = useState(false)
+  const [deletedVersions, setDeletedVersions] = useState<ReadonlySet<string>>()
   const generationLanguage = useState<GenerationHistoryLanguage>()
   const [id] = useState(() => saved?.id ?? crypto.randomUUID())
   const [project, setProject] = useState<Option | null>(seed?.project ?? null)
@@ -142,7 +145,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
     (project || name.trim()) && (song || title.trim()))
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (!canSave || busy) return
+    if (!canSave || busy || deleting || draftRemoved) return
     const start = source && { ...source, ...destination(project?.id ?? '', name, song?.id ?? '', title) }
     const payload = draftPayload(sections, saved?.revision ?? 0, start)
     void run(signal => api<Draft>(`/api/drafts/${id}`, {
@@ -165,7 +168,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
           {backLabel}
         </button>
       </div>
-      <fieldset className="draft-layout" disabled={busy}>
+      {!draftRemoved && <fieldset className="draft-layout" disabled={busy || deleting}>
         <aside>
           {/* Section edits mark themselves dirty. Queue controls never edit the draft. */}
           {!saved && <div className="draft-target" onChange={() => setDirty(true)}>
@@ -189,7 +192,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
             if (mayLeave()) navigate(`/drafts/${reuse.base_draft_id}`)
           } : undefined} />}
           {saved && <GenerationPanel key={saved.revision} api={api} draft={saved} dirty={dirty}
-            language={generationLanguage} onVersion={setLatest} />}
+            deletedVersions={deletedVersions} language={generationLanguage} onVersion={setLatest} />}
         </aside>
         <section className="draft-paper" aria-label={t('Lyrics', '歌词')}>
           <div className="draft-line">
@@ -234,10 +237,15 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
           </div>
           {error && <p role="alert" className="form-error">{error}</p>}
         </section>
-      </fieldset>
+      </fieldset>}
       {saved && <VersionTree key={saved.id} api={api} songId={saved.song_id} revision={saved.revision}
         currentId={saved.version_id} base={saved.direction} latest={latest}
-        generationLanguage={generationLanguage[0]} allowReuse={!busy && !dirty} onReuse={onReuse} />}
+        generationLanguage={generationLanguage[0]} allowReuse={!busy && !dirty && !draftRemoved} onReuse={onReuse}
+        draftRemoved={draftRemoved} onDeleting={setDeleting} onDeleted={ids => {
+          if (ids.has(saved.version_id)) setDraftRemoved(true)
+          setLatest(null)
+          setDeletedVersions(previous => new Set([...(previous ?? []), ...ids]))
+        }} />}
     </form>
   )
 }

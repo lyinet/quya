@@ -1,0 +1,23 @@
+.project-details, .project-stats {
+  margin-top: 1rem;
+  padding: 1rem;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.project-stats .draft-line { flex-wrap: wrap; }
+.project-details .draft-head, .project-stats .draft-head { margin-bottom: .65rem; }
+.project-details h4, .project-stats h4, .project-details h5, .project-stats h5 { font-weight: 650; }
+.project-details h5, .project-stats h5, .project-details .secondary-button { margin-top: .85rem; }
+.project-details li { padding: .5rem 0; border-bottom: 1px solid var(--line); }
+.project-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(6.8rem, 100%), 1fr));
+  gap: .5rem;
+  margin: .5rem 0;
+}
+.project-totals > div { padding: .75rem; border-radius: 10px; background: var(--bg); }
+.project-totals dt { color: var(--muted); font-size: .82rem; }
+.project-totals dd { font-variant-numeric: tabular-nums; font-size: 1.4rem; font-weight: 650; }
+.job-states dd { font-size: 1.1rem; }
+.job-states > div { background: transparent; border: 1px solid var(--line); }

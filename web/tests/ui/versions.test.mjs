@@ -15,6 +15,7 @@ function versions(t, numbers = [12, 34]) {
   const state = { lang: 'en', account: 'one', songId: 'song', latest: null, reads: 0, writes: [] }
   const results = new Map()
   state.initial = initial
+  state.batches = []
   state.searches = []
   state.savedText = {}
   state.roundWrites = []
@@ -115,6 +116,26 @@ function versions(t, numbers = [12, 34]) {
       return nodes.filter(node => [
         'V' + node.version_number, node.change_summary ?? '', ...state.savedText[node.id] ?? [],
       ].some(text => text.toLowerCase().includes(query.toLowerCase()))).map(node => node.id)
+    }
+    if (url === `/api/songs/${state.songId}/versions/batch` && method === 'POST') {
+      const payload = JSON.parse(body)
+      state.batches.push(payload)
+      if (state.batchReply) return state.batchReply(payload, nodes)
+      const { action, version_ids } = payload
+      const parents = new Set(nodes.map(node => node.parent_version_id))
+      return version_ids.map(version_id => {
+        const node = nodes.find(row => row.id === version_id)
+        if (!node || state.missing === version_id) return { version_id, status: 'unavailable' }
+        if (action === 'favorite' || action === 'unfavorite') {
+          node.favorite = action === 'favorite'
+          return { version_id, status: node.favorite ? 'favorited' : 'unfavorited' }
+        }
+        if (parents.has(version_id) || state.newParent === version_id) return { version_id, status: 'has_children' }
+        if (state.referenced === version_id) return { version_id, status: 'in_use' }
+        if (action === 'preview_delete') return { version_id, status: 'ready' }
+        nodes.splice(nodes.indexOf(node), 1)
+        return { version_id, status: 'deleted' }
+      })
     }
     if (url.startsWith('/api/songs/')) {
       state.reads++
@@ -1996,4 +2017,111 @@ test('S23 a failed search is distinct from empty, reload refreshes matches and c
   assert.match(container.findAll('OL').at(-1).findAll('LI')[0].textContent, /V56.*Release/)
   assert.equal(state.searches.length, 3)
   assert.deepEqual(state.writes, [])
+})
+
+test('version batch multi-select and favorite changes survive filters with per-item failures', async t => {
+  const { show, click, button, container, state } = versions(t, [12, 34, 56])
+  await show()
+  assert.match(container.textContent, /Select versions to edit them together/)
+  assert.notEqual(button('Favorite selected').getAttribute('disabled'), null)
+  await click('Select V34')
+  await click('Select V56')
+  await click('Favorites')
+  assert.match(container.textContent, /Selected \(2\) · V34, V56/)
+  state.missing = 'id-56'
+  await click('Favorite selected')
+  assert.deepEqual(state.batches[0], { action: 'favorite', version_ids: ['id-34', 'id-56'] })
+  assert.match(container.textContent, /V34 · Added to favorites/)
+  assert.match(container.textContent, /V56 · Version unavailable/)
+  assert.equal(button('Remove from favorites V34').getAttribute('aria-pressed'), 'true')
+  await click('Select V12')
+  await click('Select V34')
+  await click('Unfavorite selected')
+  assert.match(container.textContent, /V12 · Removed from favoritesV34 · Removed from favorites/)
+  await click('All')
+  assert.equal(button('Add to favorites V34').getAttribute('aria-pressed'), 'false')
+  await click('Select V12')
+  await click('Clear selection')
+  assert.equal(button('Select V12').getAttribute('aria-pressed'), 'false')
+  assert.equal(state.batches.length, 2)
+})
+
+test('version batch preview blocks hidden children and referenced drafts, cancel sends no deletion', async t => {
+  const { show, click, button, container, state } = versions(t, [12, 34, 56])
+  state.referenced = 'id-56'
+  await show()
+  await click('Select V12')
+  await click('Select V56')
+  await click('Favorites')
+  await click('Preview deletion')
+  assert.match(container.textContent, /V12 · Kept because it has child versions/)
+  assert.match(container.textContent, /V56 · Kept because generation history uses this draft/)
+  assert.match(container.textContent, /No selected versions can be deleted/)
+  assert.notEqual(button('Delete listed leaves').getAttribute('disabled'), null)
+  await click('Version tree language · 简体中文')
+  assert.match(container.textContent, /有子版本，已保留/)
+  await click('版本树语言 · 繁體中文')
+  assert.match(container.textContent, /生成記錄引用了此草稿，已保留/)
+  await click('取消刪除')
+  assert.deepEqual(state.batches.map(item => item.action), ['preview_delete'])
+})
+
+test('version batch confirms only previewed leaves, keeps late parents and clears deleted comparisons', async t => {
+  const { show, click, compare, button, container, state, metadata } = versions(t, [12, 34, 56])
+  await show()
+  await compare()
+  assert.ok(metadata())
+  for (const number of [34, 12, 56]) await click('Select V' + number)
+  await click('Preview deletion')
+  assert.match(container.textContent, /V34 · Will be deleted/)
+  assert.match(container.textContent, /V12 · Kept because it has child versions/)
+  assert.equal(state.batches.length, 1)
+  state.newParent = 'id-56'
+  await click('Delete listed leaves')
+  assert.deepEqual(state.batches[1], { action: 'delete', version_ids: ['id-34', 'id-56'] })
+  assert.match(container.textContent, /V34 · DeletedV12 · Kept because it has child versionsV56 · Kept because it has child versions/)
+  assert.equal(metadata(), undefined)
+  assert.equal(container.findAll('BUTTON').some(el => el.getAttribute('aria-label') === 'Select V34'), false)
+  assert.equal(button('Select V56').getAttribute('aria-pressed'), 'false')
+  await click('Version tree language · 繁體中文')
+  assert.match(container.textContent, /V34 · 已刪除/)
+})
+
+test('version batch rejects incomplete replies, invalidates old previews on reload and isolates songs', async t => {
+  const { show, click, container, state, button } = versions(t)
+  await show()
+  await click('Select V34')
+  state.batchReply = () => []
+  await click('Preview deletion')
+  assert.match(container.textContent, /Could not confirm the results/)
+  assert.doesNotMatch(container.textContent, /Delete listed leaves/)
+  state.batchReply = undefined
+  await click('Preview deletion')
+  await click('Reload versions')
+  assert.doesNotMatch(container.textContent, /Delete listed leaves/)
+  await click('Preview deletion')
+  state.songId = 'another'
+  await show()
+  assert.equal(button('Select V34').getAttribute('aria-pressed'), 'false')
+  assert.doesNotMatch(container.textContent, /Delete listed leaves/)
+  assert.ok(state.batches.every(batch => batch.action === 'preview_delete'))
+})
+
+test('version batch displays empty state in three languages and protects unsaved draft edits', async t => {
+  const empty = versions(t, [])
+  await empty.show()
+  assert.match(empty.container.textContent, /No versions available for batch actions/)
+  assert.notEqual(empty.button('Preview deletion').getAttribute('disabled'), null)
+  await empty.click('Version tree language · 简体中文')
+  assert.match(empty.container.textContent, /暂无可批量操作的版本/)
+  await empty.click('版本树语言 · 繁體中文')
+  assert.match(empty.container.textContent, /目前沒有可批次操作的版本/)
+  const draft = versions(t, [12])
+  draft.state.currentId = 'id-12'
+  draft.state.dirty = true
+  await draft.show()
+  await draft.click('Select V12')
+  await draft.click('Preview deletion')
+  assert.match(draft.container.textContent, /Save the current draft before deleting it/)
+  assert.notEqual(draft.button('Delete listed leaves').getAttribute('disabled'), null)
 })

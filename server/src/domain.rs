@@ -19,6 +19,23 @@ pub struct Project {
 }
 
 #[derive(Debug, FromRow, Serialize, ToSchema)]
+pub struct ProjectStats {
+    pub project_id: Uuid,
+    pub song_count: i64,
+    pub version_count: i64,
+    pub job_count: i64,
+    pub queued: i64,
+    pub running: i64,
+    pub succeeded: i64,
+    pub failed: i64,
+    pub cancelled: i64,
+    pub credits_spent: i64,
+    pub credits_returned: i64,
+    #[serde(with = "time::serde::rfc3339")]
+    pub last_activity_at: OffsetDateTime,
+}
+
+#[derive(Debug, FromRow, Serialize, ToSchema)]
 pub struct ProjectTemplate {
     pub id: Uuid,
     pub user_id: Uuid,
@@ -30,6 +47,24 @@ pub struct ProjectTemplate {
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct TemplateDetail {
+    pub template: ProjectTemplate,
+    pub songs: Vec<TemplateSong>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct TemplateSong {
+    pub title: String,
+    pub versions: Vec<TemplateVersion>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct TemplateVersion {
+    pub version_number: i32,
+    pub sections: Vec<crate::drafts::SectionKind>,
 }
 
 #[derive(Debug, FromRow, Serialize, ToSchema)]

@@ -2334,3 +2334,91 @@ async fn simulated_provider_failure_refunds_once_and_batch_retry_publishes_one_c
     })
     .await;
 }
+
+#[tokio::test]
+async fn project_stats_isolate_accounts_and_count_refunded_and_held_credits_once() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        fund(&db, owner).await;
+        let repo = Workspace::new(db.clone(), owner);
+        let empty = repo.create_project("Synthetic empty", "").await.unwrap();
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let a = issue_token(&state, owner, "access", 60).unwrap();
+        let b = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let empty_path = format!("/api/projects/{}/stats", empty.id);
+        let initial = request(&app, &a, &empty_path, None, S::OK).await;
+        for key in [
+            "song_count",
+            "version_count",
+            "job_count",
+            "queued",
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled",
+            "credits_spent",
+            "credits_returned",
+        ] {
+            assert_eq!(initial[key], 0, "{key}");
+        }
+        assert!(initial["last_activity_at"].is_string());
+        let draft = Uuid::new_v4();
+        let saved = save(
+            &app,
+            &a,
+            &format!("/api/drafts/{draft}"),
+            &start(&app, &a).await,
+            S::OK,
+        )
+        .await;
+        let path = format!(
+            "/api/projects/{}/stats",
+            saved["project_id"].as_str().unwrap()
+        );
+        request(&app, "", &path, None, S::UNAUTHORIZED).await;
+        request(&app, &b, &path, None, S::NOT_FOUND).await;
+        let body = json!({"draft_id":draft,"revision":1});
+        let queued = submit(&app, &a, &body).await;
+        let active = request(&app, &a, &path, None, S::OK).await;
+        assert_eq!(active["queued"], 1);
+        assert_eq!(active["credits_spent"], 0);
+        assert_eq!(active["credits_returned"], 0);
+        let id = queued["id"].as_str().unwrap();
+        request_with_method(
+            &app,
+            &a,
+            "POST",
+            &format!("{POST}/{id}/cancel"),
+            None,
+            S::OK,
+        )
+        .await;
+        let cancelled = request(&app, &a, &path, None, S::OK).await;
+        assert_eq!(cancelled["project_id"], saved["project_id"]);
+        assert_eq!(cancelled["song_count"], 1);
+        assert_eq!(cancelled["version_count"], 1);
+        assert_eq!(cancelled["job_count"], 1);
+        assert_eq!(cancelled["cancelled"], 1);
+        assert_eq!(cancelled["queued"], 0);
+        assert_eq!(cancelled["credits_spent"], 0);
+        assert_eq!(cancelled["credits_returned"], 5);
+        let version: Uuid = serde_json::from_value(saved["version_id"].clone()).unwrap();
+        let project_id: Uuid = serde_json::from_value(saved["project_id"].clone()).unwrap();
+        let before = repo.project_stats(project_id).await.unwrap();
+        repo.set_version_favorite(version, true).await.unwrap();
+        let changed = repo.project_stats(project_id).await.unwrap();
+        assert!(changed.last_activity_at > before.last_activity_at);
+        repo.set_version_favorite(version, true).await.unwrap();
+        assert_eq!(
+            repo.project_stats(project_id)
+                .await
+                .unwrap()
+                .last_activity_at,
+            changed.last_activity_at
+        );
+        assert_eq!(request(&app, &a, &empty_path, None, S::OK).await, initial);
+    })
+    .await;
+}

@@ -24,6 +24,7 @@ import type { ProviderStatusResponse } from './providerStatus'
 
 type Props = {
   api: RequestApi, draft: Draft, dirty: boolean, onVersion: (number: number) => void
+  deletedVersions?: ReadonlySet<string>
   language?: [GenerationHistoryLanguage | undefined, (lang: GenerationHistoryLanguage) => void]
 }
 
@@ -54,7 +55,7 @@ type Command = { id: string, kind: 'cancel' }
 function useSongQueue(api: RequestApi, songId: string, job: Generation | undefined,
   receipt: QueueRetry | undefined, awaitingReceipt: boolean,
   onProgress: (item: Generation, replacing: boolean) => void,
-  onVersion: Props['onVersion']) {
+  onVersion: Props['onVersion'], deletedVersions: Props['deletedVersions']) {
   const [history, setHistory] = useState<GenerationHistory[]>()
   const lastHistory = useRef<GenerationHistory[]>([])
   const [account, setAccount] = useState<GenerationQueue>()
@@ -248,7 +249,7 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
       controller.abort()
       clearTimeout(timer)
     }
-  }, [songId, job?.id, job?.status, previewActive, attempt, awaitingReceipt, clock, reconcileQueue])
+  }, [songId, job?.id, job?.status, previewActive, attempt, awaitingReceipt, clock, reconcileQueue, deletedVersions])
 
   function reread() {
     polling.current?.abort()
@@ -299,7 +300,7 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
   }
 }
 
-function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { initial?: Generation }) {
+function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersions }: Props & { initial?: Generation }) {
   const locale = useContext(Locale)
   const localLanguage = useState<GenerationHistoryLanguage>()
   const [selected, setSelected] = language ?? localLanguage
@@ -337,10 +338,15 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
       // Reopened terminal details may lack the profile returned by history.
       return withKnownProfile(prev, prev, item)
     })
-  }, notifyVersion)
+  }, notifyVersion, deletedVersions)
 
-  // On reopen, the first job detail can already be newer than the tree.
-  const completed = savedVersion(job)
+  // Deleting an output invalidates its audio and version link, not the active
+  // job, queue controls or receipts. A reload can still return older history.
+  const outputDeleted = job?.version_id && deletedVersions?.has(job.version_id)
+  const completed = outputDeleted ? null : savedVersion(job)
+  const history = deletedVersions ? queue.history?.map(item =>
+    item.version_id && deletedVersions.has(item.version_id)
+      ? { ...item, version_id: null, version_number: null, audio_url: null } : item) : queue.history
   useEffect(() => {
     if (completed !== null) notifyVersion(completed)
   }, [completed, notifyVersion])
@@ -584,7 +590,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
         {job?.status === 'cancelled' && <span lang={lang}>
           {summary?.queue_version === job.queue_version ? copy.cancelled : copy.refunded}
         </span>}
-        {job?.status === 'succeeded' && (completed === null ? copy.missingVersion : copy.saved
+        {job?.status === 'succeeded' && (outputDeleted ? copy.deletedVersion : completed === null ? copy.missingVersion : copy.saved
           .replace('{version}', String(completed)).replace('{credits}', String(job.cost_credits)))}
       </div>
       {active && disconnected === active && <button type="button" lang={lang} className="secondary-button" onClick={() => {
@@ -606,7 +612,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
         </div>
       )}
       {error && !batch && <p role="alert" className="form-error">{actionError}</p>}
-      {job?.audio_url && <AudioPreview key={job.audio_url} api={api} path={job.audio_url} lang={lang} />}
+      {!outputDeleted && job?.audio_url && <AudioPreview key={job.audio_url} api={api} path={job.audio_url} lang={lang} />}
       <section className="generation-history-shell" lang={lang}>
         <div className="generation-history-toolbar">
           <label>{copy.language}
@@ -669,7 +675,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language }: Props & { 
           <button type="button" className="secondary-button" onClick={() => queue.refresh()}>{copy.retry}</button>
         </div>}
         {!queue.failed && !queue.history && <p role="status">{copy.loading}</p>}
-        {queue.history && <HistoryItems history={queue.history} current={job} lang={lang} receipt={retrySummary}
+        {history && <HistoryItems history={history} current={outputDeleted ? undefined : job} lang={lang} receipt={retrySummary}
           queueVersion={queue.queueVersion} paused={paused} busy={busy} pending={pending} execute={execute} />}
       </section>
     </section>

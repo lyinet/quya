@@ -8,3 +8,4 @@ pub mod jobs;
 pub mod producers;
 pub mod providers;
 pub mod repository;
+pub mod version_batch;
