@@ -15,6 +15,7 @@ export interface VersionNode {
   change_summary?: string
   tags?: string[]
   parent_version_id: string | null
+  has_lyrics?: boolean
   created_at: string
   is_draft: boolean
   status: Generation['status'] | null
@@ -91,6 +92,8 @@ export const versionCopy = {
     favoriteStatus: 'Favorite', yes: 'Yes', no: 'No',
     favorite: 'Add to favorites', remove: 'Remove from favorites', assign: 'Set as',
     clear: 'Clear comparison', hint: 'Set two different versions as A and B to compare or fuse them.',
+    restoreEmpty: 'This version has no saved lyrics to restore.', restoreConflict: 'Could not confirm the restored version. Refresh the version tree before trying again.',
+    restoreCreated: 'Restored lyrics as a new version.',
     comparison: 'A/B comparison', created: 'Created', status: 'Status', mode: 'Mode',
     source: 'Source', preview: 'Generated preview', same: 'Same', different: 'Different', missing: 'Not set',
     play: 'Play', noAudio: 'No preview', free: 'Plays saved audio at no extra cost.',
@@ -127,6 +130,8 @@ export const versionCopy = {
     favoriteStatus: '收藏状态', yes: '已收藏', no: '未收藏',
     favorite: '收藏', remove: '取消收藏', assign: '设为',
     clear: '清除对比', hint: '将两个不同版本分别设为 A 和 B，即可对比或融合基因。',
+    restoreEmpty: '此版本没有可恢复的已保存歌词。', restoreConflict: '无法确认恢复后的版本，请刷新版本树后再试。',
+    restoreCreated: '已将歌词恢复为新版本。',
     comparison: 'A/B 版本对比', created: '创建时间', status: '状态', mode: '模式',
     source: '来源', preview: '生成试听', same: '相同', different: '不同', missing: '未设置',
     play: '试听', noAudio: '暂无试听音频', free: '播放已保存的音频，不额外扣积分。',
@@ -163,6 +168,8 @@ export const versionCopy = {
     favoriteStatus: '收藏狀態', yes: '已收藏', no: '未收藏',
     favorite: '收藏', remove: '取消收藏', assign: '設為',
     clear: '清除比較', hint: '將兩個不同版本分別設為 A 和 B，即可比較或融合基因。',
+    restoreEmpty: '此版本沒有可恢復的已儲存歌詞。', restoreConflict: '無法確認恢復後的版本，請重新整理版本樹後再試。',
+    restoreCreated: '已將歌詞恢復為新版本。',
     comparison: 'A/B 版本比較', created: '建立時間', status: '狀態', mode: '模式',
     source: '來源', preview: '生成試聽', same: '相同', different: '不同', missing: '未設定',
     play: '試聽', noAudio: '尚無試聽音訊', free: '播放已儲存的音訊，不額外扣除積分。',
@@ -358,6 +365,20 @@ export function saveRelease(api: RequestApi, id: string, release: boolean, signa
   return api<void>(`/api/versions/${id}/release`, {
     method: 'PUT', signal, body: JSON.stringify({ release }),
   })
+}
+
+export function restoreLyricsPath(id: string) {
+  return `/api/versions/${id}/restore-lyrics`
+}
+
+export function isRestoredVersion(value: unknown): value is {
+  id: string, version_number: number, parent_version_id: string | null
+} {
+  return !!value && typeof value === 'object' &&
+    'id' in value && typeof value.id === 'string' &&
+    'version_number' in value && typeof value.version_number === 'number' &&
+    Number.isSafeInteger(value.version_number) && value.version_number > 0 &&
+    'parent_version_id' in value && (value.parent_version_id === null || typeof value.parent_version_id === 'string')
 }
 
 export async function saveRating(api: RequestApi, id: string, rating: Rating | null, signal: AbortSignal) {

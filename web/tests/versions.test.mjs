@@ -3,7 +3,7 @@ import test from 'node:test'
 import { language } from '../src/language.ts'
 import {
   blindWinRate, comparisonReducer, emptyComparison, loadVersions, needsVersionRead, recommendedVersionId,
-  saveBlindResult, saveFavorite, saveRating, saveRelease, saveTags, searchVersions, validVersionTag,
+  isRestoredVersion, restoreLyricsPath, saveBlindResult, saveFavorite, saveRating, saveRelease, saveTags, searchVersions, validVersionTag,
   versionCopy, versionMetadata, versionOrders, versionRows, visibleVersionRows,
 } from '../src/versions.ts'
 
@@ -73,6 +73,16 @@ test('clear returns both the partial selection and a full pair to the ordinary t
     assert.deepEqual(comparisonReducer(selection, 'clear'), { A: null, B: null })
   }
   assert.deepEqual(pair, { A: 'v2', B: 'v1' })
+})
+
+test('restore lyrics requests are scoped to a source and validate a new child receipt', () => {
+  assert.equal(restoreLyricsPath('id-34'), '/api/versions/id-34/restore-lyrics')
+  assert.ok(isRestoredVersion({ id: 'new', version_number: 5, parent_version_id: 'id-12' }))
+  assert.ok(isRestoredVersion({ id: 'new', version_number: 5, parent_version_id: null }))
+  for (const bad of [null, {}, { id: 'new', version_number: 0, parent_version_id: 'id-12' },
+    { id: 'new', version_number: 5, parent_version_id: 12 }]) {
+    assert.equal(isRestoredVersion(bad), false)
+  }
 })
 
 test('a restored preview refreshes a stale tree once and leaves failed reads retryable', () => {

@@ -18,9 +18,10 @@ use axum::{
 };
 use futures_util::stream;
 use quya_server::{
+    drafts::RestoreLyrics,
     domain::{
         BlindResult, BlindScore, CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, NewVersion,
-        Project, Song, SongVersion, VersionNode,
+        Project, ProjectTemplate, Song, SongVersion, VersionNode,
     },
     generations::{
         CancelQueuedGenerations, DefaultProviderProfile, DuplicateProviderProfile, Generation,
@@ -47,7 +48,17 @@ pub(super) fn routes() -> Router<AppState> {
         .merge(inspirations::routes())
         .merge(producers::routes())
         .route("/projects", get(projects).post(create_project))
+        .route("/project-templates", get(project_templates))
         .route("/projects/{project_id}", get(project))
+        .route(
+            "/projects/{project_id}/template",
+            post(save_project_template),
+        )
+        .route("/projects/{project_id}/clone", post(clone_project))
+        .route(
+            "/project-templates/{template_id}/projects",
+            post(create_project_from_template),
+        )
         .route("/projects/{project_id}/songs", get(songs).post(create_song))
         .route("/songs/{song_id}", get(song))
         .route(
@@ -116,6 +127,23 @@ struct CreateSong {
     title: String,
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct CopyProject {
+    #[schema(min_length = 1, max_length = 120)]
+    name: String,
+    #[serde(default)]
+    #[schema(max_length = 2000)]
+    description: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct SaveProjectTemplate {
+    #[schema(min_length = 1, max_length = 120)]
+    name: String,
+}
+
 fn tag(raw: &str) -> Result<&str, ApiError> {
     // Match JavaScript trim(): include the BOM and reject NEL as a control character.
     let value = raw.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'));
@@ -177,6 +205,73 @@ async fn projects(
     query: ListQuery,
 ) -> Result<Json<Vec<Project>>, ApiError> {
     Ok(Json(repo.projects(page(query)?).await?))
+}
+
+#[utoipa::path(get, path = "/project-templates", params(Pagination),
+    responses((status = 200, body = [ProjectTemplate]), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse)), security(("bearerAuth" = [])))]
+async fn project_templates(
+    Session(repo): Session,
+    query: ListQuery,
+) -> Result<Json<Vec<ProjectTemplate>>, ApiError> {
+    Ok(Json(repo.project_templates(page(query)?).await?))
+}
+
+#[utoipa::path(post, path = "/projects/{project_id}/template",
+    params(("project_id" = Uuid, Path)), request_body = SaveProjectTemplate,
+    responses((status = 201, body = ProjectTemplate), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn save_project_template(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<SaveProjectTemplate>,
+) -> Result<(StatusCode, Json<ProjectTemplate>), ApiError> {
+    let input = body(payload)?;
+    let template = repo
+        .save_project_template(id(path)?, name(&input.name)?)
+        .await?;
+    Ok((StatusCode::CREATED, Json(template)))
+}
+
+#[utoipa::path(post, path = "/projects/{project_id}/clone",
+    params(("project_id" = Uuid, Path)), request_body = CopyProject,
+    responses((status = 201, body = Project), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn clone_project(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<CopyProject>,
+) -> Result<(StatusCode, Json<Project>), ApiError> {
+    let input = body(payload)?;
+    if input.description.chars().count() > 2000 {
+        return Err(ApiError::bad_request("项目描述不能超过 2000 个字符"));
+    }
+    let project = repo
+        .clone_project(id(path)?, name(&input.name)?, &input.description)
+        .await?;
+    Ok((StatusCode::CREATED, Json(project)))
+}
+
+#[utoipa::path(post, path = "/project-templates/{template_id}/projects",
+    params(("template_id" = Uuid, Path)), request_body = CopyProject,
+    responses((status = 201, body = Project), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn create_project_from_template(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<CopyProject>,
+) -> Result<(StatusCode, Json<Project>), ApiError> {
+    let input = body(payload)?;
+    if input.description.chars().count() > 2000 {
+        return Err(ApiError::bad_request("项目描述不能超过 2000 个字符"));
+    }
+    let project = repo
+        .create_project_from_template(id(path)?, name(&input.name)?, &input.description)
+        .await?;
+    Ok((StatusCode::CREATED, Json(project)))
 }
 
 #[utoipa::path(get, path = "/projects/{project_id}", params(("project_id" = Uuid, Path)),
@@ -544,10 +639,11 @@ impl Modify for BearerAuth {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(projects, create_project, project, songs, create_song, song, versions, create_version, version,
+    paths(projects, create_project, project_templates, save_project_template, clone_project,
+        create_project_from_template, project, songs, create_song, song, versions, create_version, version,
         version_tree, search_versions, set_tags, set_favorite, set_release, set_rating,
         blind_results, record_blind_result, clear_blind_results,
-        drafts::list, drafts::detail, drafts::save, drafts::reuse, drafts::release_sheet, drafts::lyric_pair,
+        drafts::list, drafts::detail, drafts::save, drafts::reuse, drafts::release_sheet, drafts::lyric_pair, drafts::restore_lyrics,
         generations::profiles, generations::set_default_profile, generations::profile_copies,
         generations::duplicate_profile, generations::rename_profile,
         generations::delete_profile,
@@ -557,7 +653,7 @@ impl Modify for BearerAuth {
         credit_balance, credit_ledger, job_events, inspirations::list, inspirations::create,
         inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze,
         producers::list, producers::detail, producers::chat, producers::directions),
-    components(schemas(CreateProject, CreateSong, NewVersion, Project, Song, SongVersion,
+    components(schemas(CreateProject, CreateSong, CopyProject, SaveProjectTemplate, NewVersion, Project, ProjectTemplate, Song, SongVersion, RestoreLyrics,
         VersionNode, VersionSearch, SetVersionTags, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,
         CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, Generation, GenerationHistory, ReorderGeneration, QueueMove, SubmitGeneration, ProviderProfile, DuplicateProviderProfile, ProviderProfileCopy, RenameProviderProfile,
         ProviderProfiles, DefaultProviderProfile, GenerationQueue, SetQueuePause, CancelQueuedGenerations, QueueCancellation, RetryFailedGenerations, QueueRetry)),

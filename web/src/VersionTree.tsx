@@ -9,11 +9,11 @@ import { useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import {
   blindResultsUrl, blindWinRate, comparisonReducer, emptyComparison, loadVersions, needsVersionRead, recommendedVersionId,
-  saveBlindResult, saveFavorite, saveRating, saveRelease, saveTags, sides,
+  isRestoredVersion, restoreLyricsPath, saveBlindResult, saveFavorite, saveRating, saveRelease, saveTags, sides,
   stars, versionCopy, versionFilters, versionLanguages, versionMetadata, versionOrders, versionRows, visibleVersionRows,
 } from './versions'
 import type {
-  BlindPick, BlindScore, Rating, VersionChange, VersionFilter, VersionLanguage, VersionOrder, VersionRead,
+  BlindPick, BlindScore, Rating, VersionChange, VersionFilter, VersionLanguage, VersionNode, VersionOrder, VersionRead,
 } from './versions'
 import type { Direction } from './producers'
 import { VersionComparison } from './VersionComparison'
@@ -88,6 +88,9 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
   const { busy: editing, error, run, clearError } = useAction()
   const { busy: tagging, run: writeTags } = useAction()
   const [unconfirmed, setUnconfirmed] = useState<TagChange>()
+  const restoring = useAction()
+  const [restoreSourceId, setRestoreSourceId] = useState<string>()
+  const [restoreNotice, setRestoreNotice] = useState('')
   const busy = editing || tagging
   // Save results independently from optional stars and hearts, even after closing the dialog.
   const recording = useAction()
@@ -96,7 +99,7 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
   const [lastPick, setLastPick] = useState<BlindPick | null>(null)
   const [historyRevision, setHistoryRevision] = useState(0)
   const historyBusy = recording.busy || clearing.busy
-  const writing = busy || historyBusy
+  const writing = busy || historyBusy || restoring.busy
   const key = `${songId}:${attempt}`
   const loading = needsVersionRead(result, key, latest)
   const read = useEffectEvent((signal: AbortSignal) => loadVersions(api, songId, signal))
@@ -206,6 +209,24 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
     })
   }
 
+  function restoreLyrics(source: VersionNode) {
+    if (!allowReuse || loading || restoring.busy || source.has_lyrics === false) return
+    setRestoreSourceId(source.id)
+    setRestoreNotice('')
+    restoring.clearError()
+    void restoring.run(async signal => {
+      const result = await api<unknown>(restoreLyricsPath(source.id), {
+        method: 'POST', signal, body: JSON.stringify({ parent_version_id: currentId }),
+      })
+      if (!isRestoredVersion(result)) throw new TypeError('Invalid restored version')
+      return result
+    }, () => {
+      setRestoreSourceId(undefined)
+      setRestoreNotice(copy.restoreCreated)
+      setAttempt(value => value + 1)
+    })
+  }
+
   const snapshotKey = result?.snapshotKey
   const nodes = result?.nodes ?? []
   const release = nodes.find(node => node.is_release)
@@ -258,6 +279,11 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
       {!loading && !result?.nodes && <p role="alert" className="form-error">{copy.loadFailed}</p>}
       {!loading && result?.refreshFailed && <p role="alert" className="form-error">{copy.refreshFailed}</p>}
       {error && <p role="alert" className="form-error">{error}</p>}
+      {restoring.error && <p role="alert" className="form-error">
+        {restoring.errorCode === 'restore_lyrics_empty' ? copy.restoreEmpty
+          : restoring.errorStatus === 409 ? copy.restoreConflict : restoring.error}
+      </p>}
+      {restoreNotice && <p role="status">{restoreNotice}</p>}
       {lastPick && <RecordStatus feedback={blind} />}
       {clearing.busy && <p role="status">{copy.clearing}</p>}
       {clearing.error && <p role="alert" className="form-error">{copy.clearFailed} {clearing.error}</p>}
@@ -271,7 +297,9 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
           {(a || b) && <button type="button" onClick={() => select('clear')}>{copy.clear}</button>}
         </div>}
         {a && b && <>
-          <LyricComparison api={api} a={a.node} b={b.node} readKey={`${pairKey}:${lyricRevision}`} />
+          <LyricComparison api={api} a={a.node} b={b.node} readKey={`${pairKey}:${lyricRevision}`}
+            onRestore={restoreLyrics} restoreDisabled={!allowReuse || busy || loading || restoring.busy}
+            restoringId={restoreSourceId} />
           <VersionComparison key={pairKey} api={api} a={a} b={b} base={base}
             feedback={{ blind, pending: busy ? 'saving' : loading ? 'loading' : null, error, update }}
             disabled={!allowReuse || busy || loading} choose={onReuse} />

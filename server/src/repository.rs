@@ -1,17 +1,51 @@
 //! SQLx repositories. Missing and inaccessible resources both return RowNotFound.
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{PgPool, Result};
+use sqlx::{PgConnection, PgPool, Result, Row};
 use uuid::Uuid;
 
 use crate::domain::{
     BlindResult, BlindScore, ChannelCapability, CreditAccount, CreditLedgerEntry, GenerationJob,
-    Inspiration, JobEvent, Lyrics, MusicGene, NewVersion, Project, Song, SongVersion, VersionNode,
+    Inspiration, JobEvent, Lyrics, MusicGene, NewVersion, Project, ProjectTemplate, Song,
+    SongVersion, VersionNode,
 };
 
 #[derive(Clone, Copy)]
 pub struct Page {
     pub(crate) limit: i64,
     pub(crate) offset: i64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct ProjectSnapshot {
+    name: String,
+    description: String,
+    songs: Vec<SongSnapshot>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct SongSnapshot {
+    title: String,
+    versions: Vec<VersionSnapshot>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct VersionSnapshot {
+    source_id: Uuid,
+    parent_source_id: Option<Uuid>,
+    version_number: i32,
+    favorite: bool,
+    is_release: bool,
+    tags: Vec<String>,
+    change_summary: String,
+    params: Value,
+    genes: Value,
+    model: Option<String>,
+    satisfaction: Option<i16>,
+    sections: Option<Value>,
+    forbidden_words: Vec<String>,
 }
 
 impl Page {
@@ -64,6 +98,233 @@ impl Workspace {
         .bind(page.offset)
         .fetch_all(&self.db)
         .await
+    }
+
+    pub async fn project_templates(&self, page: Page) -> Result<Vec<ProjectTemplate>> {
+        sqlx::query_as(
+            "SELECT * FROM project_templates WHERE user_id = $1
+             ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
+        )
+        .bind(self.user_id)
+        .bind(page.limit)
+        .bind(page.offset)
+        .fetch_all(&self.db)
+        .await
+    }
+
+    pub async fn save_project_template(
+        &self,
+        project_id: Uuid,
+        name: &str,
+    ) -> Result<ProjectTemplate> {
+        let mut tx = self.db.begin().await?;
+        let snapshot = self.snapshot_project(&mut tx, project_id).await?;
+        let song_count = i32::try_from(snapshot.songs.len()).unwrap_or(i32::MAX);
+        let version_count = i32::try_from(
+            snapshot
+                .songs
+                .iter()
+                .map(|song| song.versions.len())
+                .sum::<usize>(),
+        )
+        .unwrap_or(i32::MAX);
+        let snapshot_json =
+            serde_json::to_value(&snapshot).expect("project snapshot is serializable");
+        let template = sqlx::query_as(
+            "INSERT INTO project_templates
+                (user_id, name, description, snapshot, song_count, version_count)
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING *",
+        )
+        .bind(self.user_id)
+        .bind(name)
+        .bind(&snapshot.description)
+        .bind(snapshot_json)
+        .bind(song_count)
+        .bind(version_count)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(template)
+    }
+
+    pub async fn clone_project(
+        &self,
+        project_id: Uuid,
+        name: &str,
+        description: &str,
+    ) -> Result<Project> {
+        let mut tx = self.db.begin().await?;
+        let snapshot = self.snapshot_project(&mut tx, project_id).await?;
+        let project = self
+            .insert_project_snapshot(&mut tx, &snapshot, name, description)
+            .await?;
+        tx.commit().await?;
+        Ok(project)
+    }
+
+    pub async fn create_project_from_template(
+        &self,
+        template_id: Uuid,
+        name: &str,
+        description: &str,
+    ) -> Result<Project> {
+        let mut tx = self.db.begin().await?;
+        let snapshot: Value = sqlx::query_scalar(
+            "SELECT snapshot FROM project_templates WHERE user_id = $1 AND id = $2",
+        )
+        .bind(self.user_id)
+        .bind(template_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let snapshot = serde_json::from_value::<ProjectSnapshot>(snapshot)
+            .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+        let project = self
+            .insert_project_snapshot(&mut tx, &snapshot, name, description)
+            .await?;
+        tx.commit().await?;
+        Ok(project)
+    }
+
+    async fn snapshot_project(
+        &self,
+        conn: &mut PgConnection,
+        project_id: Uuid,
+    ) -> Result<ProjectSnapshot> {
+        let project =
+            sqlx::query("SELECT name, description FROM projects WHERE user_id = $1 AND id = $2")
+                .bind(self.user_id)
+                .bind(project_id)
+                .fetch_one(&mut *conn)
+                .await?;
+        let songs = sqlx::query(
+            "SELECT id, title FROM songs
+             WHERE user_id = $1 AND project_id = $2 ORDER BY created_at, id",
+        )
+        .bind(self.user_id)
+        .bind(project_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut song_snapshots = Vec::with_capacity(songs.len());
+        for song in songs {
+            let song_id: Uuid = song.try_get("id")?;
+            let versions = sqlx::query(
+                "SELECT v.id AS source_id, v.parent_version_id AS parent_source_id,
+                        v.version_number, v.favorite, v.is_release, v.tags,
+                        v.change_summary, v.params, v.genes, v.model, v.satisfaction,
+                        l.sections, l.forbidden_words
+                 FROM song_versions v
+                 LEFT JOIN lyrics l ON l.version_id = v.id
+                 WHERE v.song_id = $1 ORDER BY v.version_number, v.id",
+            )
+            .bind(song_id)
+            .fetch_all(&mut *conn)
+            .await?;
+            let mut version_snapshots = Vec::with_capacity(versions.len());
+            for version in versions {
+                version_snapshots.push(VersionSnapshot {
+                    source_id: version.try_get("source_id")?,
+                    parent_source_id: version.try_get("parent_source_id")?,
+                    version_number: version.try_get("version_number")?,
+                    favorite: version.try_get("favorite")?,
+                    is_release: version.try_get("is_release")?,
+                    tags: version.try_get("tags")?,
+                    change_summary: version.try_get("change_summary")?,
+                    params: version.try_get("params")?,
+                    genes: version.try_get("genes")?,
+                    model: version.try_get("model")?,
+                    satisfaction: version.try_get("satisfaction")?,
+                    sections: version.try_get("sections")?,
+                    forbidden_words: version
+                        .try_get::<Option<Vec<String>>, _>("forbidden_words")?
+                        .unwrap_or_default(),
+                });
+            }
+            song_snapshots.push(SongSnapshot {
+                title: song.try_get("title")?,
+                versions: version_snapshots,
+            });
+        }
+        Ok(ProjectSnapshot {
+            name: project.try_get("name")?,
+            description: project.try_get("description")?,
+            songs: song_snapshots,
+        })
+    }
+
+    async fn insert_project_snapshot(
+        &self,
+        conn: &mut PgConnection,
+        snapshot: &ProjectSnapshot,
+        name: &str,
+        description: &str,
+    ) -> Result<Project> {
+        let project: Project = sqlx::query_as(
+            "INSERT INTO projects (user_id, name, description)
+             VALUES ($1, $2, $3) RETURNING *",
+        )
+        .bind(self.user_id)
+        .bind(name)
+        .bind(description)
+        .fetch_one(&mut *conn)
+        .await?;
+
+        for song_snapshot in &snapshot.songs {
+            let song_id: Uuid = sqlx::query_scalar(
+                "INSERT INTO songs (user_id, project_id, title)
+                 VALUES ($1, $2, $3) RETURNING id",
+            )
+            .bind(self.user_id)
+            .bind(project.id)
+            .bind(&song_snapshot.title)
+            .fetch_one(&mut *conn)
+            .await?;
+            let mut versions = HashMap::with_capacity(song_snapshot.versions.len());
+            for version in &song_snapshot.versions {
+                let id: Uuid = sqlx::query_scalar(
+                    "INSERT INTO song_versions
+                        (song_id, version_number, change_summary, params, genes, model,
+                         satisfaction, favorite, is_release, tags)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
+                )
+                .bind(song_id)
+                .bind(version.version_number)
+                .bind(&version.change_summary)
+                .bind(&version.params)
+                .bind(&version.genes)
+                .bind(&version.model)
+                .bind(version.satisfaction)
+                .bind(version.favorite)
+                .bind(version.is_release)
+                .bind(&version.tags)
+                .fetch_one(&mut *conn)
+                .await?;
+                versions.insert(version.source_id, id);
+            }
+            for version in &song_snapshot.versions {
+                if let Some(parent) = version.parent_source_id {
+                    let parent = versions.get(&parent).ok_or_else(|| {
+                        sqlx::Error::Decode("project template parent is missing".into())
+                    })?;
+                    sqlx::query("UPDATE song_versions SET parent_version_id = $1 WHERE id = $2")
+                        .bind(parent)
+                        .bind(versions[&version.source_id])
+                        .execute(&mut *conn)
+                        .await?;
+                }
+                if let Some(sections) = &version.sections {
+                    sqlx::query(
+                        "INSERT INTO lyrics (version_id, sections, forbidden_words)
+                         VALUES ($1, $2, $3)",
+                    )
+                    .bind(versions[&version.source_id])
+                    .bind(sections)
+                    .bind(&version.forbidden_words)
+                    .execute(&mut *conn)
+                    .await?;
+                }
+            }
+        }
+        Ok(project)
     }
 
     pub async fn create_song(&self, project_id: Uuid, title: &str) -> Result<Song> {
@@ -169,7 +430,9 @@ impl Workspace {
         self.song(song_id).await?;
         // Only a linked job can establish generation mode. Manual params are user input.
         sqlx::query_as(
-            "SELECT v.id, v.version_number, v.parent_version_id, v.created_at, v.favorite,
+            "SELECT v.id, v.version_number, v.parent_version_id, v.created_at,
+                    EXISTS (SELECT 1 FROM lyrics l WHERE l.version_id = v.id) AS has_lyrics,
+                    v.favorite,
                     v.change_summary, v.tags, v.is_release, v.satisfaction AS rating,
                     COALESCE(b.blind_wins, 0) AS blind_wins,
                     COALESCE(b.blind_total, 0) AS blind_total,

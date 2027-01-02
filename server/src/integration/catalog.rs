@@ -6,6 +6,10 @@ use axum::{
         header::{AUTHORIZATION, CONTENT_TYPE},
     },
 };
+use quya_server::{
+    domain::NewVersion,
+    repository::{Page, Workspace},
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -154,6 +158,32 @@ fn openapi_declares_catalog_security_and_payloads() {
         let operation = &doc["paths"][path][method];
         assert_eq!(operation["security"], json!([{"bearerAuth": []}]));
         assert!(operation["responses"][status].is_object());
+    }
+    for (path, method, status, model) in [
+        ("/api/project-templates", "get", "200", "ProjectTemplate"),
+        (
+            "/api/projects/{project_id}/template",
+            "post",
+            "201",
+            "ProjectTemplate",
+        ),
+        ("/api/projects/{project_id}/clone", "post", "201", "Project"),
+        (
+            "/api/project-templates/{template_id}/projects",
+            "post",
+            "201",
+            "Project",
+        ),
+    ] {
+        let operation = &doc["paths"][path][method];
+        assert_eq!(operation["security"], json!([{"bearerAuth": []}]), "{path}");
+        let schema = &operation["responses"][status]["content"]["application/json"]["schema"];
+        let reference = if method == "get" {
+            &schema["items"]["$ref"]
+        } else {
+            &schema["$ref"]
+        };
+        assert_eq!(reference, &format!("#/components/schemas/{model}"));
     }
     let schemas = &doc["components"]["schemas"];
     for name in ["VersionNode", "SongVersion", "SetVersionTags"] {
@@ -442,6 +472,171 @@ async fn catalog_create_read_list_validate_and_isolate_users() {
         )
         .await;
         request(&app, &second, &versions, Some(json!({})), S::NOT_FOUND).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn project_templates_and_clones_preserve_version_trees_without_jobs_or_credits() {
+    use StatusCode as S;
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        let admin = user(&db).await;
+        sqlx::query("UPDATE users SET is_admin = true WHERE id = $1")
+            .bind(admin)
+            .execute(&db)
+            .await
+            .unwrap();
+        let repo = Workspace::new(db.clone(), owner);
+        let admin_repo = Workspace::new(db.clone(), admin);
+        admin_repo
+            .admin_top_up(owner, 20, "template-fixture")
+            .await
+            .unwrap();
+        let project = repo
+            .create_project("Source project", "Original description")
+            .await
+            .unwrap();
+        let song = repo
+            .create_song(project.id, "Synthetic song")
+            .await
+            .unwrap();
+        let root = repo
+            .create_version(
+                song.id,
+                &NewVersion {
+                    parent_version_id: None,
+                    change_summary: "Root".into(),
+                    params: json!({"tempo":90}),
+                    genes: json!({"mood":"calm"}),
+                },
+            )
+            .await
+            .unwrap();
+        repo.create_lyrics(
+            root.id,
+            &json!([{"kind":"verse","text":"Root line"}]),
+            &["fixture".into()],
+        )
+        .await
+        .unwrap();
+        let child = repo
+            .create_version(
+                song.id,
+                &NewVersion {
+                    parent_version_id: Some(root.id),
+                    change_summary: "Child".into(),
+                    params: json!({"tempo":100}),
+                    genes: json!({"mood":"bright"}),
+                },
+            )
+            .await
+            .unwrap();
+        repo.create_lyrics(
+            child.id,
+            &json!([{"kind":"chorus","text":"Child hook"}]),
+            &[],
+        )
+        .await
+        .unwrap();
+        repo.set_version_favorite(child.id, true).await.unwrap();
+        repo.set_version_tags(child.id, &["hook".into()])
+            .await
+            .unwrap();
+        repo.set_version_release(child.id, true).await.unwrap();
+        let job = repo
+            .create_job(Some(song.id), "music", &json!({"fixture":true}))
+            .await
+            .unwrap();
+        assert_eq!(job.song_id, Some(song.id));
+        let jobs_before: i64 = sqlx::query_scalar("SELECT count(*) FROM generation_jobs")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let ledger_before = repo
+            .credit_ledger(Page::new(100, 0).unwrap())
+            .await
+            .unwrap()
+            .len();
+
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let access = issue_token(&state, owner, "access", 60).unwrap();
+        let other_access = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let source = format!("/api/projects/{}", project.id);
+        let template = request(
+            &app,
+            &access,
+            &format!("{source}/template"),
+            Some(json!({"name":"Reusable tree"})),
+            S::CREATED,
+        )
+        .await;
+        assert_eq!(template["song_count"], 1);
+        assert_eq!(template["version_count"], 2);
+        request(
+            &app,
+            &other_access,
+            &format!("{source}/template"),
+            Some(json!({"name":"No access"})),
+            S::NOT_FOUND,
+        )
+        .await;
+        let templates = request(&app, &access, "/api/project-templates", None, S::OK).await;
+        assert_eq!(templates.as_array().unwrap().len(), 1);
+
+        let from_template = request(
+            &app,
+            &access,
+            &format!(
+                "/api/project-templates/{}/projects",
+                template["id"].as_str().unwrap()
+            ),
+            Some(json!({"name":"From template","description":"Synthetic copy"})),
+            S::CREATED,
+        )
+        .await;
+        let clone = request(
+            &app,
+            &access,
+            &format!("{source}/clone"),
+            Some(json!({"name":"Direct clone","description":"Synthetic clone"})),
+            S::CREATED,
+        )
+        .await;
+        for copied in [from_template, clone] {
+            let songs = repo
+                .songs(
+                    copied["id"].as_str().unwrap().parse().unwrap(),
+                    Page::new(100, 0).unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(songs.len(), 1);
+            let versions = repo
+                .versions(songs[0].id, Page::new(100, 0).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(versions.len(), 2);
+            assert_eq!(versions[1].parent_version_id, Some(versions[0].id));
+            assert_eq!(versions[1].generation_job_id, None);
+            assert_eq!(
+                repo.lyrics(versions[0].id).await.unwrap().sections,
+                json!([{"kind":"verse","text":"Root line"}])
+            );
+        }
+        let jobs_after: i64 = sqlx::query_scalar("SELECT count(*) FROM generation_jobs")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let ledger_after = repo
+            .credit_ledger(Page::new(100, 0).unwrap())
+            .await
+            .unwrap()
+            .len();
+        assert_eq!(jobs_after, jobs_before);
+        assert_eq!(ledger_after, ledger_before);
     })
     .await;
 }

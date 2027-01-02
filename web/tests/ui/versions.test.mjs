@@ -8,6 +8,7 @@ function versions(t, numbers = [12, 34]) {
     id: 'id-' + number, version_number: number, parent_version_id: index ? 'id-12' : null,
     created_at: '2026-02-03T04:05:06Z', is_draft: false, status: 'succeeded',
     mock: true, favorite: !index, is_release: false, rating: index ? 2 : 4, blind_wins: 0, blind_total: 0,
+    has_lyrics: true,
   }))
   // Deliberately reuse the same version IDs in otherwise independent test libraries.
   const libraries = new Map()
@@ -24,6 +25,8 @@ function versions(t, numbers = [12, 34]) {
   state.audio = []
   state.lyricReads = []
   state.lyrics = { a: [], b: [] }
+  state.restoreWrites = []
+  state.noLyrics = false
   state.sheetReads = []
   state.revoked = []
   t.mock.method(globalThis.URL, 'createObjectURL', blob => {
@@ -35,7 +38,11 @@ function versions(t, numbers = [12, 34]) {
   t.mock.method(globalThis.URL, 'revokeObjectURL', url => state.revoked.push(url))
   const api = async (url, { method, body, responseType, signal }) => {
     const scope = JSON.stringify([state.account, state.songId])
-    if (!libraries.has(scope)) libraries.set(scope, globalThis.structuredClone(initial))
+    if (!libraries.has(scope)) {
+      const seed = globalThis.structuredClone(initial)
+      if (state.noLyrics) seed[1].has_lyrics = false
+      libraries.set(scope, seed)
+    }
     const nodes = libraries.get(scope)
     if (url.startsWith('/api/blind-results')) {
       const { account, songId } = state
@@ -132,6 +139,19 @@ function versions(t, numbers = [12, 34]) {
         genes: { genre: 'genre-' + id }, choruses: [],
         audio_url: state.silent === id ? undefined : '/api/generations/' + id + '/audio',
       }
+    }
+    if (field === 'restore-lyrics' && method === 'POST') {
+      const payload = JSON.parse(body)
+      state.restoreWrites.push({ url, payload, signal })
+      if (state.failRestore) throw state.failRestore
+      const next = {
+        id: 'restored-' + (nodes.length + 1), version_number: Math.max(...nodes.map(item => item.version_number)) + 1,
+        parent_version_id: payload.parent_version_id, created_at: '2026-02-04T04:05:06Z', is_draft: false,
+        status: null, mock: null, favorite: false, is_release: false, rating: null,
+        blind_wins: 0, blind_total: 0, has_lyrics: true,
+      }
+      nodes.push(next)
+      return { id: next.id, song_id: state.songId, version_number: next.version_number, parent_version_id: next.parent_version_id }
     }
     if (method !== 'PUT') throw new Error('Unexpected request')
     state.writes.push([url, JSON.parse(body)])
@@ -258,6 +278,37 @@ test('S22 reads A → B independently from reuse, renders literal text, and neve
   assert.deepEqual(state.writes, [])
   assert.deepEqual(state.roundWrites, [])
   assert.deepEqual(state.clearCalls, [])
+})
+
+test('S22 restores either selected lyric side into a new child version without replacing history', async t => {
+  const { state, show, compare, click, container } = versions(t)
+  state.currentId = 'id-12'
+  state.lyrics = { a: ['Current line'], b: ['Older line'] }
+  await show()
+  await compare()
+  await click('Restore B lyrics as new version')
+  assert.deepEqual(state.restoreWrites[0].payload, { parent_version_id: 'id-12' })
+  assert.match(container.textContent, /Restored lyrics as a new version/)
+  const restored = container.findAll('LI').find(item => item.textContent.includes('V35'))
+  assert.ok(restored)
+  assert.match(restored.textContent, /Parent V12/)
+  assert.match(restored.textContent, /V35/)
+  await click('繁體中文')
+  assert.match(container.textContent, /將 B 歌詞恢復為新版本/)
+  await click('English')
+  assert.match(container.textContent, /Restore A lyrics as new version/)
+})
+
+test('S22 gives an explicit empty restore state when a selected version has no saved lyrics', async t => {
+  const { state, show, compare, button, container } = versions(t)
+  state.noLyrics = true
+  await show()
+  await compare()
+  const restore = button('Restore B lyrics as new version')
+  assert.notEqual(restore.getAttribute('disabled'), null)
+  assert.match(restore.getAttribute('title'), /no saved lyrics to restore/)
+  assert.equal(state.restoreWrites.length, 0)
+  assert.match(container.textContent, /no saved lyrics to restore/i)
 })
 
 test('S22 identical lyrics follow the interface and support all three panel languages without refetch', async t => {

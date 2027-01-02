@@ -15,6 +15,7 @@ import { VersionTree } from './VersionTree'
 import { DraftSources } from './VersionReuse'
 import { draftNavigationLabels, reuseCopy, seedDraft } from './reuse'
 import type { DraftSeed, ReuseChoice } from './reuse'
+import { ProjectLibrary } from './ProjectLibrary'
 
 type Navigate = (route: ProducerRoute | DraftRoute) => void
 
@@ -272,6 +273,7 @@ export function DraftSpace(props: {
               <Pages page={page} more={items.length > 12} change={setPage} />
             </>}
           </Load>
+          <ProjectLibrary api={api} />
         </section>
       ) : (
         <Load<Draft> key={route} api={api} url={`/api${route}`} loading={t('Opening draft…', '正在恢复草稿…')}>

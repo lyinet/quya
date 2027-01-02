@@ -1,7 +1,7 @@
 mod reuse;
 
 use axum::{Router, http::StatusCode as S};
-use quya_server::repository::Workspace;
+use quya_server::{domain::NewVersion, repository::Workspace};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -245,6 +245,7 @@ fn draft_routes_require_auth_and_expose_structured_sections() {
     for (path, method) in [
         (LIST, "get"),
         ("/api/versions/{version_id}/reuse", "get"),
+        ("/api/versions/{version_id}/restore-lyrics", "post"),
         ("/api/drafts/{id}", "get"),
         ("/api/drafts/{id}", "put"),
     ] {
@@ -261,6 +262,11 @@ fn draft_routes_require_auth_and_expose_structured_sections() {
     assert_eq!(
         reuse["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
         "#/components/schemas/VersionReuse"
+    );
+    let restore = &doc["paths"]["/api/versions/{version_id}/restore-lyrics"]["post"];
+    assert_eq!(
+        restore["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/RestoreLyrics"
     );
     let schemas = &doc["components"]["schemas"];
     for model in ["DraftStart", "Draft"] {
@@ -279,4 +285,99 @@ fn draft_routes_require_auth_and_expose_structured_sections() {
         assert!(properties[field].is_object());
     }
     assert!(properties.get("song_id").is_none());
+}
+
+#[tokio::test]
+async fn restore_lyrics_creates_a_new_child_and_keeps_old_versions_unchanged() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let auth = issue_token(&state, owner, "access", 60).unwrap();
+        let foreign = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let body = start(&app, &auth).await;
+        let draft_path = format!("{LIST}/{}", Uuid::new_v4());
+        let saved = save(&app, &auth, &draft_path, &body, S::OK).await;
+        let repo = Workspace::new(db.clone(), owner);
+        let song_id: Uuid = saved["song_id"].as_str().unwrap().parse().unwrap();
+        let source = repo
+            .create_version(
+                song_id,
+                &NewVersion {
+                    parent_version_id: Some(saved["version_id"].as_str().unwrap().parse().unwrap()),
+                    change_summary: "Older lyric branch".into(),
+                    params: json!({"tempo":80}),
+                    genes: json!({"mood":"quiet"}),
+                },
+            )
+            .await
+            .unwrap();
+        let source_lyrics = json!([
+            {"kind":"verse","text":"Old line"},
+            {"kind":"chorus","text":"Old hook"}
+        ]);
+        repo.create_lyrics(source.id, &source_lyrics, &["synthetic".into()])
+            .await
+            .unwrap();
+        let parent_id: Uuid = saved["version_id"].as_str().unwrap().parse().unwrap();
+        let restore_path = format!("/api/versions/{}/restore-lyrics", source.id);
+        let restored = request_with_method(
+            &app,
+            &auth,
+            "POST",
+            &restore_path,
+            Some(json!({"parent_version_id":parent_id})),
+            S::CREATED,
+        )
+        .await;
+        assert_eq!(restored["version_number"], 3);
+        assert_eq!(restored["parent_version_id"], parent_id.to_string());
+        assert!(restored["generation_job_id"].is_null());
+        let restored_id: Uuid = restored["id"].as_str().unwrap().parse().unwrap();
+        assert_eq!(repo.lyrics(restored_id).await.unwrap().sections, source_lyrics);
+        assert_eq!(repo.lyrics(source.id).await.unwrap().sections, source_lyrics);
+        assert_eq!(repo.versions(song_id, quya_server::repository::Page::new(100, 0).unwrap()).await.unwrap().len(), 3);
+        request_with_method(
+            &app,
+            &auth,
+            "POST",
+            &format!("/api/versions/{}", saved["version_id"].as_str().unwrap()),
+            Some(json!({"parent_version_id":parent_id})),
+            S::METHOD_NOT_ALLOWED,
+        )
+        .await;
+        let empty = repo
+            .create_version(
+                song_id,
+                &NewVersion {
+                    parent_version_id: Some(restored_id),
+                    change_summary: "No lyrics".into(),
+                    params: json!({}),
+                    genes: json!({}),
+                },
+            )
+            .await
+            .unwrap();
+        let empty_error = request_with_method(
+            &app,
+            &auth,
+            "POST",
+            &format!("/api/versions/{}/restore-lyrics", empty.id),
+            Some(json!({"parent_version_id":parent_id})),
+            S::CONFLICT,
+        )
+        .await;
+        assert_eq!(empty_error["error"]["code"], "restore_lyrics_empty");
+        request_with_method(
+            &app,
+            &foreign,
+            "POST",
+            &restore_path,
+            Some(json!({"parent_version_id":parent_id})),
+            S::NOT_FOUND,
+        )
+        .await;
+    })
+    .await;
 }

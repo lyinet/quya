@@ -1,7 +1,8 @@
 //! Authenticated lyric drafts / 登录后可用的歌词草稿。
-use axum::{Json, Router, http::StatusCode, routing::get};
-use quya_server::drafts::{
-    Draft, DraftError, DraftSummary, LyricPair, ReleaseSheet, SaveDraft, VersionReuse,
+use axum::{Json, Router, http::StatusCode, routing::{get, post}};
+use quya_server::{
+    domain::SongVersion,
+    drafts::{Draft, DraftError, DraftSummary, LyricPair, ReleaseSheet, RestoreLyrics, SaveDraft, VersionReuse},
 };
 use uuid::Uuid;
 
@@ -17,6 +18,7 @@ pub(super) fn routes() -> Router<AppState> {
             get(lyric_pair),
         )
         .route("/versions/{version_id}/reuse", get(reuse))
+        .route("/versions/{version_id}/restore-lyrics", post(restore_lyrics))
         .route("/drafts", get(list))
         .route("/drafts/{id}", get(detail).put(save))
 }
@@ -30,6 +32,11 @@ impl From<DraftError> for ApiError {
                 StatusCode::CONFLICT,
                 "draft_changed",
                 "Draft, direction or source changed / 草稿、创作方向或来源已变更",
+            ),
+            DraftError::NoLyrics => Self::new(
+                StatusCode::CONFLICT,
+                "restore_lyrics_empty",
+                "This version has no saved lyrics / 此版本没有已保存的歌词 / 此版本沒有已儲存的歌詞",
             ),
         }
     }
@@ -92,6 +99,23 @@ pub(super) async fn lyric_pair(
 ) -> Result<Json<LyricPair>, ApiError> {
     let (a, b) = id(path)?;
     Ok(Json(repo.lyric_pair(a, b).await?))
+}
+
+/// Restore one saved lyric snapshot into a new child version. 恢复歌词但保留所有历史版本。
+#[utoipa::path(post, path = "/versions/{version_id}/restore-lyrics",
+    params(("version_id" = Uuid, Path)), request_body = RestoreLyrics,
+    responses((status = 201, body = SongVersion), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse),
+        (status = 409, body = ErrorResponse)), security(("bearerAuth" = [])))]
+pub(super) async fn restore_lyrics(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<RestoreLyrics>,
+) -> Result<(StatusCode, Json<SongVersion>), ApiError> {
+    Ok((
+        StatusCode::CREATED,
+        Json(repo.restore_lyrics(id(path)?, body(payload)?).await?),
+    ))
 }
 
 /// Musical fields and numbered chorus sections. 可继承的音乐字段及带原段序号的副歌。

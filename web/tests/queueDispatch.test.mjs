@@ -131,6 +131,18 @@ test('queue SQL skips paused claims, preserves rank and respects leases, backoff
   assert.deepEqual(position('second'), [1, 10])
 })
 
+test('a newly queued job stays paused until the account explicitly resumes', t => {
+  const { db, pause, resume, next, position, snapshot } = fixture(t)
+  pause('a')
+  db.exec("INSERT INTO generation_jobs VALUES ('new','a','queued',1,90,1,'draft',1,'hold')")
+  assert.equal(next(), undefined)
+  assert.deepEqual(position('new'), [1, null])
+  assert.deepEqual(snapshot('a'), { paused: 1, resume_at: null, queued_count: 1,
+    failed_count: 0, retryable_count: 0, queue_version: 8 })
+  resume('a')
+  assert.equal(next(), 'new')
+})
+
 test('the first worker poll at the deadline resumes dispatch and estimates together', t => {
   const { db, pause, next, snapshot, position, setTime, validDeadline } = fixture(t)
   assert.equal(validDeadline(99), false)

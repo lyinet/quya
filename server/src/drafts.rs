@@ -10,7 +10,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
-    domain::NewVersion,
+    domain::{NewVersion, SongVersion},
     producers::Direction,
     repository::{Page, Workspace},
 };
@@ -103,6 +103,16 @@ pub struct SaveDraft {
     sections: Vec<LyricSection>,
 }
 
+/// Restore lyrics into a new child version without changing either source version.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreLyrics {
+    pub parent_version_id: Uuid,
+    #[serde(default)]
+    #[schema(max_length = 2000)]
+    pub change_summary: String,
+}
+
 #[derive(FromRow, Serialize, ToSchema)]
 pub struct Draft {
     id: Uuid,
@@ -139,6 +149,8 @@ pub enum DraftError {
     Invalid,
     #[error("The draft, direction or source has changed")]
     Changed,
+    #[error("The selected version has no saved lyrics")]
+    NoLyrics,
 }
 
 fn valid_text(text: &str, max: usize) -> bool {
@@ -191,6 +203,75 @@ const DETAIL: &str =
      WHERE s.user_id = $1 AND l.draft_id = $2";
 
 impl Workspace {
+    /// Copy one owned version's lyric snapshot into a new manual child of the supplied parent.
+    /// The source and parent remain immutable, and no generation job or credit hold is created.
+    pub async fn restore_lyrics(
+        &self,
+        source_id: Uuid,
+        input: RestoreLyrics,
+    ) -> Result<SongVersion, DraftError> {
+        if input.change_summary.chars().count() > 2000 {
+            return Err(DraftError::Invalid);
+        }
+        let mut tx = self.db.begin().await?;
+        let source = sqlx::query(
+            "SELECT v.song_id, v.version_number
+             FROM song_versions v JOIN songs s ON s.id = v.song_id
+             WHERE s.user_id = $1 AND v.id = $2",
+        )
+        .bind(self.user_id)
+        .bind(source_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let song_id: Uuid = source.try_get("song_id")?;
+        let source_number: i32 = source.try_get("version_number")?;
+        let lyrics = sqlx::query(
+            "SELECT sections, forbidden_words FROM lyrics WHERE version_id = $1",
+        )
+        .bind(source_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(DraftError::NoLyrics)?;
+        let parent = sqlx::query(
+            "SELECT v.params, v.genes FROM song_versions v
+             JOIN songs s ON s.id = v.song_id
+             WHERE s.user_id = $1 AND v.id = $2 AND v.song_id = $3",
+        )
+        .bind(self.user_id)
+        .bind(input.parent_version_id)
+        .bind(song_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let summary = if input.change_summary.is_empty() {
+            format!("Restored lyrics from V{source_number}")
+        } else {
+            input.change_summary
+        };
+        let version = self
+            .insert_version(
+                &mut tx,
+                song_id,
+                &NewVersion {
+                    parent_version_id: Some(input.parent_version_id),
+                    change_summary: summary,
+                    params: parent.try_get("params")?,
+                    genes: parent.try_get("genes")?,
+                },
+            )
+            .await?;
+        sqlx::query(
+            "INSERT INTO lyrics (version_id, sections, forbidden_words)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(version.id)
+        .bind(lyrics.try_get::<Value, _>("sections")?)
+        .bind(lyrics.try_get::<Vec<String>, _>("forbidden_words")?)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(version)
+    }
+
     pub async fn lyric_pair(&self, a: Uuid, b: Uuid) -> sqlx::Result<LyricPair> {
         // Both versions must belong to the same owned song. A manual version may lack lyrics.
         let row = sqlx::query(

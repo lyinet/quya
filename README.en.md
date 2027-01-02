@@ -22,6 +22,8 @@ The **Inspiration inbox** stores text, voice, humming, photo, video, ambient, st
 
 The lyric editor saves structured sections and keeps the selected direction with the draft. A saved draft can be reopened, revised, and linked to a new or existing project and song. The version reuse tools can inherit the five musical fields from an earlier version, copy an exact chorus, or fuse fields from two versions. The original draft remains unchanged and the saved source references can be reopened later. See [S12 · Reuse](docs/development.md#s12) and [S13 · Fusion](docs/development.md#s13).
 
+The **Projects** panel in the draft library lists the account’s projects and project templates. You can save an existing project as a template, clone a project directly, or create a new project from a template. Both copy paths retain songs, lyrics, version numbers, and parent-child version links while assigning new project, song, and version IDs. They exclude generation jobs, job events, frozen credits, and credit ledger entries. Empty project and template lists have separate messages, and version conflicts ask you to refresh before retrying. The panel defaults to English and can switch to Simplified Chinese or Traditional Chinese. See [S68 · Project templates and cloning](docs/development.md#s68).
+
 ### 4. Generate a local preview
 
 Save a draft and choose **Generate preview**. The current end-to-end path uses the built-in **Simulated provider** and creates a one-second test tone. A job reserves 5 credits, enters the PostgreSQL queue, reports queued and generating progress, then settles the charge on success. A final failure or cancellation refunds the reservation. A successful job creates a child version with the submitted lyrics, musical direction, provider profile, and simulation marker. Audio can be reloaded without another charge.
@@ -97,9 +99,10 @@ The queue is shared by the service and scoped by account controls. From a saved 
 - Cancel all your queued jobs across songs with one receipt.
 - Retry one failed job or retry the latest eligible failures across your songs in a batch.
 - Pause or resume dispatch for your account. Running jobs continue, while queued jobs retain their confirmed position and hide wait estimates during a pause.
+- A submission during a pause still reserves the preview credits and enters `queued`, but the worker does not execute it until the queue resumes. The current order is then honored.
 - Schedule a manual, one-hour, or device-local date and time resume. A countdown and last confirmed state remain visible while the browser waits for the server to confirm the change.
 
-Queue requests use server versions and receipts to handle stale tabs and lost responses. The page does not resend an uncertain reorder or deletion automatically. See [S25–S28 · Queue controls](docs/development.md#s25), [S29 · Pause and resume](docs/development.md#s29), [S30 · Scheduled resume](docs/development.md#s30), and [S31 · Queue overview](docs/development.md#s31).
+Queue requests use server versions and receipts to handle stale tabs and lost responses. The page does not resend an uncertain reorder or deletion automatically. An expired version clearly reports that the queue changed and asks for a refresh. See [S25–S28 · Queue controls](docs/development.md#s25), [S29 · Pause and resume](docs/development.md#s29), [S30 · Scheduled resume](docs/development.md#s30), [S31 · Queue overview](docs/development.md#s31), and [S69 · Queue pause and reorder regression](docs/development.md#s69).
 
 ## Provider status and simulation profiles
 
@@ -154,7 +157,7 @@ Useful source checks are `make lint` and `QUYA_RUN_DB_TESTS=1 make test`. The da
 
 ## Status and scope
 
-The working tree includes **S64 · Download visible generation history as compact JSON**, **S65 · Copy visible generation history as CSV rows without a header**, **S66 · Traditional Chinese version tree interface**, and **S67 · Cancel running generation jobs**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
+The working tree includes **S64 · Download visible generation history as compact JSON**, **S65 · Copy visible generation history as CSV rows without a header**, **S66 · Traditional Chinese version tree interface**, **S67 · Cancel running generation jobs**, **S68 · Project templates and cloning**, and **S69 · Queue pause and reorder regression**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, project templates, version review, generation history, queue controls, provider status, and simulation profile management.
 
 This is a source repository for a personal open-source project. There is no claim here that the planned multi-device studio, external provider generation, production audio pipeline, hosted storage, or other product-vision items are available in the current slice.
 

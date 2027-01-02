@@ -90,6 +90,7 @@ export const { useWorkspaceApi } = require('../../src/WorkspaceApi')
 export const { GenerationPanel } = require('../../src/GenerationPanel')
 export const { ProfileAccount } = require('../../src/ProviderProfiles')
 export const { DraftEditor } = require('../../src/DraftSpace')
+export const { ProjectLibrary } = require('../../src/ProjectLibrary')
 export const { VersionTree } = require('../../src/VersionTree')
 
 export function mount(t) {

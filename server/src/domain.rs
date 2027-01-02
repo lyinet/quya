@@ -19,6 +19,20 @@ pub struct Project {
 }
 
 #[derive(Debug, FromRow, Serialize, ToSchema)]
+pub struct ProjectTemplate {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub song_count: i32,
+    pub version_count: i32,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, FromRow, Serialize, ToSchema)]
 pub struct Song {
     pub id: Uuid,
     pub user_id: Uuid,
@@ -64,6 +78,7 @@ pub struct VersionNode {
     pub parent_version_id: Option<Uuid>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    pub has_lyrics: bool,
     pub favorite: bool,
     pub is_release: bool,
     #[schema(required = true, minimum = 1, maximum = 5)]

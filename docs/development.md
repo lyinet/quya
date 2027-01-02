@@ -1920,3 +1920,29 @@ The existing **Version tree** defaults to English and now exposes **English**, *
 现有「版本树」默认英文，工具栏现在提供「English」「简体中文」和「繁體中文」。所选语言会同步版本树标题、筛选、排序、状态、供应商模式、评分、正式版操作和版本元数据。繁体中文使用 `zh-Hant` 本地时间格式。切换语言只作用于当前版本树，会保留已确认的版本行和当前筛选，不会再次请求版本树。现有搜索与标签控件继续使用自己的语言选择器。
 
 現有「版本樹」預設英文，工具列現在提供「English」「简体中文」和「繁體中文」。所選語言會同步版本樹標題、篩選、排序、狀態、供應商模式、評分、正式版操作和版本中繼資料。繁體中文使用 `zh-Hant` 本機時間格式。切換語言只作用於目前版本樹，會保留已確認的版本列和目前篩選，不會再次請求版本樹。現有搜尋與標籤控制項繼續使用自己的語言選擇器。
+
+<a id="s68"></a>
+
+### S68 · Project templates and cloning / 项目模板与克隆 / 專案範本與複製
+
+The draft library’s Projects panel lists the current account’s projects and immutable project templates. **Save as template** captures the project description, songs, version numbers, parent links, lyrics, parameters, genes, tags, favorite and release flags, and ratings. **Clone project** and **Create project from template** create new project, song, and version IDs while preserving that tree. They never copy `generation_jobs`, `generation_job_events`, frozen credits, or credit ledger rows. The four authenticated API paths are `GET /api/project-templates`, `POST /api/projects/{project_id}/template`, `POST /api/projects/{project_id}/clone`, and `POST /api/project-templates/{template_id}/projects`.
+
+草稿库的「项目」面板列出当前账号的项目和不可变项目模板。「存为模板」会保存项目描述、歌曲、版本号、父子关系、歌词、参数、基因、标签、收藏、正式版标记和评分。「克隆项目」与「从模板新建项目」会重新生成项目、歌曲和版本 ID，同时保留版本树。它们不会复制 `generation_jobs`、`generation_job_events`、冻结积分或积分流水。四个登录 API 路径分别是 `GET /api/project-templates`、`POST /api/projects/{project_id}/template`、`POST /api/projects/{project_id}/clone` 和 `POST /api/project-templates/{template_id}/projects`。
+
+草稿庫的「專案」面板列出目前帳號的專案和不可變專案範本。「儲存為範本」會保存專案描述、歌曲、版本號、父子關係、歌詞、參數、基因、標籤、收藏、正式版標記和評分。「複製專案」與「從範本建立專案」會重新產生專案、歌曲和版本 ID，同時保留版本樹。它們不會複製 `generation_jobs`、`generation_job_events`、凍結積分或積分明細。四個登入 API 路徑分別是 `GET /api/project-templates`、`POST /api/projects/{project_id}/template`、`POST /api/project-templates/{template_id}/projects` 和 `POST /api/projects/{project_id}/clone`。
+
+The panel has separate empty states for no projects and no templates. A failed or stale operation keeps the current list intact and reports that the project change could not be confirmed. Its language selector has complete English, Simplified Chinese, and Traditional Chinese keys.
+
+「项目」面板分别处理没有项目和没有模板的空态。操作失败或版本过期时保留当前列表，并明确提示无法确认项目变更。面板语言选择器包含完整的英文、简体中文和繁体中文键。
+
+「專案」面板分別處理沒有專案和沒有範本的空態。操作失敗或版本過期時保留目前列表，並明確提示無法確認專案變更。面板語言選擇器包含完整的英文、簡體中文和繁體中文鍵。
+
+<a id="s69"></a>
+
+### S69 · Queue pause and reorder regression / 队列暂停与排序回归 / 佇列暫停與排序回歸
+
+Queue pause is account-wide. A running job continues, while every newly submitted job for the paused account is inserted as `queued`, keeps its reserved credits and confirmed queue position, and is excluded from worker claims until resume. Queued rows can move up, down, or to the top through version-checked operations. A stale queue version returns a clear conflict and the UI asks the user to refresh. The synthetic dispatch test verifies a new row stays queued with no ETA during the pause and is selected after resume. The three-language UI test covers the pause, queued-paused status, resume, position, and reorder controls.
+
+队列暂停按账号生效。运行中的任务会继续执行，暂停账号新提交的任务会保持 `queued`，保留预扣积分和已确认排位，并在恢复前排除在 worker 领取范围之外。排队任务可以通过带版本校验的操作上移、下移或置顶。队列版本过期时返回明确冲突，界面要求刷新。合成调度测试验证新任务在暂停期间保持排队且没有预计等待时间，恢复后才会被选中。三语 UI 测试覆盖暂停、排队中已暂停状态、恢复、位置和排序控件。
+
+佇列暫停按帳號生效。執行中的任務會繼續處理，暫停帳號新提交的任務會保持 `queued`，保留預扣積分和已確認排位，並在恢復前排除於 worker 領取範圍之外。排隊任務可以透過帶版本驗證的操作上移、下移或置頂。佇列版本過期時返回明確衝突，介面要求重新整理。合成調度測試驗證新任務在暫停期間保持排隊且沒有預計等待時間，恢復後才會被選取。三語 UI 測試涵蓋暫停、排隊中已暫停狀態、恢復、位置和排序控制項。
