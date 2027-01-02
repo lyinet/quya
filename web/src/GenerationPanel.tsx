@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import { ProfileAccount, ProfilePicker, useProviderProfiles } from './ProviderProfiles'
+import { PreviewEvents } from './PreviewEvents'
 import { AudioPreview } from './AudioPreview'
 import { Load, useAction } from './WorkspaceApi'
 import type { RequestApi, ServerTimeSample } from './WorkspaceApi'
@@ -13,7 +14,7 @@ import {
   generationHistoryCopy, generationHistoryLanguages, generationHistoryStatus, generationLanguage, generationPayload,
   generationQueuePath, generationStatuses, hasQueuePosition, isActive, isGenerationHistory, isGenerationQueue,
   isGenerationSnapshot, isQueueCancellation, isQueuePause, isQueueRetry, isStaleAttempt, localResumeTime,
-  previewNotice, queueHint, queuePausePath, profileName, reorderGenerationPath, replayGenerationPath,
+  previewNotice, previewProgress, queueHint, queuePausePath, profileName, reorderGenerationPath, replayGenerationPath,
   resumeCountdown, retryFailedPath, savedVersion, withKnownProfile,
 } from './generations'
 import type {
@@ -315,6 +316,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
   const [job, setJob] = useState(initial)
   const [fromHistory, setFromHistory] = useState(false)
   const notice = previewNotice(job, lang)
+  const stageLabel = job?.mock && job.status === 'running' && job.stage ? copy[job.stage] : undefined
   const [disconnected, setDisconnected] = useState<string>()
   const [connection, setConnection] = useState(0)
   const [command, setCommand] = useState<Command | 'cancelAll' | 'retryAll' | 'pause' | 'quote' | 'confirm'>()
@@ -589,7 +591,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
           if (current) setSelectedRefund({ id: current.job_id, credits: current.credits })
           function apply<T extends Generation>(item: T) {
             if (!cancelled.has(item.id) || !isActive(item) || item.queue_version > result.queue_version) return item
-            return { ...item, status: 'cancelled' as const, error_code: null, queue_position: null,
+            return { ...item, status: 'cancelled' as const, stage: undefined, error_code: null, queue_position: null,
               estimated_wait_seconds: null, queue_version: result.queue_version }
           }
           setJob(previous => previous && apply(previous))
@@ -633,8 +635,8 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
       </p>}
       {job?.mock && (isActive(job) || completed !== null) && (
         <progress lang={lang} aria-label={copy.progress}
-          aria-valuetext={paused && job.status === 'queued' ? copy.pausedJob : generationHistoryStatus(job.status, lang)}
-          max={3} value={job.status === 'queued' ? 1 : job.status === 'running' ? 2 : 3} />
+          aria-valuetext={paused && job.status === 'queued' ? copy.pausedJob : stageLabel ?? generationHistoryStatus(job.status, lang)}
+          max={3} value={previewProgress(job)} />
       )}
       <div role="status" lang={lang}>
         {submitting && copy.submitting}
@@ -645,7 +647,9 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
           <QueueHint job={job} lang={lang} paused={paused} ready={positionReady(job, queue.queueVersion)}
             showLast={queue.failed && command === 'cancelAll' && !!summary} />
         </>}
-        {job?.status === 'running' && <span lang={lang}>{copy.running}</span>}
+        {job?.status === 'running' && <span lang={lang}>{copy.running}
+          {stageLabel && ` · ${copy.attempt.replace('{number}', String(job.attempts))} · ${stageLabel}`}
+        </span>}
         {job?.status === 'failed' && <span lang={lang}>{queue.replacement ? copy.awaitingRetry : copy.failureRefund}</span>}
         {job?.status === 'cancelled' && <span lang={lang}>
           {selectedRefund?.id === job.id
@@ -659,10 +663,12 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
         setDisconnected(undefined)
         setConnection(connection + 1)
       }}>{copy.reconnect}</button>}
-      {job?.status === 'queued' && <button type="button" lang={lang} className="secondary-button"
-        disabled={busy} onClick={() => execute({ id: job.id, kind: 'cancel' })}>
-        {pending?.id === job.id && pending.kind === 'cancel' ? copy.cancelling : copy.cancel}
-      </button>}
+      {(job?.status === 'queued' || (job?.mock && job.status === 'running')) &&
+        <button type="button" lang={lang} className="secondary-button"
+          disabled={busy} onClick={() => execute({ id: job.id, kind: 'cancel' })}>
+          {pending?.id === job.id && pending.kind === 'cancel' ? copy.cancelling
+            : job.status === 'running' ? copy.cancelPreview : copy.cancel}
+        </button>}
       {!queue.replacement && (!job || job.status === 'failed' || job.status === 'cancelled') && (
         <div className="generation-submit" lang={lang}>
           <button type="button" className="primary-button" disabled={submitDisabled} onClick={() => submit()}>
@@ -739,7 +745,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
           <button type="button" className="secondary-button" onClick={() => queue.refresh()}>{copy.retry}</button>
         </div>}
         {!queue.failed && !queue.history && <p role="status">{copy.loading}</p>}
-        {history && <HistoryItems history={history} selection={selection}
+        {history && <HistoryItems api={api} history={history} selection={selection}
           current={outputDeleted ? undefined : job} lang={lang} receipt={retrySummary}
           queueVersion={queue.queueVersion} paused={paused} busy={busy} pending={pending} execute={execute} />}
       </section>
@@ -1286,8 +1292,8 @@ function DownloadHistory({ rows, hasHistory, lang, resultsId, format }: HistoryE
   )
 }
 
-function HistoryItems({ history, current, lang, receipt, queueVersion, paused, busy, pending, execute, selection }: {
-  selection: SelectionControls
+function HistoryItems({ api, history, current, lang, receipt, queueVersion, paused, busy, pending, execute, selection }: {
+  api: RequestApi, selection: SelectionControls
   history: GenerationHistory[], current?: Generation, lang: GenerationHistoryLanguage, receipt?: QueueRetry,
   queueVersion: number, paused: boolean, busy: boolean, pending?: Command, execute: (action: Command) => void
 }) {
@@ -1462,6 +1468,9 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
               <summary>{copy.parameters}</summary>
               <pre>{JSON.stringify(item.params, null, 2)}</pre>
             </details>
+            {item.mock && !isActive(item) && (
+              <PreviewEvents key={`${item.id}:${item.status}:${item.attempts}`} api={api} job={item} lang={lang} />
+            )}
             {item.status === 'queued' && <div className="generation-priority-actions">
               {(['up', 'down', 'top'] as const).map(action => {
                 const label = action === 'up' ? copy.moveUp : action === 'down' ? copy.moveDown : copy.moveTop

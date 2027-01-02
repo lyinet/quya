@@ -19,10 +19,11 @@ use axum::{
 };
 use futures_util::stream;
 use quya_server::{
+    credit_audit::{AuditBalances, AuditEntry, AuditProject, AuditTotals, CreditAudit},
     domain::{
         BlindResult, BlindScore, CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, NewVersion,
-        Project, ProjectStats, ProjectTemplate, Song, SongVersion, TemplateDetail, TemplateSong,
-        TemplateVersion, VersionNode,
+        PreviewStage, Project, ProjectStats, ProjectTemplate, Song, SongVersion, TemplateDetail,
+        TemplateSong, TemplateVersion, VersionNode,
     },
     drafts::{ComparedVersion, RestoreLyrics, VersionComparison},
     generations::{
@@ -100,6 +101,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/blind-results/{round_id}", put(record_blind_result))
         .route("/credits/balance", get(credit_balance))
         .route("/credits/ledger", get(credit_ledger))
+        .route("/credits/audit", get(credit_audit))
         .route("/jobs/{id}/events", get(job_events))
 }
 
@@ -766,7 +768,39 @@ async fn credit_ledger(
     Ok(Json(repo.credit_ledger(page(query)?).await?))
 }
 
-/// Owned job progress, in sequence order. Each SSE "job" event carries a JobEvent.
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+struct AuditQuery {
+    project_id: Option<uuid::Uuid>,
+    job_id: Option<uuid::Uuid>,
+    #[param(minimum = 1, maximum = 100, default = 50)]
+    limit: Option<u32>,
+    #[param(minimum = 0, default = 0)]
+    offset: Option<u32>,
+}
+
+/// Reconcile both account buckets and page through the caller's matching postings.
+/// Amounts are exact decimal strings. Filters never narrow account balances.
+#[utoipa::path(get, path = "/credits/audit", params(AuditQuery),
+    responses((status = 200, body = CreditAudit), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse)), security(("bearerAuth" = [])))]
+async fn credit_audit(
+    Session(repo): Session,
+    query: ListQuery<AuditQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let axum::extract::Query(filter) = query.map_err(|_| {
+        ApiError::bad_request("Invalid ledger filters / 积分筛选条件无效 / 積分篩選條件無效")
+    })?;
+    let page = crate::input::pagination(filter.limit, filter.offset)?;
+    let report = repo
+        .credit_audit(filter.project_id, filter.job_id, page)
+        .await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(report)))
+}
+
+/// Owned job progress, in sequence order. Running previews can emit preparing,
+/// rendering and saving events within one attempt. Resume with Last-Event-ID.
 #[utoipa::path(get, path = "/jobs/{id}/events",
     params(("id" = Uuid, Path), ("Last-Event-ID" = Option<i64>, Header, description = "上次收到的事件序号")),
     responses(
@@ -863,7 +897,7 @@ impl Modify for BearerAuth {
         generations::submit, generations::queue, generations::set_pause, generations::cancel_all, generations::retry_failed, generations::cancel,
         generations::reorder, generations::replay, generations::history, generations::batch,
         generations::detail, generations::audio,
-        credit_balance, credit_ledger, job_events, inspirations::list, inspirations::create,
+        credit_balance, credit_ledger, credit_audit, job_events, inspirations::list, inspirations::create,
         inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze,
         producers::list, producers::detail, producers::chat, producers::directions),
     components(schemas(CreateProject, CreateSong, CopyProject, SaveProjectTemplate, NewVersion, Project, ProjectTemplate, Song, SongVersion, RestoreLyrics,
@@ -871,7 +905,8 @@ impl Modify for BearerAuth {
         VersionBatch, BatchAction, VersionOutcome, BatchStatus,
         GenerationAction, GenerationBatch, GenerationReceipt, GenerationItem, GenerationOutcome,
         VersionNode, VersionComparison, ComparedVersion, VersionSearch, SetVersionTags, SetMilestone, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,
-        CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, Generation, GenerationHistory, ReorderGeneration, QueueMove, SubmitGeneration, ProviderProfile, DuplicateProviderProfile, ProviderProfileCopy, RenameProviderProfile,
+        CreditAudit, AuditBalances, AuditEntry, AuditProject, AuditTotals,
+        CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, PreviewStage, Generation, GenerationHistory, ReorderGeneration, QueueMove, SubmitGeneration, ProviderProfile, DuplicateProviderProfile, ProviderProfileCopy, RenameProviderProfile,
         ProviderProfiles, DefaultProviderProfile, GenerationQueue, QueuedPreview, SetQueuePause, CancelQueuedGenerations, QueueCancellation, RetryFailedGenerations, QueueRetry)),
     modifiers(&BearerAuth, &InspirationPatchSchema)
 )]

@@ -530,3 +530,157 @@ async fn credit_reads_require_access_isolate_users_and_paginate() {
     })
     .await;
 }
+
+const AUDIT: &str = "/api/credits/audit";
+
+#[tokio::test]
+async fn audit_contract_is_read_only_authenticated_and_hides_private_fields() {
+    use super::catalog::request;
+    use crate::{ApiDoc, AppState, OpenApi, app_with_state};
+    use axum::http::StatusCode as S;
+    use serde_json::json;
+
+    let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
+    let endpoint = &doc["paths"][AUDIT];
+    let get = &endpoint["get"];
+    assert_eq!(get["security"], json!([{"bearerAuth": []}]));
+    assert!(endpoint.get("post").is_none());
+    assert_eq!(
+        get["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/CreditAudit"
+    );
+    let params = get["parameters"].as_array().unwrap();
+    assert_eq!(params.len(), 4);
+    for key in ["project_id", "job_id", "limit", "offset"] {
+        assert!(params.iter().any(|item| item["name"] == key));
+    }
+    let fields = &doc["components"]["schemas"]["AuditEntry"]["properties"];
+    assert_eq!(fields["balance_delta"]["type"], "string");
+    assert_eq!(fields["frozen_delta"]["type"], "string");
+    for key in ["user_id", "admin_id", "idempotency_key", "params", "result"] {
+        assert!(fields.get(key).is_none());
+    }
+    let app = app_with_state(AppState::unconfigured());
+    request(&app, "", AUDIT, None, S::UNAUTHORIZED).await;
+    request(
+        &app,
+        "",
+        &format!("{AUDIT}?job_id=bad"),
+        None,
+        S::UNAUTHORIZED,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn audit_scopes_preview_pairs_without_narrowing_account_reconciliation() {
+    use super::{
+        catalog::{request, request_with_method},
+        drafts::{save, start},
+    };
+    use crate::{AppState, app_with_state, issue_token};
+    use axum::http::StatusCode as S;
+    use serde_json::json;
+
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let a = issue_token(&state, owner, "access", 60).unwrap();
+        let b = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let empty = request(&app, &a, AUDIT, None, S::OK).await;
+        assert_eq!(empty["entries"], json!([]));
+        assert_eq!(empty["account"]["balance"], "0");
+        for query in [
+            "limit=0",
+            "limit=101",
+            "offset=-1",
+            "user_id=other",
+            "job_id=no",
+            "project_id=no",
+            "offset=1&offset=2",
+        ] {
+            request(&app, &a, &format!("{AUDIT}?{query}"), None, S::BAD_REQUEST).await;
+        }
+        make_admin(&db)
+            .await
+            .admin_top_up(owner, 50, "initial")
+            .await
+            .unwrap();
+        let repo = Workspace::new(db.clone(), owner);
+        let hold = repo.freeze(20, "hold").await.unwrap();
+        repo.settle(hold.id, 12, "partial").await.unwrap();
+        let draft = Uuid::new_v4();
+        save(
+            &app,
+            &a,
+            &format!("/api/drafts/{draft}"),
+            &start(&app, &a).await,
+            S::OK,
+        )
+        .await;
+        let queued = request(
+            &app,
+            &a,
+            "/api/generations",
+            Some(json!({"draft_id":draft,"revision":1})),
+            S::ACCEPTED,
+        )
+        .await;
+        let job = queued["id"].as_str().unwrap();
+        let open = request(&app, &a, AUDIT, None, S::OK).await;
+        assert_eq!(
+            open["account"],
+            json!({"balance":"33","frozen":"5","ledger_balance":"33","ledger_frozen":"5"})
+        );
+        let project = open["projects"][0]["id"].as_str().unwrap();
+        request_with_method(
+            &app,
+            &a,
+            "POST",
+            &format!("/api/generations/{job}/cancel"),
+            None,
+            S::OK,
+        )
+        .await;
+        let all = request(&app, &a, AUDIT, None, S::OK).await;
+        assert_eq!(
+            all["totals"],
+            json!({"entries":5,"added":"50","reserved":"25","charged":"12","returned":"13"})
+        );
+        assert_eq!(
+            all["account"],
+            json!({"balance":"38","frozen":"0","ledger_balance":"38","ledger_frozen":"0"})
+        );
+        let path = format!("{AUDIT}?project_id={project}&job_id={job}&limit=1");
+        let subset = request(&app, &a, &path, None, S::OK).await;
+        assert_eq!(subset["account"], all["account"]);
+        assert_eq!(
+            subset["totals"],
+            json!({"entries":2,"added":"0","reserved":"5","charged":"0","returned":"5"})
+        );
+        assert_eq!(subset["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(subset["entries"][0]["job_id"], job);
+        let foreign = request(&app, &b, &path, None, S::OK).await;
+        assert_eq!(foreign["entries"], json!([]));
+        assert_eq!(foreign["projects"], json!([]));
+        sqlx::query("UPDATE projects SET deleted_at=now() WHERE user_id=$1")
+            .bind(owner)
+            .execute(&db)
+            .await
+            .unwrap();
+        let hidden = request(&app, &a, &path, None, S::OK).await;
+        assert_eq!(hidden["entries"], json!([]));
+        let account = request(&app, &a, AUDIT, None, S::OK).await;
+        assert_eq!(account["totals"], all["totals"]);
+        assert!(
+            account["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["job_id"].is_null())
+        );
+    })
+    .await;
+}

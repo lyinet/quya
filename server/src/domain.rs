@@ -264,11 +264,23 @@ pub struct GenerationJob {
     pub updated_at: OffsetDateTime,
 }
 
+/// Only these public milestones may cross the provider boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+#[serde(rename_all = "lowercase")]
+pub enum PreviewStage {
+    Preparing,
+    Rendering,
+    Saving,
+}
+
 /// Progress only. Never stream job inputs, provider response bodies or media.
 #[derive(Debug, FromRow, Serialize, ToSchema)]
 pub struct JobEvent {
     pub job_id: Uuid,
     pub sequence: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<PreviewStage>,
     pub status: JobStatus,
     pub attempts: i32,
     pub cost_credits: i64,

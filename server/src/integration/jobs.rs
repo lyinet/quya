@@ -491,6 +491,12 @@ async fn sse_smoke_live_worker_replay_and_owner_isolation() {
 fn sse_is_documented_as_an_authenticated_event_stream() {
     let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
     let get = &doc["paths"]["/api/jobs/{id}/events"]["get"];
+    let schemas = &doc["components"]["schemas"];
+    assert_eq!(
+        schemas["PreviewStage"]["enum"],
+        json!(["preparing", "rendering", "saving"])
+    );
+    assert!(!schemas["JobEvent"]["properties"]["stage"].is_null());
     assert_eq!(get["security"], json!([{"bearerAuth":[]}]));
     assert_eq!(
         get["responses"]["200"]["content"]["text/event-stream"]["schema"]["$ref"],

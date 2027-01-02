@@ -1,0 +1,82 @@
+.credit-audit {
+  display: grid;
+  gap: 1.35rem;
+  padding-block: 1.5rem 4rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.credit-audit > *, .credit-audit article > * { min-width: 0; }
+.audit-heading, .credit-audit nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .75rem;
+}
+.credit-audit h1 { margin: 0 auto 0 0; font-size: clamp(2rem, 5vw, 3.2rem); }
+.credit-audit h2 { margin-right: auto; font-size: 1.25rem; font-weight: 750; }
+.credit-audit h3 { font-weight: 700; }
+.credit-audit p, .credit-audit dt, .credit-audit time { color: var(--muted); font-size: .9rem; }
+.credit-audit [role="alert"] { color: #ac3716; font-weight: 650; }
+[data-theme="dark"] .credit-audit [role="alert"] { color: #ffad96; }
+.credit-audit [role="status"] { font-weight: 600; }
+.credit-audit form {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(0,1.4fr) auto auto;
+  align-items: end;
+  gap: .75rem;
+}
+.credit-audit form p { grid-column: 1 / -1; }
+.credit-audit label { display: grid; min-width: 0; gap: .35rem; font-size: .9rem; font-weight: 650; }
+.credit-audit input, .credit-audit select {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 2.8rem;
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  background: var(--surface);
+  padding: .6rem .75rem;
+  color: var(--ink);
+  font-weight: 400;
+}
+.audit-balance, .audit-totals > div {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 1rem;
+  padding: 1rem;
+}
+.audit-balance p, .audit-results > p { margin-block: .35rem .8rem; }
+.audit-balance table { width: 100%; table-layout: fixed; font-size: clamp(.8rem, 2vw, 1rem); }
+.audit-balance th, .audit-balance td {
+  border-top: 1px solid var(--line);
+  text-align: right;
+  vertical-align: middle;
+  padding: .55rem .25rem;
+}
+.audit-balance th:first-child { text-align: left; }
+.audit-balance thead { color: var(--muted); font-size: .85em; }
+.audit-totals { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: .65rem; margin-block: .8rem; }
+.audit-totals dd { font-size: 1.4rem; font-weight: 700; }
+.credit-audit article {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(0,2fr) minmax(0,1fr);
+  gap: 1rem;
+  border-top: 1px solid var(--line);
+  padding-block: 1.1rem;
+}
+.credit-audit article .text-button { padding: .2rem 0; color: var(--ink); text-decoration: underline; }
+.credit-audit article dl > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
+.credit-audit article dd { font-weight: 650; }
+.credit-audit details { padding: 0; border: 0; margin-top: .3rem; background: transparent; }
+.credit-audit summary { display: list-item; cursor: pointer; font-size: .88rem; }
+.credit-audit nav { justify-content: space-between; margin-top: .8rem; }
+.credit-audit button:disabled { opacity: .55; cursor: default; }
+@media (max-width: 850px) {
+  .credit-audit form, .audit-totals { grid-template-columns: repeat(2, minmax(0,1fr)); }
+}
+@media (max-width: 620px) {
+  .credit-audit article { grid-template-columns: minmax(0,1fr); gap: .55rem; }
+  .credit-audit label, .credit-audit form button { grid-column: 1 / -1; }
+  .credit-audit h1 { width: 100%; }
+  .credit-audit nav { justify-content: center; }
+  .audit-balance { padding: .7rem; }
+}

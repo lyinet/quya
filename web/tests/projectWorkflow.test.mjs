@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createReadStream } from 'node:fs'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
+import { auditCopy } from '../src/creditAuditCopy.ts'
 import { language } from '../src/language.ts'
 import { projectCopy, projectLanguage } from '../src/projects.ts'
 import { statsCopy } from '../src/projectStats.ts'
@@ -41,11 +42,14 @@ test('project workflows default to English with complete translated keys and pla
     } else assert.deepEqual(Object.keys(copy).sort(), ['en', 'zh', 'zh-Hant'])
     for (const code of ['zh', 'zh-Hant']) keysAndFields(copy.en, copy[code])
   }
+  assert.equal(auditCopy[projectLanguage(lang)].title, 'Credit ledger')
+  assert.equal(auditCopy[projectLanguage(lang)].link, 'Credits')
+  assert.equal(generationHistoryCopy[generationLanguage(lang)].showEvents, 'Show progress events')
   assert.equal(projectCopy[projectLanguage(lang)].rename, 'Rename template')
   assert.equal(batchCopy[lang].preview, 'Preview deletion')
   assert.equal(statsCopy[projectLanguage(lang)].stats, 'Project statistics')
   assert.equal(trashCopy[projectLanguage(lang)].title, 'Project trash')
-  for (const copy of [projectCopy, statsCopy, batchCopy, versionCopy, trashCopy, exportCopy]) {
+  for (const copy of [projectCopy, statsCopy, batchCopy, versionCopy, trashCopy, exportCopy, auditCopy]) {
     const languages = copy === batchCopy || copy === versionCopy ? ['en', 'zh', 'zh-Hant'] : ['en', 'zh-CN', 'zh-TW']
     assert.deepEqual(Object.keys(copy).sort(), languages)
     for (const code of languages) keysAndFields(copy.en, copy[code])
@@ -57,7 +61,7 @@ test('project workflow documentation uses the exact project, history and version
   let section
   const lines = path => createInterface({ input: createReadStream(new URL('../../' + path, import.meta.url)), crlfDelay: Infinity })
   for await (const line of lines('docs/development.md')) {
-    if (line.startsWith('<a id=')) section = line.match(/id="(s7[567]|s8[012])"/)?.[1]
+    if (line.startsWith('<a id=')) section = line.match(/id="(s7[567]|s8[01267])"/)?.[1]
     if (section) guide.set(section, (guide.get(section) ?? '') + '\n' + line)
   }
   for (const [lang, projectLang, readme] of [
@@ -69,10 +73,13 @@ test('project workflow documentation uses the exact project, history and version
     const trash = trashCopy[projectLang]
     const jobs = jobBatchCopy[lang]
     const bundle = exportCopy[projectLang]
+    const ledger = auditCopy[projectLang]
     const controls = {
       s75: [queue.queuePriority, queue.language, queue.raisePriority, queue.lowerPriority],
       s76: [versions.title, versions.compareVersions, versions.language, versions.selectVersion + ' A', versions.selectVersion + ' B'],
       s81: [queue.title, jobs.select, jobs.previewRetry, jobs.confirmRetry, jobs.previewCancel, jobs.confirmCancel, jobs.clear],
+      s87: [ledger.link, ledger.title, ledger.project, ledger.job, ledger.apply, ledger.clear, ledger.byJob, ledger.account, ledger.refresh, ledger.retry, '/credits'],
+      s86: [queue.generate, queue.simulateFailure, queue.cancelPreview, queue.retryGeneration, queue.title, queue.showEvents],
       s82: [projects.projects, bundle.open, bundle.manifest, bundle.download, bundle.refresh],
       s80: [versions.title, versionSearchCopy[lang].add, versionSearchCopy[lang].allTags, versions.mark, versions.unmark, versions.pinned, versions.milestones],
       s77: [projects.projects, projects.language, trash.title, trash.move, trash.confirmMove, trash.restore, trash.purge, trash.confirmPurge],
@@ -80,7 +87,7 @@ test('project workflow documentation uses the exact project, history and version
     const instructions = new Map()
     if (readme) {
       for await (const line of lines(readme)) {
-        const id = line.match(/docs\/development\.md#(s7[567]|s8[012])\)/)?.[1]
+        const id = line.match(/docs\/development\.md#(s7[567]|s8[01267])\)/)?.[1]
         if (id) instructions.set(id, line)
       }
     }

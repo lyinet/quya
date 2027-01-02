@@ -2080,3 +2080,33 @@ Authenticated `GET /api/projects/{project_id}/export` returns a private, uncache
 仅导出本人未移入回收站的项目。浏览器通过 HTTPS 或 localhost 校验全部文件的字节数、记录数、SHA-256 和关联关系。校验失败会阻止下载。导出不消耗积分，不含音频、供应商原始响应和账务流水。
 
 僅匯出本人未移至資源回收筒的專案。瀏覽器透過 HTTPS 或 localhost 校驗所有檔案的位元組數、記錄數、SHA-256 與關聯。校驗失敗會阻止下載。匯出不消耗積分，不含音訊、供應商原始回應與帳務明細。
+
+<a id="s86"></a>
+### S86 · Preview stages / 试听生成步骤 / 試聽產生步驟
+
+Save a new revision and choose **Generate preview**. The local provider produces a one-second WAV without a key. Choose **Cancel this preview** while it runs, or use **Simulate one failure** on a fresh revision and then **Retry generation**. Failure and cancellation return the 5 reserved credits. The retry uses the saved inputs and charges once on success. In **Generation history**, **Show progress events** reads a finished job's attempts without submitting work. **Reload events** repeats only that read.
+
+保存新修订后点击「生成试听」，本地供应商无需密钥即可生成一秒 WAV。运行中可点击「取消本次试听」，也可在未提交过的修订上点击「模拟失败一次」，然后「重试生成」。失败和取消退回冻结的 5 积分，重试沿用原参数，成功后只扣一次。「生成历史」中点击已结束任务的「查看进度事件」可逐次回看。「重新加载事件」只重读进度。
+
+儲存新修訂後點選「生成試聽」，本機供應商無需金鑰即可產生一秒 WAV。執行中可點選「取消本次試聽」，也可在未提交過的修訂上點選「模擬失敗一次」，然後「重試生成」。失敗和取消會退回凍結的 5 點積分，重試沿用原參數，成功後只扣一次。「生成歷史」中點選已結束任務的「查看進度事件」可逐次回看。「重新載入事件」只重新讀取進度。
+
+Apply migration `0028_preview_stages.sql` before starting the updated worker. Authenticated `GET /api/jobs/{id}/events` replays the caller's active-project job in sequence order. Each `running` attempt may include `stage` values `preparing`, `rendering` and `saving`. Older events omit this field. A failed snapshot can end at preparation. The worker checks ownership, attempt and lease at each checkpoint. Only a committed terminal result confirms a saved version. Wait estimates use the original claim time.
+
+先应用迁移 `0028_preview_stages.sql`。进度流仅返回本人未移入回收站的项目任务。旧事件不含阶段，校验失败可止于准备步骤。每一步都核对归属、尝试次数和租约。保存版本以提交后的终态为准，等待估算从领取任务开始计算。
+
+先套用遷移 `0028_preview_stages.sql`。進度串流僅回傳本人未移至資源回收筒的專案任務。舊事件不含階段，驗證失敗可止於準備步驟。每一步都核對歸屬、嘗試次數和租約。儲存版本以提交後的終態為準，等待估算從領取任務開始計算。
+
+<a id="s87"></a>
+### S87 · Credit ledger / 积分账本 / 積分帳本
+
+Sign in and choose **Credits** to open **Credit ledger** (`/credits`). Select a **Project**, enter a **Job ID**, or use both and choose **Apply filters**. **Filter by this job** shows related postings. **Refresh ledger**, **Try again**, and page changes preserve pending edits. Only applied filters affect the results. **Clear filters** returns to all entries. **Account reconciliation** always compares both available and frozen credits with the complete ledger.
+
+登录后点击「积分」打开「积分账本」（`/credits`）。选择「项目」、输入「任务 ID」或组合使用，点击「应用筛选」。点击「只看此任务」查看关联流水。「刷新账本」、「重试」和翻页保留尚未应用的输入，结果仍按已应用的条件查询。「清除筛选」恢复所有记录。「账户对账」始终用全部流水核对可用和冻结中的积分。
+
+登入後點選「積分」開啟「積分帳本」（`/credits`）。選擇「專案」、輸入「任務 ID」或合併使用，點選「套用篩選」。點選「只看此任務」查看關聯流水。「重新整理帳本」、「重試」和換頁會保留尚未套用的輸入，結果仍依已套用的條件查詢。「清除篩選」恢復所有紀錄。「帳戶對帳」一律使用全部流水核對可用及凍結中的積分。
+
+Authenticated `GET /api/credits/audit` uses one read-only snapshot. The optional `project_id` and `job_id` restrict the matching totals and entries. Only the entries use `limit` and `offset`. Amounts are decimal strings. A 20-credit freeze followed by a 12-credit charge releases 8 credits. Retained postings lose project and job labels while their project is in the trash or after permanent deletion.
+
+只读快照中，筛选合计覆盖全部匹配记录，只有明细分页。金额以十进制字符串传输。冻结 20 积分后实际扣款 12，会退回 8。项目移入回收站或永久删除后，保留流水并隐藏项目及任务关联。
+
+唯讀快照中的篩選合計涵蓋全部符合條件的紀錄，只有明細分頁。金額以十進位字串傳輸。凍結 20 點積分後實際扣款 12 點，會退回 8 點。專案移至資源回收筒或永久刪除後，保留流水並隱藏專案及任務關聯。

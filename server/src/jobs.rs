@@ -20,6 +20,8 @@ use crate::{
     repository::Workspace,
 };
 
+mod preview;
+
 const MAX_ATTEMPTS: i32 = 3;
 const LEASE_SECONDS: i32 = 60;
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -205,7 +207,6 @@ fn media_result(media: Generated<Media>) -> Generated<Value> {
 async fn generate(
     provider: &(impl LlmProvider + MusicProvider + ImageProvider),
     job: &QueueJob,
-    store: &impl ArtifactStore,
 ) -> Result<Generated<Value>, Failure> {
     let prompt = job
         .prompt
@@ -222,21 +223,6 @@ async fn generate(
             Ok(Generated {
                 output: json!({(field): text.output}),
                 cost_credits: text.cost_credits,
-            })
-        }
-        "music" if job.freeze_id.is_some() => {
-            let request = preview_request(job.id, prompt).map_err(Failure::Provider)?;
-            let media = MusicAdapter(provider)
-                .generate(&request, job.attempts > 1)
-                .await
-                .map_err(Failure::Provider)?;
-            store
-                .put(job.id, job.attempts, &media.output.bytes)
-                .await
-                .map_err(|_| Failure::Storage)?;
-            Ok(Generated {
-                output: json!({"audio_url": audio_url(job.id), "content_type": "audio/wav"}),
-                cost_credits: media.cost_credits,
             })
         }
         "music" => provider
@@ -316,18 +302,30 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
         }
     }
 
-    async fn execute(&self, job: &QueueJob) -> Action {
-        // The claim and running event have committed. Hold no queue locks
-        // while simulating work. The ordinary lease still guards completion.
-        let delay = job.simulated_delay();
-        if self.simulate_progress && !delay.is_zero() {
-            sleep(delay).await;
-        }
-        let call = generate(&self.provider, job, &self.store);
-        match timeout(PROVIDER_TIMEOUT, call).await {
-            Ok(Ok(output)) => Action::Complete(output),
-            Ok(Err(reason)) => Action::Fail(reason),
-            Err(_) => Action::Fail(Failure::Provider(ProviderError::Timeout)),
+    async fn execute(
+        &self,
+        job: &QueueJob,
+        progress: &impl preview::PreviewProgress,
+    ) -> sqlx::Result<Option<Action>> {
+        let delay = if self.simulate_progress {
+            job.simulated_delay()
+        } else {
+            Duration::ZERO
+        };
+        let call = async {
+            if job.kind == "music" && job.freeze_id.is_some() {
+                return preview::run(job, &self.provider, &self.store, progress, delay).await;
+            }
+            Ok(Some(match generate(&self.provider, job).await {
+                Ok(output) => Action::Complete(output),
+                Err(reason) => Action::Fail(reason),
+            }))
+        };
+        match timeout(PROVIDER_TIMEOUT + delay, call).await {
+            Ok(outcome) => outcome,
+            Err(_) => Ok(Some(Action::Fail(Failure::Provider(
+                ProviderError::Timeout,
+            )))),
         }
     }
 
@@ -381,7 +379,10 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
         self.persist(&mut tx, &mut job, action).await?;
         tx.commit().await?;
         if job.status == JobStatus::Running {
-            let action = self.execute(&job).await;
+            let Some(action) = self.execute(&job, &self.db).await? else {
+                // Lost the lease or cancelled before storing any audio.
+                return Ok(true);
+            };
             let mut tx = self.db.begin().await?;
             let applied = self.persist(&mut tx, &mut job, action).await?;
             tx.commit().await?;
@@ -422,6 +423,23 @@ mod tests {
     use crate::{domain::JobStatus::*, providers::MockProvider};
     use sqlx::postgres::PgConnectOptions;
 
+    use crate::domain::PreviewStage::{self, *};
+    #[derive(Default)]
+    struct Trace {
+        stages: std::sync::Mutex<Vec<PreviewStage>>,
+        stop_at: Option<PreviewStage>,
+    }
+
+    impl preview::PreviewProgress for Trace {
+        async fn record(&self, _: &QueueJob, stage: PreviewStage) -> sqlx::Result<bool> {
+            if self.stop_at == Some(stage) {
+                return Ok(false);
+            }
+            self.stages.lock().unwrap().push(stage);
+            Ok(true)
+        }
+    }
+
     fn queued(kind: &str) -> QueueJob {
         QueueJob {
             id: Uuid::new_v4(),
@@ -454,11 +472,57 @@ mod tests {
         assert_eq!(job.simulated_delay(), Duration::ZERO);
     }
 
+    fn synthetic_preview(profile: &str) -> Value {
+        json!({
+            "provider": "mock", "provider_profile": profile, "source_revision": 1,
+            "direction": {"title":"Orbit","genre":"pop","mood":"calm",
+                "instruments":["synth"],"vocals":"soft","perspective":"first"},
+            "sections": [{"kind":"verse","text":"Synthetic sample"}]
+        })
+    }
+
+    #[tokio::test]
+    async fn preview_stages_stop_before_writing_on_failed_validation_or_lost_ownership() {
+        let root = std::env::temp_dir().join(format!("quya-stop-{}", Uuid::new_v4()));
+        let worker = Worker::with_store(
+            PgPool::connect_lazy_with(PgConnectOptions::new()),
+            MockProvider,
+            LocalArtifacts::new(&root),
+        );
+        let mut job = queued("music");
+        job.freeze_id = Some(Uuid::nil());
+        let mut params = synthetic_preview("fast");
+        job.prompt = Some(params.to_string());
+        job.advance(Action::Claim);
+        for (stop, expected) in [
+            (Preparing, vec![]),
+            (Rendering, vec![Preparing]),
+            (Saving, vec![Preparing, Rendering]),
+        ] {
+            let trace = Trace {
+                stop_at: Some(stop),
+                ..Trace::default()
+            };
+            assert!(worker.execute(&job, &trace).await.unwrap().is_none());
+            assert_eq!(trace.stages.into_inner().unwrap(), expected);
+            assert!(!root.exists());
+        }
+        params["simulate_failure"] = json!(true);
+        job.prompt = Some(params.to_string());
+        let trace = Trace::default();
+        let outcome = worker.execute(&job, &trace).await.unwrap().unwrap();
+        assert_eq!(trace.stages.into_inner().unwrap(), [Preparing]);
+        assert_eq!(job.advance(outcome), Some(0));
+        assert_eq!((job.status, job.cost_credits), (Failed, 0));
+        assert_eq!(job.error_code.as_deref(), Some("simulated_failure"));
+        assert!(!root.exists());
+    }
+
     #[tokio::test]
     async fn profiled_mock_previews_save_the_same_tone_and_charge_once_without_a_key() {
         let root = std::env::temp_dir().join(format!("quya-profile-{}", Uuid::new_v4()));
         let store = LocalArtifacts::new(&root);
-        // execute() only uses the local provider and store. Never claim from a database.
+        // Record stages locally, without claiming from a database.
         let worker = Worker::with_store(
             PgPool::connect_lazy_with(PgConnectOptions::new()),
             MockProvider,
@@ -472,19 +536,19 @@ mod tests {
             let mut job = queued("music");
             job.freeze_id = Some(Uuid::nil());
             job.provider_profile = Some(profile.to_owned()).into();
-            let mut params = json!({
-                "provider": "mock", "provider_profile": profile, "source_revision": 1,
-                "direction": {"title":"Orbit","genre":"pop","mood":"calm",
-                    "instruments":["synth"],"vocals":"soft","perspective":"first"},
-                "sections": [{"kind":"verse","text":"Synthetic sample"}]
-            });
+            let mut params = synthetic_preview(profile);
             if let Some(number) = copy {
                 params["provider_profile_copy"] = json!(number);
                 params["provider_profile_name"] = json!("Synthetic night");
             }
             job.prompt = Some(params.to_string());
             assert_eq!(job.advance(Action::Claim), Some(LEASE_SECONDS));
-            let outcome = worker.execute(&job).await;
+            let trace = Trace::default();
+            let outcome = worker.execute(&job, &trace).await.unwrap().unwrap();
+            assert_eq!(
+                trace.stages.into_inner().unwrap(),
+                [Preparing, Rendering, Saving]
+            );
             assert_eq!(job.advance(outcome), Some(0));
             assert_eq!(job.advance(complete()), None);
             assert_eq!(
@@ -625,7 +689,7 @@ mod tests {
         ] {
             let mut job = queued(kind);
             job.advance(Action::Claim);
-            let outcome = worker.execute(&job).await;
+            let outcome = worker.execute(&job, &worker.db).await.unwrap().unwrap();
             job.advance(outcome);
             assert_eq!((job.status, job.cost_credits), (Succeeded, cost));
             assert!(job.result.unwrap()[field].is_string());
@@ -637,7 +701,7 @@ mod tests {
             let mut job = queued(kind);
             job.prompt = prompt;
             job.advance(Action::Claim);
-            let outcome = worker.execute(&job).await;
+            let outcome = worker.execute(&job, &worker.db).await.unwrap().unwrap();
             job.advance(outcome);
             assert_eq!((job.status, job.attempts), (Failed, 1));
             assert_eq!(job.error_code.as_deref(), Some(code));

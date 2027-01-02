@@ -12,7 +12,10 @@ export function providerProfile(value: unknown): ProviderProfile {
 
 export const generationStatuses = ['queued', 'running', 'succeeded', 'failed', 'cancelled'] as const
 
-type Progress = {
+const previewStages = ['preparing', 'rendering', 'saving'] as const
+
+export type Progress = {
+  stage?: typeof previewStages[number]
   status: typeof generationStatuses[number]
   attempts: number
   error_code: string | null
@@ -297,6 +300,10 @@ const historyTranslations = {
     loadingAudio: 'Loading audio…', reloadAudio: 'Reload audio',
     missingVersion: 'The saved version could not be confirmed. Reopen this draft to check.',
     deletedVersion: 'This preview version was deleted. The generation record is still available.',
+    preparing: 'Preparing the saved revision', rendering: 'Generating the test tone', saving: 'Saving the WAV preview',
+    cancelPreview: 'Cancel this preview', showEvents: 'Show progress events', hideEvents: 'Hide progress events',
+    loadingEvents: 'Loading progress events…', eventsFailed: 'Unable to load progress events.', reloadEvents: 'Reload events',
+    attempt: 'Attempt {number}',
     progress: 'Preview progress', saved: 'V{version} saved · {credits} credits charged',
     parameters: 'Captured parameters',
     replay: 'Replay parameters',
@@ -444,6 +451,10 @@ const historyTranslations = {
     loadingAudio: '正在加载音频…', reloadAudio: '重新加载音频',
     missingVersion: '无法确认保存的版本。请重新打开草稿核对。',
     deletedVersion: '此试听版本已删除，生成记录仍然保留。',
+    preparing: '正在准备已保存的修订', rendering: '正在生成测试音', saving: '正在保存 WAV 试听',
+    cancelPreview: '取消本次试听', showEvents: '查看进度事件', hideEvents: '收起进度事件',
+    loadingEvents: '正在加载进度事件…', eventsFailed: '无法加载进度事件。', reloadEvents: '重新加载事件',
+    attempt: '第 {number} 次尝试',
     progress: '试听生成进度', saved: '已保存 V{version} · 已扣 {credits} 积分',
     parameters: '已保存参数',
     replay: '按参数复刻',
@@ -591,6 +602,10 @@ const historyTranslations = {
     loadingAudio: '正在載入音訊…', reloadAudio: '重新載入音訊',
     missingVersion: '無法確認儲存的版本。請重新開啟草稿核對。',
     deletedVersion: '此試聽版本已刪除，生成記錄仍然保留。',
+    preparing: '正在準備已儲存的修訂', rendering: '正在產生測試音', saving: '正在儲存 WAV 試聽',
+    cancelPreview: '取消本次試聽', showEvents: '查看進度事件', hideEvents: '收合進度事件',
+    loadingEvents: '正在載入進度事件…', eventsFailed: '無法載入進度事件。', reloadEvents: '重新載入事件',
+    attempt: '第 {number} 次嘗試',
     progress: '試聽生成進度', saved: '已儲存 V{version} · 已扣 {credits} 點積分',
     parameters: '已保存參數',
     replay: '按參數復刻',
@@ -824,23 +839,44 @@ export function isStaleAttempt(current: Progress, event: Progress) {
       event.status === 'running')
 }
 
+function previewStep(event: Progress) {
+  return event.status === 'running' && event.attempts > 0
+    ? previewStages.find(stage => stage === event.stage) : undefined
+}
+
+export function previewProgress(job: Generation) {
+  if (job.status !== 'running') return job.status === 'queued' ? 1 : 3
+  const stage = previewStep(job)
+  // Preserve the existing three-step scale for servers without checkpoints.
+  return stage ? 2 + previewStages.indexOf(stage) / 3 : 2
+}
+
 export function applyProgress(current: Generation, event: Progress | Generation): Generation {
   if (!isActive(current) || isStaleAttempt(current, event)) return current
+  const same = current.status === event.status && current.attempts === event.attempts
+  const stage = previewStep(event)
+  // A reconnect replays the claim. A concurrent history poll has no stage at all.
+  const keep = same && current.stage && (!stage || previewStages.indexOf(stage) <= previewStages.indexOf(current.stage))
   if ('id' in event) {
     // A poll that started before a move can arrive after its response.
     if (event.id !== current.id || event.revision !== current.revision ||
       event.queue_version < current.queue_version || (event.status === 'succeeded' && !savedVersion(event))) return current
-    return withKnownProfile(event, current)
+    const snapshot = withKnownProfile(event, current)
+    return keep ? { ...snapshot, stage: current.stage } : snapshot
   }
-  if (current.status === event.status && current.attempts === event.attempts) return current
+  if (same && (!stage || keep)) return current
   const { status, attempts, error_code } = event
-  return { ...current, status, attempts, error_code, queue_position: null, estimated_wait_seconds: null }
+  const next = { ...current, status, attempts, error_code, queue_position: null, estimated_wait_seconds: null }
+  if (stage) next.stage = stage
+  else delete next.stage
+  return next
 }
 
 // Check identity and ordering fields before a snapshot can advance the queue.
 export function isGenerationSnapshot(value: unknown): value is Generation {
   const item = value as Partial<Generation> | null
   return !!item && typeof item.id === 'string' && /^[a-z0-9_-]+$/i.test(item.id) &&
+    (item.stage === undefined || previewStep(item as Generation) !== undefined) &&
     nonNegativeInteger(item.revision) && item.revision > 0 &&
     (item.provider_profile_copy === undefined || (validCopyNumber(item.provider_profile_copy) &&
       !!item.provider_profile && providerProfiles.includes(item.provider_profile))) &&
@@ -990,11 +1026,11 @@ export function generationPayload(
   }
 }
 
-// Fetch uses the normal workspace authentication. Reconnect by replaying the
-// short job history, then fetch the committed version on the terminal event.
-export async function followGeneration(
-  api: RequestApi, id: string, signal: AbortSignal, progress: (event: Progress) => void,
-) {
+// Live progress and on-demand history share the authenticated, owner-scoped stream.
+// Project only public progress fields. An SSE frame is never a generation snapshot.
+async function readEvents(
+  api: RequestApi, id: string, signal: AbortSignal, receive: (event: Progress, sequence: number) => void,
+): Promise<Progress> {
   const stream = await api<ReadableStream<BufferSource>>(`/api/jobs/${id}/events`, {
     signal, responseType: 'stream',
   })
@@ -1011,21 +1047,52 @@ export async function followGeneration(
         if (!/^event: *job\r?$/m.test(frame)) continue
         const line = frame.split(/\r?\n/).find(l => l.startsWith('data:'))
         if (!line) continue
-        const event = JSON.parse(line.slice(5))
-        if (event.job_id !== id) continue
-        if (event.status === 'succeeded' || event.status === 'failed' || event.status === 'cancelled') {
-          return api<Generation>(`/api/generations/${id}`, { signal }).then(detail => {
-            if (detail.id !== id || detail.status !== event.status ||
-              !nonNegativeInteger(event.attempts) || detail.attempts !== event.attempts) {
-              throw new TypeError('Generation detail does not match the terminal event')
-            }
-            return detail
-          })
+        const data = JSON.parse(line.slice(5))
+        if (data?.job_id !== id || !generationStatuses.includes(data.status)) continue
+        if (!nonNegativeInteger(data.attempts)) {
+          if (isActive(data)) continue
+          throw new TypeError('Invalid terminal attempt')
         }
-        if (event.status === 'queued' || event.status === 'running') progress(event)
+        const event: Progress = {
+          status: data.status, attempts: data.attempts,
+          error_code: typeof data.error_code === 'string' ? data.error_code : null,
+        }
+        const stage = previewStep(data)
+        if (stage) event.stage = stage
+        receive(event, data.sequence)
+        if (!isActive(event)) return event
       }
     }
   } finally {
     await reader.cancel().catch(() => {})
   }
+}
+
+export async function followGeneration(
+  api: RequestApi, id: string, signal: AbortSignal, progress: (event: Progress) => void,
+) {
+  const event = await readEvents(api, id, signal, update => {
+    if (isActive(update)) progress(update)
+  })
+  signal.throwIfAborted()
+  const detail = await api<Generation>(`/api/generations/${id}`, { signal })
+  if (detail.id !== id || detail.status !== event.status || detail.attempts !== event.attempts) {
+    throw new TypeError('Generation detail does not match the terminal event')
+  }
+  return detail
+}
+
+export async function readPreviewEvents(api: RequestApi, job: Generation, signal: AbortSignal) {
+  if (isActive(job) || !job.mock || !isGenerationSnapshot(job)) throw new TypeError('Invalid preview')
+  const events: Progress[] = []
+  const final = await readEvents(api, job.id, signal, (event, sequence) => {
+    if (sequence !== events.length + 1 || event.attempts > job.attempts) {
+      throw new TypeError('Invalid preview event sequence')
+    }
+    events.push(event)
+  })
+  if (final.status !== job.status || final.attempts !== job.attempts) {
+    throw new TypeError('Unconfirmed preview events')
+  }
+  return events
 }

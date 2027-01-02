@@ -1,5 +1,6 @@
 pub mod artifacts;
 pub mod channels;
+pub mod credit_audit;
 pub mod credits;
 pub mod domain;
 pub mod drafts;

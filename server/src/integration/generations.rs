@@ -221,7 +221,10 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
         assert_eq!(running["status"], "running");
         assert_not_reorderable(&app, &a, &running).await;
         assert!(running["queue_position"].is_null() && running["estimated_wait_seconds"].is_null());
-        request_with_method(&app, &a, "POST", &format!("{detail}/cancel"), None, S::CONFLICT).await;
+        // The owner may cancel a running attempt. A different user cannot
+        // interfere with recovery or observe its intermediate progress.
+        request_with_method(&app, &b, "POST", &format!("{detail}/cancel"), None, S::NOT_FOUND).await;
+        request(&app, &b, &format!("/api/jobs/{id}/events"), None, S::NOT_FOUND).await;
         assert_eq!(ledger(&db, owner).await, (5,5,1,0,0));
         request(&app, &a, &audio, None, S::NOT_FOUND).await;
         sqlx::query("ALTER TABLE credit_ledger DROP CONSTRAINT stop_settle").execute(&db).await.unwrap();
@@ -279,7 +282,12 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
             .bind(id).fetch_one(&db).await.unwrap(), 1);
         let events = read(&app, &a, &format!("/api/jobs/{id}/events"), "text/event-stream").await;
         let events = String::from_utf8(events).unwrap();
-        assert_eq!(events.matches("event: job").count(), 5);
+        // Both attempts reached storage. Only the second committed settlement.
+        assert_eq!(events.matches("event: job").count(), 11);
+        for stage in ["preparing", "rendering", "saving"] {
+            assert_eq!(events.matches(&format!(r#""stage":"{stage}""#)).count(), 2);
+        }
+        request_with_method(&app, &a, "POST", &format!("{detail}/cancel"), None, S::CONFLICT).await;
         assert!(events.contains("succeeded"));
         request(&app, &b, &audio, None, S::NOT_FOUND).await;
         let bytes = read(&app, &a, &audio, "audio/wav").await;
@@ -2355,10 +2363,33 @@ async fn simulated_provider_failure_refunds_once_and_batch_retry_publishes_one_c
         assert_eq!(original.params["simulate_failure"], true);
         assert!(retried.params.get("simulate_failure").is_none());
         assert_eq!(retried.params["sections"], original.params["sections"]);
-        for (job, terminal) in [(first, Failed), (id, Succeeded)] {
+        use quya_server::domain::PreviewStage::*;
+        let other = Workspace::new(db.clone(), user(&db).await);
+        for (job, terminal, stages) in [
+            (first, Failed, vec![Preparing]),
+            (id, Succeeded, vec![Preparing, Rendering, Saving]),
+        ] {
+            assert!(other.job_events(job, 0).await.unwrap().is_empty());
             let events = repo.job_events(job, 0).await.unwrap();
-            let stages: Vec<_> = events.into_iter().map(|event| event.status).collect();
-            assert_eq!(stages, [Queued, Running, terminal]);
+            assert_eq!(events.len(), stages.len() + 3);
+            assert_eq!(events[0].status, Queued);
+            assert_eq!(events[1].status, Running);
+            assert_eq!(events.last().unwrap().status, terminal);
+            for (index, event) in events.iter().enumerate() {
+                assert_eq!(event.sequence, (index + 1) as i64);
+                assert_eq!(
+                    event.stage,
+                    index.checked_sub(2).and_then(|i| stages.get(i).copied())
+                );
+                if event.stage.is_some() {
+                    assert_eq!(
+                        (event.status, event.attempts, event.cost_credits),
+                        (Running, 1, 0)
+                    );
+                }
+            }
+            let tail = repo.job_events(job, 3).await.unwrap();
+            assert_eq!(tail[0].stage, Some(Preparing));
         }
         LocalArtifacts::new(&root).discard(id, 1).await.unwrap();
         std::fs::remove_dir(root).unwrap();

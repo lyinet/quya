@@ -105,6 +105,9 @@ export function useWorkspaceApi({ session, setSession }: {
       }
       throw new RequestError('Request failed. Check your input and try again.', await apiError(response), response.status)
     }
+    if (url.startsWith('/api/credits/audit?') && response.status !== 200) {
+      throw new TypeError('Incomplete credit audit')
+    }
     // Only a full song snapshot can establish the history counts, including zero.
     if (url.startsWith('/api/projects/') && (options.method === 'DELETE' || url.endsWith('/restore')) &&
       response.status !== 204) throw new TypeError('Unconfirmed project change')

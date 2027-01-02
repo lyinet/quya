@@ -126,6 +126,8 @@ Queue requests use server versions and receipts to handle stale tabs and lost re
 
 ## Provider status and simulation profiles
 
+On a saved revision with no prior job, choose **Generate preview** or **Simulate one failure**. The local provider needs no key. Follow preparation, tone generation and WAV storage, or choose **Cancel this preview** while it runs. Failure or cancellation returns the 5 reserved credits. **Retry generation** reuses the saved revision and clears the one-time failure. In **Generation history**, choose **Show progress events** on a finished job to review each attempt without spending credits. [Preview stages](docs/development.md#s86)
+
 The **Providers** panel in Music preview shows the registered simulation and live-provider states. It can be refreshed manually and keeps the last successful check time. The public status endpoint returns a static capability registry. It does not read credentials, inspect the database, or probe an external service.
 
 The simulation picker offers **Fast**, **Balanced**, and **High quality**. They change the simulated processing delay to 0.5, 1, and 2 seconds. The preview remains a one-second test tone and costs 5 credits. Each account can duplicate a profile, rename its own copy with a unique one-line name of 1–40 Unicode code points, and delete a copy after confirmation. Built-in profiles cannot be deleted. Submitted jobs, history, retries, and replays retain the profile snapshot and name from submission. See [S33–S34 · Provider status](docs/development.md#s33), [S35 · Profiles](docs/development.md#s35), [S36 · Duplicate](docs/development.md#s36), [S37 · Rename](docs/development.md#s37), and [S38 · Delete](docs/development.md#s38).
@@ -143,6 +145,8 @@ The picker distinguishes an empty account from a filter with no matches. Choose 
 Sorting applies separately to matches and copies outside the results. It leaves counts, built-in profiles, the default badge, your selection, and the profile sent for the next preview unchanged. Switching accounts restores **Original order**. See [S44 · Sort profile copies](docs/development.md#s44).
 
 ## Credits, channels, and models
+
+After signing in, choose **Credits** to open **Credit ledger** (`/credits`). Select a **Project** or enter a **Job ID**, then choose **Apply filters**. Use **Filter by this job** on a linked entry to follow a freeze through a charge or refund. **Refresh ledger**, **Try again**, and page changes keep your edits and use the last applied filters until you choose **Apply filters**. **Clear filters** restores the full ledger. **Account reconciliation** compares available and frozen credits across the whole account. [Ledger guide](docs/development.md#s87)
 
 Each account exposes a credit balance and ledger. Preview generation uses a five-credit reservation with settlement or refund, and the queue keeps those accounting outcomes with the job history. The service also contains administrator-only channel and model management APIs. An administrator can create, update, enable, disable, and delete channels, store channel credentials encrypted with `QUYA_CHANNEL_ENCRYPTION_KEY`, manage model names, capabilities, priority, and weight, check an upstream model-list health endpoint, and preview route selection. See [S4 · Credits](docs/development.md#6-s4-积分系统) and [S5 · Channels and model capabilities](docs/development.md#7-s5-渠道与模型能力管理).
 

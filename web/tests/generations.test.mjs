@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { existsSync, readFileSync } from 'node:fs'
 import { URL } from 'node:url'
-import { applyProgress, cancelGenerationPath, followGeneration, fusionGenerationLabel, generationHistoryCopy, generationHistoryStatus,
+import { applyProgress, previewProgress, readPreviewEvents, cancelGenerationPath, followGeneration, fusionGenerationLabel, generationHistoryCopy, generationHistoryStatus,
   generationHistoryText, generationLanguage, generationPayload, profileId, profileName, profileNameIssue, profileReference, readProfileCopies, trimProfileName, providerProfile, profileSeconds, withKnownProfile, isGenerationHistory, previewNotice, providerCopy,
   generationQueuePath, queuePausePath, isQueuePause, cancelAllQueuedPath, retryFailedPath, isGenerationQueue, isQueueCancellation, isQueueRetry,
   createQueueClock, localResumeTime, queueHint, replayGenerationPath, reorderGenerationPath,
@@ -667,4 +667,51 @@ test('simulated provider rejects contradictory job, status or attempt details af
     await assert.rejects(followGeneration(api, id, new AbortController().signal, assert.fail),
       /does not match the terminal event/)
   }
+})
+
+test('preview stages survive stale SSE, snapshots and reconnect but reset on the next attempt', () => {
+  const claim = { id, revision: 1, mock: true, status: 'running', attempts: 1, queue_version: 1 }
+  const step = stage => ({ status: 'running', attempts: 1, stage })
+  const preparing = applyProgress(claim, step('preparing'))
+  const rendering = applyProgress(preparing, step('rendering'))
+  const saving = applyProgress(rendering, step('saving'))
+  assert.equal(preparing.stage, 'preparing')
+  assert.ok(previewProgress(preparing) < previewProgress(rendering))
+  assert.ok(previewProgress(rendering) < previewProgress(saving))
+  assert.equal(applyProgress(saving, step('unrecognized')), saving)
+  assert.equal(applyProgress(saving, step('preparing')), saving)
+  assert.equal(applyProgress(saving, claim).stage, 'saving')
+  assert.equal(applyProgress(saving, { ...claim, queue_version: 2 }).queue_version, 2)
+  const backoff = applyProgress(saving, { status: 'queued', attempts: 1, error_code: 'timeout' })
+  assert.equal(backoff.stage, undefined)
+  assert.equal(applyProgress(backoff, step('saving')), backoff)
+  assert.equal(applyProgress(saving, { status: 'running', attempts: 2 }).stage, undefined)
+  assert.equal(applyProgress(saving, { status: 'running', attempts: 2, stage: 'preparing' }).stage, 'preparing')
+  for (const status of ['failed', 'cancelled']) {
+    const done = applyProgress(saving, { ...claim, status })
+    assert.equal(done.stage, undefined)
+    assert.equal(applyProgress(done, step('saving')), done)
+  }
+})
+
+test('preview stages replay only matching terminal events, with contiguous cursors and public fields', async () => {
+  const job = { id, revision: 1, mock: true, status: 'failed', attempts: 1, queue_version: 1 }
+  const wire = (sequence, status, stage, job_id = id) => 'event: job\r\ndata: ' + JSON.stringify({
+    job_id, sequence, status, stage, attempts: status === 'queued' ? 0 : 1, params: { title: 'omit' }, id: 'other',
+  }) + '\r\n\r\n'
+  const read = (frames, item = job) => readPreviewEvents(async (url, options) => {
+    assert.equal(url, '/api/jobs/' + id + '/events')
+    assert.equal(options.method, undefined)
+    return bytes(frames, 2)
+  }, item, new AbortController().signal)
+  const start = wire(1, 'queued') + wire(2, 'running')
+  const frames = start + wire(3, 'running', 'preparing') + wire(4, 'failed')
+  const events = await read(wire(1, 'running', 'saving', 'foreign') + frames)
+  assert.deepEqual(events[2], { status: 'running', attempts: 1, stage: 'preparing', error_code: null })
+  assert.equal((await read(start + wire(3, 'failed'))).length, 3)
+  for (const bad of [start, start + wire(4, 'failed'), start + wire(2, 'failed'), start + wire(3, 'cancelled')]) {
+    await assert.rejects(read(bad), TypeError)
+  }
+  await assert.rejects(read(frames, { ...job, mock: false }), TypeError)
+  await assert.rejects(read(frames, { ...job, status: 'running' }), TypeError)
 })

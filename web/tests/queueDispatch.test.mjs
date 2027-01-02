@@ -22,6 +22,7 @@ const migration = server('migrations/0017_generation_queue_pause.sql')
 const resumeMigration = server('migrations/0018_generation_queue_resume.sql')
 const waitMigration = server('migrations/0025_generation_queue_wait.sql')
 const trashMigration = server('migrations/0026_project_trash.sql')
+const previewMigration = server('migrations/0028_preview_stages.sql')
 
 function fixture(t, beforeUpgrade) {
   const db = new DatabaseSync(':memory:')
@@ -53,7 +54,7 @@ function fixture(t, beforeUpgrade) {
 
   beforeUpgrade?.(db)
   db.exec(resumeMigration)
-  for (const sql of [waitMigration, trashMigration]) db.exec(sql.replace('CREATE OR REPLACE VIEW', 'DROP VIEW generation_queue_positions; CREATE VIEW')
+  for (const sql of [waitMigration, trashMigration, previewMigration]) db.exec(sql.replace('CREATE OR REPLACE VIEW', 'DROP VIEW generation_queue_positions; CREATE VIEW')
     .replaceAll('::bigint', '').replace('EXTRACT(EPOCH FROM done.updated_at - started.updated_at)', '(done.updated_at - started.updated_at)')
     .replace('EXTRACT(EPOCH FROM available_at - statement_timestamp())', '(available_at - statement_timestamp())'))
 
@@ -98,7 +99,7 @@ test('project trash excludes jobs from dispatch, estimates, priority, retry and 
   db.exec(`INSERT INTO generation_jobs VALUES
     ('first','a','queued',1,90,1,'d1',1,'h1'), ('last','a','queued',2,90,2,'d2',1,'h2'),
     ('old','a','failed',0,0,0,'d1',2,'h3'), ('sample','a','succeeded',0,0,0,'d1',0,'h0');
-    INSERT INTO generation_job_events VALUES ('sample',1,1,'running',2), ('sample',2,1,'succeeded',7);`)
+    INSERT INTO generation_job_events (job_id, sequence, attempts, status, updated_at) VALUES ('sample',1,1,'running',2), ('sample',2,1,'succeeded',7);`)
   const cancel = db.prepare(generations.match(/"(SELECT id FROM active_generation_jobs\s+WHERE user_id=\$1 AND status='queued'[^"]+) FOR UPDATE"/)[1])
   const before = items('a')
   assert.equal(next(), 'first')
@@ -167,14 +168,16 @@ test('queue wait averages the latest 20 successful attempts, excluding holds, pa
     ('second','a','queued',3,120,3,'d2',2,'h2')`)
   assert.deepEqual(position('first'), [2, 3])
   const sample = db.prepare("INSERT INTO generation_jobs VALUES (?, 'b','succeeded',0,0,0,'d3',1,?)")
-  const event = db.prepare('INSERT INTO generation_job_events VALUES (?, ?, ?, ?, ?)')
+  const event = db.prepare('INSERT INTO generation_job_events (job_id, sequence, attempts, status, updated_at) VALUES (?, ?, ?, ?, ?)')
   for (let i = 0; i < 21; i++) {
     const id = 'done-' + i
     sample.run(id, id)
     event.run(id, 1, 1, 'running', -500)
     event.run(id, 2, 1, 'queued', -100)
     event.run(id, 3, 2, 'running', i ? 50 + i - (i % 2 ? 2 : 5) : -30)
-    event.run(id, 4, 2, 'succeeded', 50 + i)
+    // Mix old three-state jobs with new previews whose last step is very short.
+    if (i % 2) db.prepare("INSERT INTO generation_job_events VALUES (?, 4, 2, 'running', ?, 'saving')").run(id, 49.9 + i)
+    event.run(id, i % 2 ? 5 : 4, 2, 'succeeded', 50 + i)
   }
   for (const [id, status, attempt, hold] of [
     ['failed', 'failed', 1, 'f'], ['cancelled', 'cancelled', 1, 'c'],
@@ -368,4 +371,43 @@ test('selected jobs SQL restricts the song, account and ID list and requires rea
   assert.deepEqual(query.all({ ...args, $1: 'b' }), [])
   db.exec("UPDATE projects SET deleted_at=1 WHERE id='dawn'")
   assert.deepEqual(query.all(args), [])
+})
+
+test('preview stages use the active owner and attempt, stop at cancellation and keep queue estimates intact', t => {
+  const { db, position } = fixture(t)
+  db.exec(`
+    INSERT INTO generation_jobs VALUES ('run','a','running',0,120,0,'d1',1,'h1'), ('other','b','queued',1,90,1,'d3',1,'h3');
+    ALTER TABLE generation_jobs ADD COLUMN attempts INTEGER DEFAULT 2;
+    ALTER TABLE generation_jobs ADD COLUMN cost_credits INTEGER DEFAULT 0;
+    INSERT INTO generation_job_events VALUES ('run',1,2,'running',90,NULL);
+    ALTER TABLE generation_job_events ADD COLUMN cost_credits INTEGER DEFAULT 0;
+  `)
+  db.function('clock_timestamp', () => 100)
+  const sql = server('src/jobs/preview.rs').match(/"(WITH locked AS MATERIALIZED [^"]+)"/)[1]
+  const record = db.prepare(sql.replace('FOR NO KEY UPDATE', ''))
+  const add = (stage, user = 'a', attempt = 2) =>
+    record.run({ $1: 'run', $2: user, $3: attempt, $4: stage }).changes
+  assert.equal(add('preparing', 'b'), 0)
+  assert.equal(add('preparing', 'a', 1), 0)
+  assert.throws(() => add('unknown'), /CHECK/)
+  assert.equal(add('preparing'), 1)
+  db.exec("UPDATE projects SET deleted_at=99 WHERE id='dawn'")
+  assert.equal(add('rendering'), 0)
+  db.exec("UPDATE projects SET deleted_at=NULL; UPDATE generation_jobs SET available_at=100 WHERE id='run'")
+  assert.equal(add('rendering'), 0)
+  db.exec("UPDATE generation_jobs SET available_at=120 WHERE id='run'")
+  assert.equal(add('rendering'), 1)
+  db.exec("UPDATE generation_jobs SET status='cancelled' WHERE id='run'")
+  assert.equal(add('saving'), 0)
+  assert.deepEqual(db.prepare('SELECT sequence, stage, cost_credits FROM generation_job_events ORDER BY sequence').all()
+    .map(Object.values), [[1, null, 0], [2, 'preparing', 0], [3, 'rendering', 0]])
+  assert.deepEqual(position('other'), [1, 1])
+  // The same owner restriction applies when a browser replays a terminal event stream.
+  const query = server('src/repository.rs').match(/"(SELECT e\.\* FROM generation_job_events [^"]+)"/)[1]
+  const events = db.prepare(query)
+  const read = owner => events.all({ $1: owner, $2: 'run', $3: 2 }).map(row => row.stage)
+  assert.deepEqual(read('b'), [])
+  assert.deepEqual(read('a'), ['preparing', 'rendering'])
+  db.exec("UPDATE projects SET deleted_at=100 WHERE id='dawn'")
+  assert.deepEqual(read('a'), [])
 })

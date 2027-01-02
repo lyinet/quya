@@ -184,6 +184,9 @@
 .generation-history-item { display: grid; gap: .45rem; border: 1px solid var(--line); border-radius: 12px; padding: .75rem; }
 .generation-history-head { display: flex; justify-content: space-between; gap: .5rem; }
 .generation-history-item p { color: var(--muted); margin: 0; overflow-wrap: anywhere; }
+.preview-events ol { margin: .5rem 0 0; padding-inline-start: 1.8rem; line-height: 1.6; overflow-wrap: anywhere; }
+.preview-events li::marker { color: var(--muted); }
+.preview-events li:last-child { font-weight: 650; }
 .generation-history-item pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .75rem; }
 .generation-history-item .secondary-button { justify-self: start; }
 .job-selection {
