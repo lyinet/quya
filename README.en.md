@@ -42,6 +42,8 @@ Select **Copy JSON** beside **Matching jobs** to copy the visible jobs in their 
 
 Select **Download JSON** to save the same filtered jobs in display order as `quya-generation-history.json`. The UTF-8 file matches **Copy JSON** byte for byte. The clipboard stays unchanged. **JSON download started** shows the number of jobs in the array. Empty history and filters with no matches show different messages and skip the download. See [S57 · Download visible generation history as JSON](docs/development.md#s57).
 
+For a single-line input, select **Copy compact JSON**. It copies the visible jobs in display order using the same array and fields as **Download JSON**. It removes formatting whitespace and preserves spaces inside strings. **Compact JSON copied** shows the job count. An empty history and filters with no matches show different messages and leave the clipboard unchanged. See [S63 · Copy visible generation history as compact JSON](docs/development.md#s63).
+
 Select **Copy plain text** to copy one job per line in display order. Search, status, provider, model and creation date filters all apply. Each line shows the title, live status, provider, model and original creation time. Missing values appear as `—`. **Plain text copied** shows the job count. Empty history and filters with no matches show different messages and leave the clipboard unchanged. See [S59 · Copy visible generation history as a plain text list](docs/development.md#s59).
 
 Select **Download plain text** to save the visible jobs in display order as `quya-generation-history.txt`. For the same view, the UTF-8 file matches **Copy plain text** byte for byte, with no BOM. Downloading leaves the clipboard unchanged. **Plain text download started** shows the job count. An empty history and filters with no matches show different messages and skip the download. See [S60 · Download visible generation history as a plain text list file](docs/development.md#s60).
@@ -55,6 +57,8 @@ Select **Copy Markdown table** to copy the jobs matching the current search, sta
 Select **Download Markdown table** to save the same filtered jobs in display order as `quya-generation-history.md`. Its text is byte-for-byte the **Copy Markdown table** text, including the five columns, live status, original timestamp, blank cells, escaping and formula protection. **Markdown table download started** shows the job count, excluding the header and separator. An empty history and no matches have distinct messages, and neither starts a download. Downloading leaves the clipboard unchanged. See [S55 · Download visible generation history as a Markdown table file](docs/development.md#s55).
 
 Select **Copy HTML table** to copy the HTML source for the visible jobs in display order. The five columns match the Markdown table. Missing values leave blank cells. The copy escapes `&`, `<`, `>`, double quotes and apostrophes in cells. **HTML table copied** counts only job rows, excluding the header. An empty history and filters with no matches show different messages and leave the clipboard unchanged. See [S61 · Copy visible generation history as an HTML table](docs/development.md#s61).
+
+Select **Download HTML table** to save the visible jobs in display order as `quya-generation-history.html`. The UTF-8 file matches **Copy HTML table** byte for byte for the same view. Downloading leaves the clipboard unchanged. **HTML table download started** counts only job rows, excluding the header. An empty history and filters with no matches show different messages and create no file. See [S62 · Download visible generation history as an HTML table file](docs/development.md#s62).
 
 To paste generation history into a spreadsheet, select **Copy TSV**. A header row precedes the visible jobs in the current filter and sort order. Each row contains the title, live status, provider, model and original creation time. Missing values leave cells blank. Tabs and line breaks inside cells become spaces. An empty history or no matches leaves the clipboard unchanged. See [S50 · Copy visible generation history as TSV](docs/development.md#s50).
 
@@ -144,7 +148,7 @@ Useful source checks are `make lint` and `QUYA_RUN_DB_TESTS=1 make test`. The da
 
 ## Status and scope
 
-The working tree includes **S60 · Download visible generation history as a plain text list file** and **S61 · Copy visible generation history as an HTML table**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
+The working tree includes **S62 · Download visible generation history as an HTML table file** and **S63 · Copy visible generation history as compact JSON**. Features cover account setup, core catalog data, credits, channel and model administration, mock generation, inspiration capture, Banju, lyric drafts, version review, generation history, queue controls, provider status, and simulation profile management.
 
 This is a source repository for a personal open-source project. There is no claim here that the planned multi-device studio, external provider generation, production audio pipeline, hosted storage, or other product-vision items are available in the current slice.
 

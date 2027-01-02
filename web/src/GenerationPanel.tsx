@@ -966,8 +966,8 @@ function historyExportRow({ item: { status, created_at }, title, provider, model
 type HistoryExportRow = ReturnType<typeof historyExportRow>
 const historyColumns = ['title', 'status', 'provider', 'model', 'created_at'] as const
 
-function historyJSON(rows: HistoryExportRow[]) {
-  return JSON.stringify(rows, null, 2)
+function historyJSON(rows: HistoryExportRow[], indent = 2) {
+  return JSON.stringify(rows, null, indent)
 }
 
 const markdownPunctuation = new Set(['\\', '`', '*', '_', '[', ']', '{', '}', '(', ')', '#', '!', '|', '>', '~'])
@@ -1048,6 +1048,11 @@ function historyCSV(rows: HistoryExportRow[]) {
 const historyCopyFormats = [
   { serialize: historyJSON, label: 'copyJSON', copying: 'copyingJSON', success: 'jsonCopied', failure: 'copyJSONFailed' },
   {
+    serialize: (rows: HistoryExportRow[]) => historyJSON(rows, 0),
+    label: 'copyCompactJSON', copying: 'copyingCompactJSON', success: 'compactJSONCopied',
+    failure: 'copyCompactJSONFailed', empty: 'copyEmpty', noMatches: 'copyNoMatches',
+  },
+  {
     serialize: historyPlainText, label: 'copyPlainText', copying: 'copyingPlainText',
     success: 'plainTextCopied', failure: 'copyPlainTextFailed', empty: 'copyEmpty', noMatches: 'copyNoMatches',
   },
@@ -1121,6 +1126,10 @@ const historyDownloadFormats = [
   {
     serialize: historyMarkdownTable, filename: 'quya-generation-history.md', type: 'text/markdown;charset=utf-8',
     label: 'downloadMarkdownTable', success: 'markdownTableDownloadStarted', failure: 'markdownTableDownloadFailed',
+  },
+  {
+    serialize: historyHTMLTable, filename: 'quya-generation-history.html', type: 'text/html;charset=utf-8',
+    label: 'downloadHTMLTable', success: 'htmlTableDownloadStarted', failure: 'downloadHTMLTableFailed',
   },
 ] as const
 

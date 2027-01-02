@@ -1834,3 +1834,45 @@ As in the [Markdown table](#s54), tabs and line breaks (CRLF, CR or LF) become s
 「已复制 HTML 表格」只统计任务行，不含表头。历史为空时提示「没有可复制的生成历史，剪贴板未更改。」筛选后无匹配时提示「没有符合条件的任务可复制，剪贴板未更改。」两种情况均不写入剪贴板，连表头也不会复制。若复制失败，请检查剪贴板权限后重试。
 
 「已複製 HTML 表格」只計算任務筆數，不含表頭。歷史為空時提示「沒有可複製的生成歷史，剪貼簿未變更。」篩選後沒有符合條件的任務時提示「沒有符合條件的任務可複製，剪貼簿未變更。」兩種情況均不寫入剪貼簿，連表頭也不會複製。若複製失敗，請檢查剪貼簿權限後重試。
+
+<a id="s62"></a>
+
+### S62 · Download visible generation history as an HTML table file / 下载可见生成历史为 HTML 表格文件 / 下載可見生成歷史為 HTML 表格檔案
+
+Select **Download HTML table** to save `quya-generation-history.html` without changing the clipboard. The file contains the jobs matching the search, status, provider, model and creation date when you click, in [display order](#s46). For the same view, its UTF-8 bytes match [**Copy HTML table**](#s61) exactly. The file starts with `<table>` and ends with `</table>`, with no BOM, document wrapper or trailing newline.
+
+点击「下载 HTML 表格」保存 `quya-generation-history.html`，剪贴板内容不变。文件按[显示顺序](#s46)列出点击时符合搜索、状态、供应商、模型和创建日期条件的任务。UTF-8 文件与同一视图下[「复制 HTML 表格」](#s61)的内容逐字节一致。文件以 `<table>` 开头，以 `</table>` 结尾，无 BOM、外层文档标签或末尾换行。
+
+點選「下載 HTML 表格」儲存 `quya-generation-history.html`，剪貼簿內容不變。檔案依[顯示順序](#s46)列出點選當下符合搜尋、狀態、供應商、模型和建立日期條件的任務。UTF-8 檔案與相同畫面下[「複製 HTML 表格」](#s61)的內容逐位元組一致。檔案以 `<table>` 開頭，以 `</table>` 結尾，沒有 BOM、外層文件標籤或結尾換行。
+
+**HTML table download started** counts each visible job once, even when two rows have identical values. The header is excluded. An empty history shows “No history to download.” Filters with no matches show “No matching jobs to download.” Neither creates a file. If the download fails to start, check browser permissions and try again.
+
+「已开始下载 HTML 表格」按可见任务计数，内容相同的两行算两条，不含表头。历史为空时提示「没有可下载的生成历史。」筛选后无匹配时提示「没有符合条件的任务可下载。」两种情况均不生成文件。若无法开始下载，请检查浏览器权限后重试。
+
+「已開始下載 HTML 表格」依可見任務計算筆數，內容相同的兩列算兩筆，不含表頭。歷史為空時提示「沒有可下載的生成歷史。」篩選後沒有符合條件的任務時提示「沒有符合條件的任務可下載。」兩種情況均不產生檔案。若無法開始下載，請檢查瀏覽器權限後重試。
+
+<a id="s63"></a>
+
+### S63 · Copy visible generation history as compact JSON / 复制可见生成历史为紧凑 JSON / 複製可見生成歷史為精簡 JSON
+
+Select **Copy compact JSON** to paste the visible jobs into a single-line input. The current search, status, provider, model and creation date filters apply. The array follows the [display order](#s46) at click time. It has the same fields and values as [**Download JSON**](#s57). Only formatting whitespace is removed. Spaces inside strings are preserved and line breaks in values are escaped. [**Copy JSON**](#s47) and the file still use two-space indentation.
+
+要粘贴到单行输入框，点击「复制紧凑 JSON」。数组按点击时的[显示顺序](#s46)列出符合搜索、状态、供应商、模型和创建日期条件的可见任务。字段和值与[「下载 JSON」](#s57)一致，只去掉排版空白，字符串内的空格保留，换行会转义。[「复制 JSON」](#s47)和下载文件仍使用两个空格缩进。
+
+要貼到單行輸入欄位，點選「複製精簡 JSON」。陣列依點選當下的[顯示順序](#s46)列出符合搜尋、狀態、供應商、模型和建立日期條件的可見任務。欄位和值與[「下載 JSON」](#s57)相同，只移除排版空白，保留字串內的空格，並將換行字元跳脫。[「複製 JSON」](#s47)和下載檔案仍使用兩個空格縮排。
+
+The [HTML example](#s61) leaves the model cell blank. The same job in JSON omits `model`. Unavailable providers are also omitted. Prompts and lyrics stay out of both formats.
+
+[HTML 示例](#s61)中的模型单元格为空。同一条任务在 JSON 中省略 `model`，缺少供应商时也省略 `provider`。两种格式均不包含提示词或歌词。
+
+[HTML 範例](#s61)中的模型儲存格留空。同一筆任務在 JSON 中省略 `model`，缺少供應商時也省略 `provider`。兩種格式均不包含提示詞或歌詞。
+
+```json
+[{"title":"Sun & Moon","status":"running","provider":"mock","created_at":"2027-01-01T12:00:00.000006+02:00"}]
+```
+
+**Compact JSON copied** shows the number of jobs after the clipboard write succeeds, including jobs with identical values. An empty history shows “No history to copy. Clipboard unchanged.” Filters with no matches show “No matching jobs to copy. Clipboard unchanged.” Both leave the clipboard untouched. If copying fails, check clipboard access and try again.
+
+「已复制紧凑 JSON」在写入成功后显示任务条数，内容相同的任务分别计数。历史为空时提示「没有可复制的生成历史，剪贴板未更改。」筛选后无匹配时提示「没有符合条件的任务可复制，剪贴板未更改。」两种情况均不写入剪贴板。若复制失败，请检查剪贴板权限后重试。
+
+「已複製精簡 JSON」在寫入成功後顯示任務筆數，內容相同的任務分別計數。歷史為空時提示「沒有可複製的生成歷史，剪貼簿未變更。」篩選後沒有符合條件的任務時提示「沒有符合條件的任務可複製，剪貼簿未變更。」兩種情況均不寫入剪貼簿。若複製失敗，請檢查剪貼簿權限後重試。

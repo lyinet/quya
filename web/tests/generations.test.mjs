@@ -535,8 +535,24 @@ test('history plain text defaults to English and resolves both Chinese locale ta
 
 test('history HTML table defaults to English and resolves both Chinese locale tags', () => {
   assert.equal(generationHistoryCopy[generationLanguage('')].copyHTMLTable, 'Copy HTML table')
-  for (const [tag, label] of [['en', 'Copy HTML table'], ['zh-CN', '复制 HTML 表格'], ['zh-TW', '複製 HTML 表格']]) {
-    assert.equal(generationHistoryCopy[generationLanguage(tag)].copyHTMLTable, label)
+  assert.equal(generationHistoryCopy[generationLanguage('')].downloadHTMLTable, 'Download HTML table')
+  for (const [tag, label, download] of [
+    ['en', 'Copy HTML table', 'Download HTML table'],
+    ['zh-CN', '复制 HTML 表格', '下载 HTML 表格'],
+    ['zh-TW', '複製 HTML 表格', '下載 HTML 表格'],
+  ]) {
+    const copy = generationHistoryCopy[generationLanguage(tag)]
+    assert.equal(copy.copyHTMLTable, label)
+    assert.equal(copy.downloadHTMLTable, download)
+  }
+})
+
+test('history compact JSON defaults to English and resolves both Chinese locale tags', () => {
+  for (const [tag, label] of [
+    ['', 'Copy compact JSON'], ['unknown', 'Copy compact JSON'], ['en', 'Copy compact JSON'],
+    ['zh-CN', '复制紧凑 JSON'], ['zh-TW', '複製精簡 JSON'],
+  ]) {
+    assert.equal(generationHistoryCopy[generationLanguage(tag)].copyCompactJSON, label)
   }
 })
 
