@@ -30,10 +30,11 @@ use quya_server::{
     drafts::{ComparedVersion, RestoreLyrics, VersionComparison},
     generations::{
         CancelQueuedGenerations, DefaultProviderProfile, DuplicateProviderProfile, Generation,
-        GenerationAction, GenerationBatch, GenerationHistory, GenerationItem, GenerationOutcome,
-        GenerationQueue, GenerationReceipt, ProviderProfile, ProviderProfileCopy, ProviderProfiles,
-        QueueCancellation, QueueMove, QueueRetry, QueuedPreview, RenameProviderProfile,
-        ReorderGeneration, RetryFailedGenerations, SetQueuePause, SubmitGeneration,
+        GenerationAction, GenerationAttachment, GenerationBatch, GenerationHistory, GenerationItem,
+        GenerationOutcome, GenerationQueue, GenerationReceipt, ProviderProfile,
+        ProviderProfileCopy, ProviderProfiles, QueueCancellation, QueueMove, QueueRetry,
+        QueuedPreview, RenameProviderProfile, ReorderGeneration, RetryFailedGenerations,
+        SetQueuePause, SubmitGeneration,
     },
     project_budget::{ProjectBudget, ProjectBudgetError},
     project_comparison::{
@@ -1098,7 +1099,7 @@ impl Modify for BearerAuth {
         generations::delete_profile,
         generations::submit, generations::queue, generations::set_pause, generations::cancel_all, generations::retry_failed, generations::cancel,
         generations::reorder, generations::replay, generations::history, generations::batch,
-        generations::detail, generations::audio,
+        generations::detail, generations::audio, generations::attachment,
         credit_balance, credit_ledger, credit_audit, job_events, inspirations::list, inspirations::create,
         inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze,
         producers::list, producers::detail, producers::chat, producers::directions),
@@ -1110,7 +1111,7 @@ impl Modify for BearerAuth {
         GenerationAction, GenerationBatch, GenerationReceipt, GenerationItem, GenerationOutcome,
         VersionNode, VersionComparison, ComparedVersion, VersionSearch, SetVersionTags, SetMilestone, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,
         CreditAudit, AuditBalances, AuditEntry, AuditProject, AuditTotals,
-        CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, PreviewStage, Generation, GenerationHistory, ReorderGeneration, QueueMove, SubmitGeneration, ProviderProfile, DuplicateProviderProfile, ProviderProfileCopy, RenameProviderProfile,
+        CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, PreviewStage, Generation, GenerationHistory, GenerationAttachment, ReorderGeneration, QueueMove, SubmitGeneration, ProviderProfile, DuplicateProviderProfile, ProviderProfileCopy, RenameProviderProfile,
         ProviderProfiles, DefaultProviderProfile, GenerationQueue, QueuedPreview, SetQueuePause, CancelQueuedGenerations, QueueCancellation, RetryFailedGenerations, QueueRetry)),
     modifiers(&BearerAuth, &InspirationPatchSchema)
 )]

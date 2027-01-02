@@ -14,6 +14,7 @@ import { ChordFitPanel } from './ChordFitPanel'
 import { ChordVariantPanel } from './ChordVariantPanel'
 import type { MelodyNote } from './melody'
 import { AlignmentPanel } from './AlignmentPanel'
+import { AlignmentClinicPanel } from './AlignmentClinicPanel'
 import type { AlignmentSettings } from './alignment'
 import { LyricAnalysisPanel } from './LyricAnalysisPanel'
 import { RhymePicker } from './RhymePicker'
@@ -186,6 +187,8 @@ export function LyricStructureEditor({
     <ChordVariantPanel lang={lang} sections={sections} melody={melody} meter={alignment?.meter ?? '4/4'}
       update={update} disabled={busy} />
     <AlignmentPanel lang={lang} sections={sections} settings={alignment} change={editAlignment} onJump={jump} />
+    <AlignmentClinicPanel lang={lang} sections={sections} notes={melody} settings={alignment}
+      disabled={busy} change={editMelody} jump={jump} />
     <p className="structure-note">{words.help}</p>
     {full && <p className="structure-note" role="status">{copy.full}</p>}
     {sections.map((section, i) => {

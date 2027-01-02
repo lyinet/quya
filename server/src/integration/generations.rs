@@ -193,6 +193,9 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
 
         let queued = submit(&app, &a, &body).await;
         assert_eq!(queued["status"], "queued");
+        assert_eq!(queued["progress_percent"], 0);
+        assert_eq!(queued["snapshot_revision"], 1);
+        assert_eq!(queued["source_draft_id"], json!(draft));
         assert_eq!(queued["mock"], true);
         assert_eq!(queued["mock_reason"], "missing_key");
         assert!(queued.get("route_model").is_none());
@@ -219,6 +222,8 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
         assert_eq!(ledger(&db, owner).await, (5,5,1,0,0));
         let running = request(&app, &a, &detail, None, S::OK).await;
         assert_eq!(running["status"], "running");
+        assert_eq!(running["stage"], "saving");
+        assert_eq!(running["progress_percent"], 90);
         assert_not_reorderable(&app, &a, &running).await;
         assert!(running["queue_position"].is_null() && running["estimated_wait_seconds"].is_null());
         // The owner may cancel a running attempt. A different user cannot
@@ -234,6 +239,8 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
         assert!(store.read(id, 1).await.is_err());
         let retrying = request(&app, &a, &detail, None, S::OK).await;
         assert_eq!(retrying["status"], "queued");
+        assert!(retrying.get("stage").is_none());
+        assert_eq!(retrying["progress_percent"], 0);
         assert_eq!(retrying["queue_position"], 1);
         assert_eq!(retrying["queue_version"].as_i64().unwrap(), running["queue_version"].as_i64().unwrap() + 1);
         let stale = request(&app, &a, &format!("{detail}/priority"),
@@ -244,6 +251,7 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
         assert!(!restart.run_once().await.unwrap());
         let done = request(&app, &a, &detail, None, S::OK).await;
         assert_eq!(done["status"], "succeeded");
+        assert_eq!(done["progress_percent"], 100);
         assert_eq!(done["attempts"], 2);
         assert_not_reorderable(&app, &a, &done).await;
         request_with_method(&app, &a, "POST", &format!("{detail}/cancel"), None, S::CONFLICT).await;
@@ -301,6 +309,21 @@ async fn submit_route_recover_snapshot_settle_replay_and_listen_once() {
         assert_eq!(history[0]["params"]["direction"], saved["direction"]);
         assert!(history[0]["params"].get("sections").is_none());
         assert_eq!(request(&app, &b, &history_path, None, S::OK).await, json!([]));
+        let attach = format!("{detail}/attachment");
+        let change = |attached: bool| json!({"draft_id":draft, "snapshot_revision":1,
+                                            "version_id":version.id, "attached":attached});
+        request(&app, &b, &attach, Some(change(true)), S::NOT_FOUND).await;
+        let mut wrong = change(true);
+        wrong["snapshot_revision"] = json!(2);
+        request(&app, &a, &attach, Some(wrong), S::NOT_FOUND).await;
+        for attached in [true, true, false, false] {
+            let result = request(&app, &a, &attach, Some(change(attached)), S::OK).await;
+            let expected = json!(attached.then_some(version.id));
+            assert_eq!(result["attached_version_id"], expected);
+            assert_eq!(request(&app, &a, &history_path, None, S::OK).await[0]["attached_version_id"], expected);
+            assert_eq!(request(&app, &a, &path, None, S::OK).await, updated);
+        }
+        assert_eq!(ledger(&db, owner).await, (5,0,1,1,0));
         let replay_path = format!("{POST}/{id}/replay");
         request_with_method(&app, &b, "POST", &replay_path, None, S::NOT_FOUND).await;
         let replayed = request_with_method(&app, &a, "POST", &replay_path, None, S::ACCEPTED).await;
@@ -1798,6 +1821,32 @@ async fn duplicate_simulation_tiers_are_private_and_frozen() {
         }
         assert_eq!(ledger(&db, owner).await, (5,5,3,0,2));
     }).await;
+}
+
+#[test]
+fn generation_task_documents_snapshot_progress_and_attachment() {
+    let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
+    let path = &doc["paths"]["/api/generations/{id}/attachment"]["post"];
+    assert_eq!(path["security"], json!([{"bearerAuth": []}]));
+    assert_eq!(
+        path["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/GenerationAttachment"
+    );
+    for status in ["200", "400", "401", "404", "409"] {
+        assert!(path["responses"][status].is_object());
+    }
+    for schema in ["Generation", "GenerationHistory"] {
+        let fields = &doc["components"]["schemas"][schema]["properties"];
+        for name in [
+            "stage",
+            "snapshot_revision",
+            "source_draft_id",
+            "attached_version_id",
+        ] {
+            assert!(fields[name].is_object());
+        }
+        assert_eq!(fields["progress_percent"]["maximum"].as_f64(), Some(100.0));
+    }
 }
 
 #[test]

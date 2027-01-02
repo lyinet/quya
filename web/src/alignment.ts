@@ -47,7 +47,8 @@ function syllables(token: string) {
   return Math.max(1, groups(word))
 }
 
-function tokens(text: string) {
+// The clinic and bar guide must use the same counts and UTF-16 ranges.
+export function lyricTokens(text: string) {
   const matches = text.matchAll(/[a-zA-Z]+(?:['’]+[a-zA-Z]+)*|[\p{Alphabetic}\p{Number}]/gu)
   let total = 0
   return Array.from(matches, match => {
@@ -63,7 +64,7 @@ export function alignSections(sections: Section[], settings: AlignmentSettings):
   const lines: AlignedLine[] = []
   for (const [s, section] of sections.entries()) {
     for (const [l, text] of section.text.split(/\r?\n/).entries()) {
-      const count = tokens(text).at(-1)?.end
+      const count = lyricTokens(text).at(-1)?.end
       if (!count) continue
       const bars = []
       for (let i = 0; i < Math.max(target, count); i += slots) {
@@ -78,7 +79,7 @@ export function alignSections(sections: Section[], settings: AlignmentSettings):
 
 // Keep words intact across bar boundaries. Offsets use UTF-16 for setSelectionRange.
 export function lineGuide(text: string, row: AlignedLine, slots: number) {
-  const words = tokens(text)
+  const words = lyricTokens(text)
   const bars = row.bars.map(filled => ({ filled, text: '', continuation: false }))
   const target = row.syllables - row.delta
   let offset = 0

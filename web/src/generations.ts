@@ -58,6 +58,11 @@ export function previewRecovery(event: Progress): Recovery | undefined {
 export interface Generation extends Progress {
   id: string
   revision: number
+  // Older preview servers omit the entire task projection.
+  source_draft_id?: string
+  snapshot_revision?: number | null
+  attached_version_id?: string | null
+  progress_percent?: number
   mock: boolean
   mock_reason: string | null
   provider_profile?: ProviderProfile
@@ -885,11 +890,20 @@ export function previewProgress(job: Generation) {
   return stage ? 2 + previewStages.indexOf(stage) / 3 : 2
 }
 
+// SSE carries only the public stage. Mirror the durable generation_tasks view
+// until the next detail/history read, resetting at each retry.
+export function taskPercent(event: Progress) {
+  if (event.status === 'succeeded') return 100
+  if (event.status !== 'running') return 0
+  const stage = previewStep(event)
+  return stage ? { preparing: 25, rendering: 60, saving: 90 }[stage] : 10
+}
+
 export function applyProgress(current: Generation, event: Progress | Generation): Generation {
   if (!isActive(current) || isStaleAttempt(current, event)) return current
   const same = current.status === event.status && current.attempts === event.attempts
   const stage = previewStep(event)
-  // A reconnect replays the claim. A concurrent history poll has no stage at all.
+  // A reconnect can replay a claim or a poll can lag the latest checkpoint.
   const keep = same && current.stage && (!stage || previewStages.indexOf(stage) <= previewStages.indexOf(current.stage))
   if ('id' in event) {
     // A poll that started before a move can arrive after its response.
@@ -904,6 +918,7 @@ export function applyProgress(current: Generation, event: Progress | Generation)
     return {
       ...snapshot,
       ...(keep && { stage: current.stage }),
+      ...(keep && snapshot.progress_percent !== undefined && { progress_percent: taskPercent(current) }),
       ...(confirmed && { recovery: confirmed }),
     }
   }
@@ -917,7 +932,17 @@ export function applyProgress(current: Generation, event: Progress | Generation)
   else if (!same) delete next.recovery
   if (stage) next.stage = stage
   else delete next.stage
+  if (next.progress_percent !== undefined) next.progress_percent = taskPercent(next)
   return next
+}
+
+function validTaskFields(item: Partial<Generation>) {
+  const { source_draft_id: draft, snapshot_revision: snapshot, attached_version_id: attached, progress_percent } = item
+  if (draft === undefined && snapshot === undefined && attached === undefined && progress_percent === undefined) return true
+  return typeof draft === 'string' && /^[a-z0-9_-]+$/i.test(draft) &&
+    (snapshot === null ? attached === null : nonNegativeInteger(snapshot) && snapshot > 0 &&
+      snapshot <= (item.revision ?? 0) && (attached === null || (typeof attached === 'string' && /^[a-z0-9_-]+$/i.test(attached)))) &&
+    progress_percent === taskPercent(item as Generation)
 }
 
 // Check identity and ordering fields before a snapshot can advance the queue.
@@ -931,7 +956,7 @@ export function isGenerationSnapshot(value: unknown): value is Generation {
     (item.provider_profile_name === undefined ||
       (validCopyNumber(item.provider_profile_copy) && validCustomName(item.provider_profile_name))) &&
     nonNegativeInteger(item.attempts) && nonNegativeInteger(item.queue_version) &&
-    generationStatuses.some(status => status === item.status)
+    generationStatuses.some(status => status === item.status) && validTaskFields(item)
 }
 
 export function isHistoryTimestamp(value: unknown) {
@@ -1128,7 +1153,8 @@ export async function followGeneration(
   })
   signal.throwIfAborted()
   const detail = await api<Generation>(`/api/generations/${id}`, { signal })
-  if (detail.id !== id || detail.status !== event.status || detail.attempts !== event.attempts) {
+  if (detail.id !== id || detail.status !== event.status || detail.attempts !== event.attempts ||
+      !validTaskFields(detail)) {
     throw new TypeError('Generation detail does not match the terminal event')
   }
   return detail

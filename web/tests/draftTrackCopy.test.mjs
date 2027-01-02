@@ -3,11 +3,13 @@ import { createReadStream } from 'node:fs'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { alignmentCopy } from '../src/alignmentCopy.ts'
+import { alignmentClinicCopy } from '../src/alignmentClinicCopy.ts'
 import { chordFitCopy } from '../src/chordFitCopy.ts'
 import { chordVariantCopy } from '../src/chordVariantCopy.ts'
 import { sectionEnergyCopy } from '../src/sectionEnergyCopy.ts'
 import { draftHistoryCopy } from '../src/draftHistoryCopy.ts'
-import { generationHistoryLanguages, generationLanguage } from '../src/generations.ts'
+import { generationHistoryCopy, generationHistoryLanguages, generationLanguage } from '../src/generations.ts'
+import { generationTaskCopy } from '../src/generationTaskCopy.ts'
 import { language } from '../src/language.ts'
 import { melodyVariantCopy } from '../src/melodyVariantCopy.ts'
 import { pianoRollCopy } from '../src/pianoRollCopy.ts'
@@ -51,7 +53,7 @@ async function draftDocs(path) {
   const found = new Map()
   for await (const line of lines) {
     if (line.startsWith('### 4.')) break
-    const id = line.match(/\(docs\/development\.md#(s11[56]|s12[0156]|s13[01])\)/)?.[1]
+    const id = line.match(/\(docs\/development\.md#(s11[56]|s12[0156]|s13[0156])\)/)?.[1]
     if (!id) continue
     const lang = path === 'README.en.md' ? 'en' : line.startsWith('**繁體中文**') ? 'zh-Hant' : 'zh'
     const key = lang + '.' + id
@@ -60,6 +62,57 @@ async function draftDocs(path) {
   return found
 }
 
+async function developerGuides(anchors) {
+  const lines = createInterface({ input: createReadStream(new URL('../../docs/development.md', import.meta.url)) })
+  const guides = new Map()
+  let id
+  for await (const line of lines) {
+    if (line.startsWith('<a id=')) id = line.match(/^<a id="(s\d+)"><\/a>$/)?.[1]
+    if (!anchors.includes(id)) continue
+    if (line.startsWith('**Targeted checks')) break
+    const label = line.match(/^\*\*(English|简体中文|繁體中文)\*\*/)?.[1]
+    if (!label) continue
+    const key = label + '.' + id
+    guides.set(key, (guides.get(key) ?? '') + line)
+  }
+  return guides
+}
+
+test('generation task center and alignment clinic use English by default and match all three guide translations', async () => {
+  const lang = generationLanguage(language(null))
+  assert.equal(lang, 'en')
+  assert.equal(generationTaskCopy[lang].title, 'Generation task center')
+  assert.equal(alignmentClinicCopy[lang].title, 'Lyric–melody alignment clinic')
+  const en = await draftDocs('README.en.md')
+  const zh = await draftDocs('README.md')
+  const guides = await developerGuides(['s135', 's136'])
+  for (const [i, locale] of locales.entries()) {
+    const readme = locale === 'en' ? en : zh
+    const name = ['English', '简体中文', '繁體中文'][i]
+    const tasks = generationTaskCopy[locale]
+    const queue = generationHistoryCopy[locale]
+    const clinic = alignmentClinicCopy[locale]
+    for (const copy of [generationTaskCopy, alignmentClinicCopy]) {
+      assert.deepEqual(Object.keys(copy[locale]).sort(), Object.keys(copy.en).sort())
+      for (const [key, text] of Object.entries(copy[locale])) {
+        assert.ok(text.trim(), locale + ' ' + key)
+        assert.deepEqual(placeholders(text), placeholders(copy.en[key]))
+      }
+    }
+    for (const [anchor, shared, controls, terms] of [
+      ['s135', [tasks.title, queue.generate, tasks.saveGenerate, queue.retryGeneration, tasks.attach, tasks.undo],
+        [queue.cancel, queue.cancelPreview], ['progress_percent', 'snapshot_revision', '/api/generations/{id}/attachment']],
+      ['s136', [clinic.title, clinic.split, clinic.merge, clinic.move, clinic.shorten, clinic.preview, clinic.apply, clinic.undo],
+        [clinic.syllables, clinic.attacks, clinic.sounding], ['lyricTokens', 'alignmentClinic', '6/8', 'applyClinicFix']],
+    ]) {
+      const entry = readme.get(locale + '.' + anchor)
+      const guide = guides.get(name + '.' + anchor)
+      for (const label of [...shared, ...controls]) assert.ok(entry?.includes(label), 'README ' + locale + ' ' + label)
+      for (const label of [...shared, ...terms]) assert.ok(guide?.includes(label), 'Guide ' + locale + ' ' + label)
+    }
+  }
+})
+
 test('section energy and chord variations match both READMEs and all three developer guide translations', async () => {
   const lang = generationLanguage(language(null))
   assert.equal(lang, 'en')
@@ -67,18 +120,7 @@ test('section energy and chord variations match both READMEs and all three devel
   assert.equal(chordVariantCopy[lang].title, 'Chord variations')
   const en = await draftDocs('README.en.md')
   const zh = await draftDocs('README.md')
-  const lines = createInterface({ input: createReadStream(new URL('../../docs/development.md', import.meta.url)) })
-  const guides = new Map()
-  let id
-  for await (const line of lines) {
-    if (line.startsWith('<a id=')) id = line.match(/^<a id="(s13[01])"><\/a>$/)?.[1]
-    if (!id) continue
-    if (line.startsWith('**Targeted checks')) break
-    const label = line.match(/^\*\*(English|简体中文|繁體中文)\*\*/)?.[1]
-    if (!label) continue
-    const key = label + '.' + id
-    guides.set(key, (guides.get(key) ?? '') + line)
-  }
+  const guides = await developerGuides(['s130', 's131'])
   for (const [i, locale] of locales.entries()) {
     const readme = locale === 'en' ? en : zh
     const languageName = ['English', '简体中文', '繁體中文'][i]

@@ -147,6 +147,15 @@
 
 .generation { gap: .75rem; }
 .generation h2 { font-size: 1.1rem; }
+.generation-tasks, .generation-tasks ol, .generation-tasks li { display: grid; gap: .5rem; min-width: 0; }
+.generation-tasks { font-size: .9rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.generation-tasks h3, .generation-tasks p { margin: 0; font-size: .9rem; }
+.generation-tasks ol { list-style: none; margin: 0; padding: .15rem; max-height: 22rem; overflow-y: auto; }
+.generation-tasks li { border: 1px solid var(--line); border-radius: .65rem; padding: .65rem; }
+.generation-tasks .task-attached { border-color: var(--focus-ink); }
+.generation-tasks .task-attached strong { color: var(--focus-ink); }
+.task-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem; }
+.generation-tasks button { font-size: .85rem; white-space: normal; padding: .4rem .65rem; }
 .generation-profiles, .generation-history fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .generation-profiles legend, .generation-history legend { padding: 0; font-size: .9rem; font-weight: 650; }
 .generation-profiles div, .generation-history fieldset div { display: flex; flex-wrap: wrap; gap: .4rem; margin: .45rem 0; }

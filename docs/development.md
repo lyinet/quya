@@ -2617,3 +2617,51 @@ node --experimental-strip-types --test --test-isolation=none --test-concurrency=
 ~~~sh
 node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec --test-name-pattern='^(section energy|chord variants|chord variations|chord playback)' tests/ui/sectionEnergy.test.mjs tests/ui/chordVariants.test.mjs tests/ui/draftHistory.test.mjs tests/draftTracksSql.test.mjs tests/draftTrackCopy.test.mjs
 ~~~
+
+<a id="s135"></a>
+
+### S135 · Generation task center / 生成任务中心 / 生成任務中心
+
+**English** · In **Generation task center**, **Generate preview** submits a saved revision. **Save and generate** waits for the save receipt. **Simulate one failure** tests **Retry generation** without a provider key. The local worker writes progress to `generation_job_events`. Migration `0038_generation_tasks.sql` exposes the current attempt’s `progress_percent` in detail and history. Cancellation and failure release the hold. A retry starts a new task.
+
+**简体中文** · 「生成任务中心」的「生成试听」提交已保存的修订。「保存并生成」先核对保存回执。无需供应商密钥，可用「模拟失败一次」验证「重试生成」。本地工作进程将进度写入 `generation_job_events`。迁移 `0038_generation_tasks.sql` 让详情与历史返回当前尝试的 `progress_percent`。取消和失败会释放预留积分，重试会新建任务。
+
+**繁體中文** · 「生成任務中心」的「生成試聽」提交已儲存的修訂。「儲存並生成」先核對儲存回執。無需供應商金鑰，可用「模擬失敗一次」驗證「重試生成」。本機工作程序將進度寫入 `generation_job_events`。遷移 `0038_generation_tasks.sql` 讓詳情與歷史回傳目前嘗試的 `progress_percent`。取消和失敗會釋放預留積分，重試會建立新任務。
+
+| State / 状态 / 狀態 | Checkpoint / 阶段 / 階段 | % |
+| --- | --- | ---: |
+| queued | Waiting / 排队 / 排隊 | 0 |
+| running | Claimed / 已领取 / 已領取 | 10 |
+| running | preparing / 准备 / 準備 | 25 |
+| running | rendering / 渲染 / 算繪 | 60 |
+| running | saving / 保存 / 儲存 | 90 |
+| succeeded | Completed / 已完成 / 已完成 | 100 |
+| failed, cancelled | Failed or cancelled / 失败或取消 / 失敗或取消 | 0 |
+
+**English** · **Attach result** and **Undo attachment** send `POST /api/generations/{id}/attachment` with `draft_id`, `snapshot_revision`, `version_id` and the desired `attached` boolean. A snapshot can hold one result. Repeating a request is safe. A competing result returns 409. Undo keeps the version and audio. Tasks without a surviving snapshot remain visible.
+
+**简体中文** · 「挂载结果」和「撤销挂载」调用 `POST /api/generations/{id}/attachment`，传入 `draft_id`、`snapshot_revision`、`version_id` 和目标布尔值 `attached`。每个快照可挂载一个结果。相同请求可重复发送，其他结果占用时返回 409。撤销保留版本和音频。来源快照已不存在的任务仍可查看。
+
+**繁體中文** · 「掛載結果」與「復原掛載」呼叫 `POST /api/generations/{id}/attachment`，傳入 `draft_id`、`snapshot_revision`、`version_id` 和目標布林值 `attached`。每個快照可掛載一個結果。相同請求可重複傳送，其他結果佔用時回傳 409。復原保留版本與音訊。來源快照已不存在的任務仍可查看。
+
+<a id="s136"></a>
+
+### S136 · Lyric–melody alignment clinic / 歌词旋律对齐诊所 / 歌詞旋律對齊診所
+
+**English** · **Lyric–melody alignment clinic** uses `lyricTokens` and `alignmentClinic`. Each sung line gets one bar of 4/4 by default. Blank and punctuation-only lines take no time. Count each attack once and split sounding time across lines. One quarter note is four ticks. With equal counts, check the first content word of each phrase and uppercase English words against beats 1 and 3 in 4/4, slots 1 and 4 in 6/8, or the downbeat in 2/4 and 3/4. Stress and syllable counts are estimates. Holds are flagged from eight ticks, or six in 6/8.
+
+**简体中文** · 「歌词旋律对齐诊所」使用 `lyricTokens` 和 `alignmentClinic`，默认每个有效行占一个 4/4 小节。空行和纯标点行不占时间。起音只计一次，延音按行分摊。四分音符占四格。数量匹配时检查短语首个实词和全大写英文词，强拍为 4/4 的第 1、3 拍，6/8 的第 1、4 格，2/4 和 3/4 的第 1 拍。重音和音节数为估算值。持续八格起标记长音，6/8 为六格。
+
+**繁體中文** · 「歌詞旋律對齊診所」使用 `lyricTokens` 和 `alignmentClinic`，預設每個有效行佔一個 4/4 小節。空行和純標點行不佔時間。起音只計一次，延音按行分攤。四分音符佔四格。數量匹配時檢查短語首個實詞與全大寫英文詞，強拍為 4/4 的第 1、3 拍，6/8 的第 1、4 格，2/4 和 3/4 的第 1 拍。重音和音節數為估計值。持續八格起標記長音，6/8 為六格。
+
+**English** · **Split note**, **Merge notes**, **Move stress** and **Shorten hold** open **Fix preview**. **Apply fix** updates the melody. **Undo fix** uses `applyClinicFix` to reverse only the affected notes, preserving later lyrics and chords. A conflicting note edit blocks undo. Saving keeps the melody. Reopening resets undo history.
+
+**简体中文** · 「拆分音符」「合并音符」「移动重音」「缩短长音」打开「修复预览」。「应用修复」更新旋律。「撤销修复」通过 `applyClinicFix` 仅还原受影响的音符，保留后续歌词和和弦编辑。后续音符改动冲突时暂停撤销。保存保留旋律，重开后撤销栈重置。
+
+**繁體中文** · 「拆分音符」「合併音符」「移動重音」「縮短長音」開啟「修復預覽」。「套用修復」更新旋律。「復原修復」透過 `applyClinicFix` 僅還原受影響的音符，保留後續歌詞和和弦編輯。後續音符改動衝突時暫停復原。儲存保留旋律，重新開啟後復原記錄重設。
+
+**Targeted checks from web / 在 web 目录定向验证 / 在 web 目錄定向驗證**
+
+~~~sh
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec --test-name-pattern='^(generation task|alignment clinic|clinic rules)' tests/draftTrackCopy.test.mjs tests/generationTasksSql.test.mjs tests/ui/generationTasks.test.mjs tests/ui/clinicRules.test.mjs tests/ui/alignmentClinic.test.mjs
+~~~

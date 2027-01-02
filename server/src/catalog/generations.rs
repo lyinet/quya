@@ -12,8 +12,8 @@ use quya_server::{
     domain::JobStatus,
     generations::{
         CancelQueuedGenerations, DefaultProviderProfile, DeleteProviderProfile,
-        DeletedProviderProfile, DuplicateProviderProfile, Generation, GenerationBatch,
-        GenerationError, GenerationHistory, GenerationQueue, GenerationReceipt,
+        DeletedProviderProfile, DuplicateProviderProfile, Generation, GenerationAttachment,
+        GenerationBatch, GenerationError, GenerationHistory, GenerationQueue, GenerationReceipt,
         ProviderProfileCopy, ProviderProfiles, QueueCancellation, QueueRetry,
         RenameProviderProfile, ReorderGeneration, RetryFailedGenerations, SetQueuePause,
         SubmitGeneration,
@@ -39,6 +39,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/generations/queue/retry-failed", post(retry_failed))
         .route("/generations/{id}/replay", post(replay))
         .route("/generations/{id}/cancel", post(cancel))
+        .route("/generations/{id}/attachment", post(attachment))
         .route("/generations/{id}/priority", post(reorder))
         .route("/generations/{id}", get(detail))
         .route("/generations/{id}/audio", get(audio))
@@ -66,7 +67,14 @@ impl From<GenerationError> for ApiError {
                 "profile_name_taken",
                 "This name is already used or reserved. / 此名称已使用或为保留名称。 / 此名稱已使用或為保留名稱。",
             ),
-            GenerationError::Invalid => Self::bad_request("Invalid revision / 修订号无效"),
+            GenerationError::Invalid => {
+                Self::bad_request("Invalid revision / 修订号无效 / 修訂號無效")
+            }
+            GenerationError::AttachmentConflict => Self::new(
+                StatusCode::CONFLICT,
+                "generation_attachment_conflict",
+                "Another result is attached to this snapshot. / 此快照已挂载其他结果。 / 此快照已掛載其他結果。",
+            ),
             GenerationError::InvalidBatch => Self::bad_request(
                 "Invalid selection or credit confirmation / 任务选择或积分确认无效 / 任務選擇或積分確認無效",
             ),
@@ -256,6 +264,24 @@ pub(super) async fn batch(
 ) -> Result<Json<GenerationReceipt>, ApiError> {
     Ok(Json(
         repo.generation_batch(id(path)?, body(payload)?).await?,
+    ))
+}
+
+/// Attach or detach a completed result on its source snapshot. 挂载或撤销挂载。掛載或復原掛載。
+#[utoipa::path(post, path = "/generations/{id}/attachment", params(("id" = Uuid, Path)),
+    request_body = GenerationAttachment,
+    responses((status = 200, body = Generation), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse),
+        (status = 409, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn attachment(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<GenerationAttachment>,
+) -> Result<Json<Generation>, ApiError> {
+    Ok(Json(
+        repo.set_generation_attachment(id(path)?, body(payload)?)
+            .await?,
     ))
 }
 

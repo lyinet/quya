@@ -1,6 +1,8 @@
 import { useCallback, useContext, useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import { ProfileAccount, ProfilePicker, useProviderProfiles } from './ProviderProfiles'
 import { PreviewEvents } from './PreviewEvents'
+import { GenerationTasks } from './GenerationTasks'
+import { generationTaskCopy } from './generationTaskCopy'
 import { RecoveryControls, RecoveryNotice } from './PreviewRecovery'
 import { AudioPreview } from './AudioPreview'
 import { Load, useAction } from './WorkspaceApi'
@@ -20,7 +22,7 @@ import {
 } from './generations'
 import type {
   Generation, GenerationHistory, GenerationHistoryLanguage, GenerationQueue, QueueCancellation, QueuePause, QueueRetry,
-  RecoveryScenario,
+  ProfileSelection, RecoveryScenario,
 } from './generations'
 import { Locale, useText } from './locale'
 import {
@@ -30,6 +32,8 @@ import type { ProviderStatusResponse } from './providerStatus'
 
 type Props = {
   api: RequestApi, draft: Draft, dirty: boolean, onVersion: (number: number) => void
+  saveGenerate?: (profile: ProfileSelection) => void
+  unconfirmedSubmission?: boolean
   deletedVersions?: ReadonlySet<string>
   language?: [GenerationHistoryLanguage | undefined, (lang: GenerationHistoryLanguage) => void]
 }
@@ -41,7 +45,8 @@ export function GenerationPanel(props: Props) {
   const account = useContext(ProfileAccount)
   const { generation_id: id, revision } = props.draft
   const matchesDraft = useCallback((value: unknown): value is Generation =>
-    isGenerationSnapshot(value) && value.id === id && value.revision === revision, [id, revision])
+    isGenerationSnapshot(value) && value.id === id && value.revision === revision &&
+    (!value.source_draft_id || value.source_draft_id === props.draft.id), [id, revision, props.draft.id])
   if (!id) return <Preview key={`${account}:${props.draft.id}:${revision}`} {...props} />
   return (
     <Load<Generation> key={`${account}:${id}`} api={props.api} url={`/api/generations/${id}`} validate={matchesDraft}
@@ -52,9 +57,10 @@ export function GenerationPanel(props: Props) {
 }
 
 type PriorityAction = 'up' | 'down' | 'top' | 'raise' | 'lower'
-type Command = { id: string, kind: 'cancel' }
+type QueueCommand = { id: string, kind: 'cancel' }
   | { id: string, kind: 'retry' | 'replay', revision: number }
   | { id: string, kind: PriorityAction, queueVersion: number }
+type Command = QueueCommand | { id: string, kind: 'attachment' }
 
 // A job's SSE stream has no events when another job leaves the queue. Refresh
 // one song snapshot while there is work, including jobs on other revisions.
@@ -306,13 +312,15 @@ function useSongQueue(api: RequestApi, songId: string, job: Generation | undefin
   }
 }
 
-function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersions }: Props & { initial?: Generation }) {
+function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersions,
+  saveGenerate, unconfirmedSubmission }: Props & { initial?: Generation }) {
   const locale = useContext(Locale)
   const localLanguage = useState<GenerationHistoryLanguage>()
   const [selected, setSelected] = language ?? localLanguage
   const lang = selected ?? locale
   const languageTag = lang === 'zh-Hant' ? 'zh-TW' : lang
   const copy = generationHistoryCopy[lang]
+  const tasks = generationTaskCopy[lang]
   const fusionLabel = fusionGenerationLabel(draft.reuse, lang)
   const profiles = useProviderProfiles(api)
   const [job, setJob] = useState(initial)
@@ -417,11 +425,51 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
       const receipt = await api<Generation>('/api/generations', {
         method: 'POST', signal, body: JSON.stringify(generationPayload(draft, job, simulation, profiles.selected)),
       })
-      return confirmReceipt(receipt, draft.revision, signal)
+      const next = await confirmReceipt(receipt, draft.revision, signal)
+      if (next.source_draft_id && (next.source_draft_id !== draft.id ||
+          next.snapshot_revision !== (draft.head_revision ?? draft.revision))) {
+        throw new TypeError('Unrelated draft preview')
+      }
+      return next
     }, acceptPreview)
   }
 
-  function execute(action: Command) {
+  function changeAttachment(item: Generation, attached: boolean) {
+    if (busy || item.source_draft_id !== draft.id || !item.snapshot_revision ||
+      !savedVersion(item) || !item.version_id || deletedVersions?.has(item.version_id)) return
+    const expected = attached ? item.version_id : null
+    setCommand({ id: item.id, kind: 'attachment' })
+    void run(async signal => {
+      try {
+        const result = await api<Generation>(`/api/generations/${item.id}/attachment`, {
+          method: 'POST', signal, body: JSON.stringify({
+            draft_id: draft.id, snapshot_revision: item.snapshot_revision, version_id: item.version_id, attached,
+          }),
+        })
+        if (!isGenerationSnapshot(result) || result.id !== item.id || result.source_draft_id !== draft.id ||
+            result.revision !== item.revision || result.snapshot_revision !== item.snapshot_revision ||
+            result.status !== 'succeeded' || result.version_id !== item.version_id ||
+            result.version_number !== item.version_number || result.attached_version_id !== expected) {
+          throw new TypeError('Unconfirmed attachment')
+        }
+      } catch (reason) {
+        if (!signal.aborted) queue.refresh()
+        throw reason
+      }
+    }, () => {
+      // Invalidate in-flight reads. Replays and checkouts share a snapshot,
+      // but a matching revision in a different draft is unrelated.
+      queue.interruptPoll()
+      function update<T extends Generation>(row: T): T {
+        return row.source_draft_id === draft.id && row.snapshot_revision === item.snapshot_revision
+          ? { ...row, attached_version_id: expected } : row
+      }
+      setJob(previous => previous && update(previous))
+      queue.refresh(update)
+    })
+  }
+
+  function execute(action: QueueCommand) {
     const cancel = action.kind === 'cancel'
     const priority = 'queueVersion' in action
     // A newer read can arrive before React commits the disabled buttons.
@@ -594,6 +642,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
           function apply<T extends Generation>(item: T) {
             if (!cancelled.has(item.id) || !isActive(item) || item.queue_version > result.queue_version) return item
             return { ...item, status: 'cancelled' as const, stage: undefined, error_code: null, queue_position: null,
+              ...(item.progress_percent !== undefined && { progress_percent: 0 }),
               estimated_wait_seconds: null, queue_version: result.queue_version }
           }
           setJob(previous => previous && apply(previous))
@@ -619,7 +668,8 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
     : command ? copy.actionFailed : error
   return (
     <section className="draft-target generation">
-      <h2 lang={lang}>{copy.preview}</h2>
+      <h2 lang={lang}>{tasks.title}</h2>
+      <h3 lang={lang}>{copy.preview}</h3>
       <ProviderStatusBadges api={api} lang={lang} />
       {fusionLabel && <p lang={lang} className="generation-fusion" aria-label={fusionLabel}>{fusionLabel}</p>}
       {notice.mode && (
@@ -632,13 +682,17 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
         <ProfilePicker profiles={profiles} lang={languageTag} />
       )}
       {dirty && <p lang={lang}>{copy.saveEdits}</p>}
+      {dirty && saveGenerate && <button type="button" className="primary-button" lang={lang}
+        disabled={busy || profiles.awaitingDefault || profiles.selectedPendingDeletion}
+        onClick={() => saveGenerate(profiles.selected)}>{tasks.saveGenerate}</button>}
+      {unconfirmedSubmission && !job && <p role="alert" lang={lang}>{tasks.savedOnly}</p>}
       {job?.mock && <p lang={lang} className="generation-task-profile">
         {copy.taskProfile} · {profileName(job, lang)}
       </p>}
       {job?.mock && (isActive(job) || completed !== null) && (
         <progress lang={lang} aria-label={copy.progress}
           aria-valuetext={paused && job.status === 'queued' ? copy.pausedJob : stageLabel ?? generationHistoryStatus(job.status, lang)}
-          max={3} value={previewProgress(job)} />
+          max={job.progress_percent === undefined ? 3 : 100} value={job.progress_percent ?? previewProgress(job)} />
       )}
       <div role="status" lang={lang}>
         {submitting && copy.submitting}
@@ -683,7 +737,13 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
           {!job && <RecoveryControls lang={lang} disabled={submitDisabled} submit={submit} />}
         </div>
       )}
-      {error && !batch && <p role="alert" className="form-error">{actionError}</p>}
+      {error && !batch && single?.kind !== 'attachment' && <p role="alert" className="form-error">{actionError}</p>}
+      <GenerationTasks draftId={draft.id} lang={lang} history={history} current={outputDeleted ? undefined : job}
+        deletedVersions={deletedVersions} busy={busy} pending={pending?.kind === 'attachment' ? pending.id : undefined}
+        error={error && single?.kind === 'attachment' ? errorStatus === 409 ? tasks.conflict : tasks.unconfirmed : undefined}
+        refresh={() => { clearError(); queue.refresh() }} change={changeAttachment}
+        cancel={item => execute({ id: item.id, kind: 'cancel' })}
+        retry={item => execute({ id: item.id, kind: 'retry', revision: item.revision })} />
       {!outputDeleted && job?.audio_url && <AudioPreview key={job.audio_url} api={api} path={job.audio_url} lang={lang} />}
       <section className="generation-history-shell" lang={lang}>
         <div className="generation-history-toolbar">
@@ -849,7 +909,7 @@ function QueueOverview({ account, lang, lastConfirmed, due, onDeadline }: {
 
 function QueuePriority({ account, lang, busy, pending, execute }: {
   account: GenerationQueue, lang: GenerationHistoryLanguage, busy: boolean, pending?: Command,
-  execute: (action: Command) => void,
+  execute: (action: QueueCommand) => void,
 }) {
   const copy = generationHistoryCopy[lang]
   const items = account.items ?? []
@@ -1299,7 +1359,7 @@ function DownloadHistory({ rows, hasHistory, lang, resultsId, format }: HistoryE
 function HistoryItems({ api, history, current, lang, receipt, queueVersion, paused, busy, pending, execute, selection }: {
   api: RequestApi, selection: SelectionControls
   history: GenerationHistory[], current?: Generation, lang: GenerationHistoryLanguage, receipt?: QueueRetry,
-  queueVersion: number, paused: boolean, busy: boolean, pending?: Command, execute: (action: Command) => void
+  queueVersion: number, paused: boolean, busy: boolean, pending?: Command, execute: (action: QueueCommand) => void
 }) {
   const copy = generationHistoryCopy[lang]
   const [query, setQuery] = useState('')

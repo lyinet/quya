@@ -15,7 +15,8 @@ import { Locale, useText } from './locale'
 import { GenerationPanel } from './GenerationPanel'
 import { structureCopy } from './lyricStructureCopy'
 import { LyricStructureEditor } from './LyricStructureEditor'
-import type { GenerationHistoryLanguage } from './generations'
+import { generationPayload, isGenerationSnapshot } from './generations'
+import type { GenerationHistoryLanguage, ProfileSelection } from './generations'
 import './drafts.css'
 import { VersionTree } from './VersionTree'
 import { DraftHistory } from './DraftHistory'
@@ -129,6 +130,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
   const [draftRemoved, setDraftRemoved] = useState(false)
   const [deletedVersions, setDeletedVersions] = useState<ReadonlySet<string>>()
   const generationLanguage = useState<GenerationHistoryLanguage>()
+  const [unconfirmedSubmission, setUnconfirmedSubmission] = useState(false)
   const [id] = useState(() => saved?.id ?? crypto.randomUUID())
   const [project, setProject] = useState<Option | null>(seed?.project ?? null)
   const [song, setSong] = useState<Option | null>(seed?.song ?? null)
@@ -184,7 +186,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
     if (canSave) persist(sections)
   }
 
-  function persist(nextSections: Section[]) {
+  function persist(nextSections: Section[], generate?: ProfileSelection) {
     if (busy || deleting || draftRemoved || !validSections(nextSections)) return
     history.clearError()
     const start = source && { ...source, ...destination(project?.id ?? '', name, song?.id ?? '', title) }
@@ -202,8 +204,26 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
       if (!confirmsSave(id, saved, snapshot, result)) {
         throw new RequestError(structureCopy.en.unconfirmed, structureCopy.zh.unconfirmed, undefined, 'draft_unconfirmed')
       }
-      return result
-    }, next => {
+      // A successful save stands even if the subsequent submission loses its
+      // response. Never post an unconfirmed revision or retry automatically.
+      if (generate && saved) {
+        signal.throwIfAborted()
+        try {
+          const receipt = await api<unknown>('/api/generations', {
+            method: 'POST', signal, body: JSON.stringify(generationPayload(result, undefined, false, generate)),
+          })
+          if (isGenerationSnapshot(receipt) && receipt.revision === result.revision &&
+              receipt.source_draft_id === id && receipt.snapshot_revision === (result.head_revision ?? result.revision)) {
+            return { next: { ...result, generation_id: receipt.id }, unconfirmed: false }
+          }
+        } catch {
+          signal.throwIfAborted()
+        }
+        return { next: result, unconfirmed: true }
+      }
+      return { next: result, unconfirmed: false }
+    }, ({ next, unconfirmed }) => {
+      setUnconfirmedSubmission(unconfirmed)
       setDirty(false)
       if (!saved) navigate(`/drafts/${next.id}`)
       else onSave(next)
@@ -240,6 +260,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
       setEditNumber(n => n + 1)
       // Invalidate selections, chord undo history and in-progress drags from the previous snapshot.
       setEditorKey(n => n + 1)
+      setUnconfirmedSubmission(false)
       onSave(next)
     })
   }
@@ -279,6 +300,8 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
             if (mayLeave()) navigate(`/drafts/${reuse.base_draft_id}`)
           } : undefined} />}
           {saved && <GenerationPanel key={saved.revision} api={api} draft={saved} dirty={dirty}
+            saveGenerate={canSave ? profile => persist(sections, profile) : undefined}
+            unconfirmedSubmission={unconfirmedSubmission}
             deletedVersions={deletedVersions} language={generationLanguage} onVersion={setLatest} />}
         </aside>
         <LyricStructureEditor key={editorKey} api={api} sections={sections} update={update} lockedSection={seed?.section}

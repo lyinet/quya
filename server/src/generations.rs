@@ -1,7 +1,9 @@
 //! One active mock preview per saved revision. Submission and completion each have
 //! one database commit, with the existing leased queue between them.
+mod attachment;
 mod batch;
 mod profiles;
+pub use attachment::GenerationAttachment;
 pub use batch::{
     GenerationAction, GenerationBatch, GenerationItem, GenerationOutcome, GenerationReceipt,
 };
@@ -22,7 +24,7 @@ use uuid::Uuid;
 use crate::{
     channels::ChannelError,
     credits::{self, CreditError, Operation},
-    domain::{JobStatus, NewVersion},
+    domain::{JobStatus, NewVersion, PreviewStage},
     drafts::{Genes, LyricSection},
     project_budget::{self, ProjectBudgetError},
     providers::{MOCK_MUSIC_COST, MOCK_MUSIC_MODEL, MockScenario, PreviewPlan, PreviewRecovery},
@@ -189,6 +191,13 @@ pub struct QueueRetry {
 #[derive(FromRow, Serialize, ToSchema)]
 pub struct Generation {
     pub id: Uuid,
+    pub source_draft_id: Uuid,
+    pub snapshot_revision: Option<i32>,
+    pub attached_version_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<PreviewStage>,
+    #[schema(minimum = 0, maximum = 100)]
+    pub progress_percent: i32,
     pub status: JobStatus,
     pub revision: i32,
     pub attempts: i32,
@@ -221,6 +230,13 @@ pub struct Generation {
 #[derive(FromRow, Serialize, ToSchema)]
 pub struct GenerationHistory {
     pub id: Uuid,
+    pub source_draft_id: Uuid,
+    pub snapshot_revision: Option<i32>,
+    pub attached_version_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<PreviewStage>,
+    #[schema(minimum = 0, maximum = 100)]
+    pub progress_percent: i32,
     pub status: JobStatus,
     pub revision: i32,
     pub attempts: i32,
@@ -278,6 +294,8 @@ pub enum GenerationError {
     Changed,
     #[error("Only queued or running generations can be cancelled")]
     NotQueued,
+    #[error("The draft snapshot or its attached result changed")]
+    AttachmentConflict,
     #[error("Invalid queue version")]
     InvalidQueueVersion,
     #[error("Invalid selection or credit confirmation")]
@@ -303,6 +321,7 @@ const FAILED_PREVIEWS: &str = "SELECT j.id, j.created_at, NOT EXISTS (
 
 const DETAIL: &str =
     "SELECT j.id, j.status, j.source_revision AS revision, j.attempts, j.cost_credits,
+            j.source_draft_id, j.snapshot_revision, j.attached_version_id, j.stage, j.progress_percent,
             preview_recovery(j.id) AS recovery,
             j.error_code, v.id AS version_id, v.version_number, v.audio_url,
             COALESCE(j.params->>'provider', 'mock') = 'mock' AS mock,
@@ -311,7 +330,7 @@ const DETAIL: &str =
             (j.params->>'provider_profile_copy')::integer AS provider_profile_copy,
             j.params->>'provider_profile_name' AS provider_profile_name,
             q.queue_position, q.estimated_wait_seconds, qs.version AS queue_version
-     FROM active_generation_jobs j LEFT JOIN song_versions v ON v.generation_job_id = j.id
+     FROM generation_tasks j LEFT JOIN song_versions v ON v.generation_job_id = j.id
      LEFT JOIN generation_queue_positions q ON q.id = j.id
      CROSS JOIN generation_queue_state qs
      WHERE j.user_id = $1 AND j.id = $2 AND j.freeze_id IS NOT NULL";
@@ -321,6 +340,7 @@ struct Source {
     song_id: Uuid,
     project_id: Uuid,
     revision: i32,
+    head_revision: i32,
     params: Value,
     sections: sqlx::types::Json<Vec<LyricSection>>,
 }
@@ -345,6 +365,13 @@ impl Source {
         name: Option<String>,
     ) -> Value {
         let mut params = self.params;
+        // Checking out an older snapshot increments the write revision only.
+        // Pin its real revision now so replays survive later edits and switches.
+        if self.head_revision != self.revision {
+            params["source_head_revision"] = json!(self.head_revision);
+        } else if let Some(snapshot) = params.as_object_mut() {
+            snapshot.remove("source_head_revision");
+        }
         // Only the applied settings belong to the job. Keep empty positions
         // when a draft gains sections after applying an arrangement.
         let mut sections = self.sections.0;
@@ -449,6 +476,7 @@ impl Workspace {
     pub async fn generation_history(&self, song_id: Uuid) -> sqlx::Result<Vec<GenerationHistory>> {
         sqlx::query_as(
             "SELECT j.id, j.status, j.source_revision AS revision, j.attempts,
+                    j.source_draft_id, j.snapshot_revision, j.attached_version_id, j.stage, j.progress_percent,
                     preview_recovery(j.id) AS recovery,
                     j.cost_credits, j.error_code, v.id AS version_id,
                     v.version_number, v.audio_url,
@@ -459,7 +487,7 @@ impl Workspace {
                     j.params->>'provider_profile_name' AS provider_profile_name,
                     q.queue_position, q.estimated_wait_seconds, qs.version AS queue_version,
                     j.params - 'sections' AS params, j.created_at
-             FROM active_generation_jobs j
+             FROM generation_tasks j
              LEFT JOIN song_versions v ON v.generation_job_id = j.id
              LEFT JOIN generation_queue_positions q ON q.id = j.id
              CROSS JOIN generation_queue_state qs
@@ -487,7 +515,7 @@ impl Workspace {
         lock_queue(&mut tx).await?;
         // Serialize duplicate submissions with each other and with lyric edits.
         let source: Source = sqlx::query_as(
-            "SELECT s.id AS song_id, s.project_id, l.revision, v.params, l.sections
+            "SELECT s.id AS song_id, s.project_id, l.revision, l.head_revision, v.params, l.sections
              FROM lyrics l JOIN song_versions v ON v.id = l.version_id
              JOIN active_songs s ON s.id = v.song_id WHERE s.user_id=$1 AND l.draft_id=$2
              FOR UPDATE OF l",
@@ -1178,6 +1206,7 @@ mod tests {
                 song_id: id,
                 project_id: id,
                 revision: 3,
+                head_revision: 3,
                 params: json!({"provider":"mock","source_revision":3,"arrangement":["stale"],
                 "direction":{"title":"Test","genre":"pop","mood":"calm",
                     "instruments":["synth"],"vocals":"soft","perspective":"first"}}),
@@ -1211,11 +1240,36 @@ mod tests {
     }
 
     #[test]
+    fn generation_task_keeps_checked_out_snapshot_across_replays() {
+        let source = |head_revision| Source {
+            song_id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            revision: 7,
+            head_revision,
+            params: json!({"source_head_revision": 99}),
+            sections: sqlx::types::Json(Vec::new()),
+        };
+        let mut params = source(2).preview_params(ProviderProfile::Fast, None, None);
+        prepare_preview(&mut params, Some(MockScenario::Reject));
+        assert_eq!(params["simulate_failure"], true);
+        prepare_preview(&mut params, None);
+        assert!(params.get("simulate_failure").is_none());
+        assert_eq!(params["source_head_revision"], 2);
+        assert!(
+            source(7)
+                .preview_params(ProviderProfile::Fast, None, None)
+                .get("source_head_revision")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn a_new_preview_replaces_the_entire_source_profile() {
         let source = || Source {
             song_id: Uuid::nil(),
             project_id: Uuid::nil(),
             revision: 2,
+            head_revision: 2,
             params: json!({"provider_profile": "fast", "provider_profile_copy": 7, "provider_profile_name": "Stale",
                            "direction": {"title": "Orbit"}}),
             sections: sqlx::types::Json(
