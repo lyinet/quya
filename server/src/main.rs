@@ -27,7 +27,7 @@ use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, deco
 use quya_server::{
     artifacts::LocalArtifacts,
     jobs::Worker,
-    providers::{MockProvider, ProviderStatusResponse},
+    providers::{HealthSimulation, MockProvider, ProviderHealth, ProviderStatusResponse},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{
@@ -323,6 +323,32 @@ async fn provider_status() -> Json<ProviderStatusResponse> {
     Json(quya_server::providers::registered_status())
 }
 
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+struct ProviderCheck {
+    simulate: Option<HealthSimulation>,
+}
+
+/// Check the offline provider without generating content or reserving credits.
+#[utoipa::path(
+    get, path = "/api/providers/health",
+    params(ProviderCheck),
+    responses(
+        (status = 200, description = "Connection and models / 连接与模型 / 連線與模型", body = ProviderHealth),
+        (status = 400, description = "Invalid check / 检查参数无效 / 檢查參數無效", body = ErrorResponse)
+    )
+)]
+async fn provider_health(
+    query: Result<axum::extract::Query<ProviderCheck>, axum::extract::rejection::QueryRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    let check = query.map_err(|_| ApiError::bad_request("检查参数无效"))?.0;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(MockProvider.check_health(check.simulate).await),
+    ))
+}
+
 async fn register(
     State(state): State<AppState>,
     payload: Result<ExtractJson<RegisterRequest>, JsonRejection>,
@@ -441,12 +467,17 @@ async fn method_not_allowed() -> ApiError {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(health, provider_status),
+    paths(health, provider_status, provider_health),
     nest((path = "/api", api = catalog::CatalogDoc), (path = "/api/admin", api = admin::AdminDoc)),
     components(schemas(
         Health,
         ProviderStatusResponse,
         quya_server::providers::ProviderStatus,
+        ProviderHealth,
+        HealthSimulation,
+        quya_server::providers::ProviderConnection,
+        quya_server::providers::ProviderModel,
+        quya_server::providers::ModelCapability,
         User,
         RegisterRequest,
         LoginRequest,
@@ -461,6 +492,7 @@ fn router() -> Router<AppState> {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/providers/status", get(provider_status))
+        .route("/api/providers/health", get(provider_health))
         .route("/api/openapi.json", get(async || Json(ApiDoc::openapi())))
         .route("/api/auth/register", post(register))
         .route("/api/auth/login", post(login))
@@ -584,6 +616,73 @@ mod tests {
         for field in ["status", "service", "version"] {
             assert!(required.contains(&json!(field)), "{field} must be required");
             assert_eq!(health["properties"][field]["type"], "string");
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_health_reports_a_fresh_offline_catalog_without_a_session() {
+        let path = "/api/providers/health";
+        let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+        let response = app().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let report: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(report["latency_ms"].is_u64());
+        time::OffsetDateTime::parse(
+            report["checked_at"].as_str().unwrap(),
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+        assert_eq!(
+            report,
+            json!({
+                "provider": "mock", "status": "connected", "retryable": false,
+                "checked_at": report["checked_at"], "latency_ms": report["latency_ms"],
+                "models": [
+                    {"id": "mock-music", "capability": "music"},
+                    {"id": "mock-text", "capability": "text"},
+                    {"id": "mock-image", "capability": "image"}
+                ]
+            })
+        );
+        let doc = get_json("/api/openapi.json").await;
+        assert_eq!(
+            doc["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+                ["$ref"],
+            "#/components/schemas/ProviderHealth"
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_health_simulations_are_isolated_and_retry_uses_the_normal_check() {
+        let path = "/api/providers/health";
+        for (scenario, status, retryable) in [
+            ("failure", "failed", true),
+            ("timeout", "timeout", true),
+            ("empty", "connected", false),
+        ] {
+            let report = get_json(&format!("{path}?simulate={scenario}")).await;
+            assert_eq!(report["status"], status);
+            assert_eq!(report["retryable"], retryable);
+            assert_eq!(report["models"], json!([]));
+            let fresh = get_json(path).await;
+            assert_eq!(fresh["status"], "connected");
+            assert_eq!(fresh["models"].as_array().unwrap().len(), 3);
+        }
+        for query in [
+            "simulate=unknown",
+            "simulate=empty&simulate=timeout",
+            "other=1",
+        ] {
+            let request = Request::builder()
+                .uri(format!("{path}?{query}"))
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                app().oneshot(request).await.unwrap().status(),
+                StatusCode::BAD_REQUEST
+            );
         }
     }
 

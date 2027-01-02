@@ -1,8 +1,15 @@
 //! Authenticated lyric drafts / 登录后可用的歌词草稿。
-use axum::{Json, Router, http::StatusCode, routing::{get, post}};
+use axum::{
+    Json, Router,
+    http::StatusCode,
+    routing::{get, post},
+};
 use quya_server::{
     domain::SongVersion,
-    drafts::{ComparisonError, Draft, DraftError, DraftSummary, LyricPair, ReleaseSheet, RestoreLyrics, SaveDraft, VersionComparison, VersionReuse},
+    drafts::{
+        ComparisonError, Draft, DraftError, DraftSummary, LyricPair, ReleaseSheet, RestoreLyrics,
+        SaveDraft, VersionComparison, VersionReuse,
+    },
 };
 use uuid::Uuid;
 
@@ -13,13 +20,19 @@ use crate::{ApiError, AppState, ErrorResponse};
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/songs/{song_id}/release-sheet", get(release_sheet))
-        .route("/versions/{version_id}/compare/{other_id}", get(compare_versions))
+        .route(
+            "/versions/{version_id}/compare/{other_id}",
+            get(compare_versions),
+        )
         .route(
             "/versions/{version_id}/lyrics-diff/{other_id}",
             get(lyric_pair),
         )
         .route("/versions/{version_id}/reuse", get(reuse))
-        .route("/versions/{version_id}/restore-lyrics", post(restore_lyrics))
+        .route(
+            "/versions/{version_id}/restore-lyrics",
+            post(restore_lyrics),
+        )
         .route("/drafts", get(list))
         .route("/drafts/{id}", get(detail).put(save))
 }

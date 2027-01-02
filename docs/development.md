@@ -2110,3 +2110,82 @@ Authenticated `GET /api/credits/audit` uses one read-only snapshot. The optional
 只读快照中，筛选合计覆盖全部匹配记录，只有明细分页。金额以十进制字符串传输。冻结 20 积分后实际扣款 12，会退回 8。项目移入回收站或永久删除后，保留流水并隐藏项目及任务关联。
 
 唯讀快照中的篩選合計涵蓋全部符合條件的紀錄，只有明細分頁。金額以十進位字串傳輸。凍結 20 點積分後實際扣款 12 點，會退回 8 點。專案移至資源回收筒或永久刪除後，保留流水並隱藏專案及任務關聯。
+
+<a id="s90"></a>
+
+### S90 · Project credit budget / 项目积分预算 / 專案積分預算
+
+In **Projects**, choose **Budget & usage** to open **Project credit budget**. Enter a non-negative whole number in **Budget credits** and choose **Save budget**. Migration `0029_project_budgets.sql` sets a default of 100 credits for existing and new projects. The **Budget ledger** lists up to 100 recent reservations, charges and refunds. Projects without entries still show their cap.
+
+在「项目」中点击「预算与用量」，打开「项目积分预算」。在「预算积分」中填写非负整数，点击「保存预算」。迁移 `0029_project_budgets.sql` 为已有和新建项目设置 100 积分的默认上限。「预算账本」显示最近 100 条冻结、扣款和退回流水。没有流水的项目仍显示上限。
+
+在「專案」中點選「預算與用量」，開啟「專案積分預算」。在「預算積分」中填寫非負整數，點選「儲存預算」。遷移 `0029_project_budgets.sql` 為既有與新建專案設定 100 點積分的預設上限。「預算帳本」顯示最近 100 筆凍結、扣款與退回明細。沒有明細的專案仍會顯示上限。
+
+Authenticated `GET` and `PUT /api/projects/{project_id}/budget` are scoped to the current account. Send `budget_credits` to change the cap. A value below the sum of **Used** and **Reserved** returns HTTP 409 (`project_budget_conflict`). The form keeps the edited value. Before reserving credits for a preview, the server locks the project row and checks whether used credits plus active reservations plus 5 exceeds the cap. Equality passes. An excess returns HTTP 402 (`project_budget_exceeded`) before the reservation or job is written. The account balance is checked separately.
+
+`GET` 和 `PUT /api/projects/{project_id}/budget` 需要登录，仅限当前账号。提交 `budget_credits` 修改上限。低于「已用」与「已预留」之和时返回 HTTP 409（`project_budget_conflict`），表单保留输入。试听预扣前，服务端锁定项目行，检查已用积分、在途预留和本次 5 积分的总和。恰好达到上限可以通过。超出上限则在写入预扣或任务前返回 HTTP 402（`project_budget_exceeded`）。账号余额另行检查。
+
+`GET` 和 `PUT /api/projects/{project_id}/budget` 需要登入，僅限目前帳號。提交 `budget_credits` 修改上限。低於「已用」與「已預留」之和時回傳 HTTP 409（`project_budget_conflict`），表單保留輸入。試聽預扣前，伺服器鎖定專案資料列，檢查已用積分、進行中的預留及本次 5 點積分的總和。剛好達到上限可以通過。超出上限則在寫入預扣或任務前回傳 HTTP 402（`project_budget_exceeded`）。帳號餘額另行檢查。
+
+<a id="s91"></a>
+
+### S91 · Project Take A/B / 项目试听 A/B / 專案試聽 A/B
+
+In **Projects**, choose **Take A/B** to open **Project Take A/B**. Select two distinct saved takes with audio from the same project. They can belong to different songs. Choose **Start blind comparison** and switch between **Take A** and **Take B** in the shared player. After playback has started for both, select **Choose this winner** on the preferred take. The cards reveal the song titles and version numbers, mark the winner and refresh **Take comparison history**. An incomplete start response leaves the selections in place for another attempt.
+
+在「项目」中点击「试听 A/B」，打开「项目试听 A/B」。从同一项目中选择两个不同的已保存音频版本，可以来自不同歌曲。点击「开始盲选对比」，在同一个播放器中切换「试听 A」和「试听 B」。两版都开始播放过后，点击喜欢的版本上的「选为胜者」。卡片会显示歌名和版本号、标记胜者，并刷新「试听对比历史」。如果启动响应不完整，页面会保留选择，方便再次开始。
+
+在「專案」中點選「試聽 A/B」，開啟「專案試聽 A/B」。從同一專案選擇兩個不同的已儲存音訊版本，可以來自不同歌曲。點選「開始盲選比較」，在同一個播放器中切換「試聽 A」與「試聽 B」。兩版都開始播放過後，在喜歡的版本上點選「選為勝者」。卡片會顯示歌名與版本號、標記勝者，並重新整理「試聽比較歷史」。若啟動回應不完整，頁面會保留選擇，方便再次開始。
+
+Migration `0030_project_take_comparisons.sql` stores rounds per project. The following routes require a session and share the base path `/api/projects/{project_id}/take-comparison`.
+
+迁移 `0030_project_take_comparisons.sql` 按项目保存轮次。以下接口需要登录，共用路径前缀 `/api/projects/{project_id}/take-comparison`。
+
+遷移 `0030_project_take_comparisons.sql` 依專案儲存輪次。以下介面需要登入，共用路徑前綴 `/api/projects/{project_id}/take-comparison`。
+
+| Request / 请求 / 請求 | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `GET /takes` | List up to 200 saved versions linked to audio and a generation job. | 最多列出 200 个关联音频与生成任务的已保存版本。 | 最多列出 200 個關聯音訊與生成任務的已儲存版本。 |
+| `POST` | Send distinct `a_id` and `b_id` values to start a round in the selected order. | 提交不同的 `a_id` 和 `b_id`，按选择顺序开始一轮。 | 提交不同的 `a_id` 與 `b_id`，依選擇順序開始一輪。 |
+| `PUT /{round_id}` | Send either version ID as `winner_id`. Repeating the same vote is idempotent. Changing the winner returns HTTP 409. | 以其中一个版本 ID 作为 `winner_id`。重复投给同一版本结果不变，改投返回 HTTP 409。 | 以其中一個版本 ID 作為 `winner_id`。重複投給同一版本結果不變，改投回傳 HTTP 409。 |
+| `GET /history` | Return the latest 20 completed rounds by play time. | 按播放时间返回最近 20 个已完成轮次。 | 依播放時間回傳最近 20 個已完成輪次。 |
+
+<a id="s92"></a>
+
+### S92 · Provider health and model catalog / 供应商连接健康检查与模型目录 / 供應商連線健康檢查與模型目錄
+
+Sign in and choose **Settings** to open **Provider settings** at `/settings/providers`. The page checks the **Simulated provider** on entry. **Connection**, **Latency** and **Last checked** describe that attempt. Choose **Check again** to refresh. The **Model catalog** lists each model ID and capability. Use the page language selector to switch between English, Simplified Chinese and Traditional Chinese without repeating the check.
+
+登录后点击「设置」，打开「供应商设置」（`/settings/providers`）。页面会自动检查「模拟供应商」，显示当次的「连接状态」「延迟」和「最近检查时间」。点击「重新检查」刷新结果。「模型目录」列出模型 ID 和用途。页面语言可切换为英文、简体中文或繁体中文，切换时不会重复检查。
+
+登入後點選「設定」，開啟「供應商設定」（`/settings/providers`）。頁面會自動檢查「模擬供應商」，顯示當次的「連線狀態」「延遲」與「最近檢查時間」。點選「重新檢查」更新結果。「模型目錄」列出模型 ID 與用途。頁面語言可切換為英文、簡體中文或繁體中文，切換時不會重複檢查。
+
+| Model ID / 模型 ID | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `mock-music` | Music preview | 音乐试听 | 音樂試聽 |
+| `mock-text` | Text generation | 文本生成 | 文字生成 |
+| `mock-image` | Image generation | 图像生成 | 影像生成 |
+
+The page sends a public, credential-free `GET /api/providers/health` with caching disabled. Each request checks the local mock without contacting a live provider, creating a job or spending credits. The server returns `provider`, `status`, `retryable`, `latency_ms`, `checked_at` (UTC) and `models`. Latency measures the server's local check. The page shows the timestamp in local time. Music preview continues to use the static registry at `GET /api/providers/status`.
+
+页面调用公开只读接口 `GET /api/providers/health`，不携带凭据，也不缓存结果。每次请求只检查本地模拟供应商，不访问真实供应商、不创建任务、不扣积分。响应包含 `provider`、`status`、`retryable`、`latency_ms`、`checked_at`（UTC）和 `models`。延迟为服务端本地检查耗时，时间按用户本地时区显示。音乐试听仍通过 `GET /api/providers/status` 读取静态登记信息。
+
+頁面呼叫公開唯讀介面 `GET /api/providers/health`，不攜帶憑證，也不快取結果。每次請求只檢查本機模擬供應商，不存取真實供應商、不建立任務、不扣積分。回應包含 `provider`、`status`、`retryable`、`latency_ms`、`checked_at`（UTC）與 `models`。延遲為伺服器本機檢查耗時，時間依使用者的本地時區顯示。音樂試聽仍透過 `GET /api/providers/status` 讀取靜態登錄資訊。
+
+The server allows 3 seconds for the probe. The page aborts a request after 8 seconds and ignores late replies. A failed check clears the previous catalog. For a transient failure, timeout or unreadable response, choose **Retry check**. If the server reports a non-retryable failure, review the configuration before choosing **Check again**. A successful check with an empty list displays **No models are available.**
+
+服务端检查限时 3 秒。页面等待 8 秒后会中止请求并忽略迟到的响应。检查失败时清除旧目录。临时故障、超时或无法读取响应时，点击「重试检查」。若服务端标记故障不可重试，请先核对配置，再点击「重新检查」。连接成功但列表为空时，页面显示「暂无可用模型。」
+
+伺服器檢查限時 3 秒。頁面等待 8 秒後會中止請求並忽略遲到的回應。檢查失敗時清除舊目錄。暫時性故障、逾時或無法讀取回應時，點選「重試檢查」。若伺服器標記故障無法重試，請先核對設定，再點選「重新檢查」。連線成功但清單為空時，頁面顯示「暫無可用模型。」
+
+For a one-off API check, append one of the query strings below to `/api/providers/health`. The settings page always sends the plain request. Each valid simulation returns HTTP 200 and an empty `models` array. Unknown or repeated parameters return HTTP 400.
+
+通过接口验证单次模拟时，在 `/api/providers/health` 后追加下表中的一个查询串。设置页始终请求无参数地址。有效模拟均返回 HTTP 200 和空的 `models` 数组。未知或重复参数返回 HTTP 400。
+
+透過介面驗證單次模擬時，在 `/api/providers/health` 後加上下表中的一個查詢字串。設定頁一律請求無參數網址。有效模擬均回傳 HTTP 200 與空的 `models` 陣列。未知或重複參數回傳 HTTP 400。
+
+| Query / 查询 / 查詢 | `status` | `retryable` |
+| --- | --- | --- |
+| `?simulate=failure` | `failed` | `true` |
+| `?simulate=timeout` | `timeout` | `true` |
+| `?simulate=empty` | `connected` | `false` |

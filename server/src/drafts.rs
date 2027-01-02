@@ -43,7 +43,7 @@ pub struct LyricPair {
     b: Vec<String>,
 }
 
-fn section_texts(sections: Option<Json<Vec<Value>>>) -> Vec<String> {
+pub(crate) fn section_texts(sections: Option<Json<Vec<Value>>>) -> Vec<String> {
     sections
         .into_iter()
         .flat_map(|items| items.0)
@@ -227,13 +227,12 @@ impl Workspace {
         .await?;
         let song_id: Uuid = source.try_get("song_id")?;
         let source_number: i32 = source.try_get("version_number")?;
-        let lyrics = sqlx::query(
-            "SELECT sections, forbidden_words FROM lyrics WHERE version_id = $1",
-        )
-        .bind(source_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(DraftError::NoLyrics)?;
+        let lyrics =
+            sqlx::query("SELECT sections, forbidden_words FROM lyrics WHERE version_id = $1")
+                .bind(source_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(DraftError::NoLyrics)?;
         let parent = sqlx::query(
             "SELECT v.params, v.genes FROM song_versions v
              JOIN active_songs s ON s.id = v.song_id

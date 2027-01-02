@@ -1,5 +1,6 @@
 import { useText } from './locale'
 import { providerStatusPath } from './providerStatus'
+import { providerHealthPath } from './providerHealth'
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { apiError, clearSession, refreshSession } from './auth'
@@ -41,7 +42,7 @@ export function useWorkspaceApi({ session, setSession }: {
 }): RequestApi {
   return useCallback(async <T,>(url: string, { responseType, onServerTime, ...options }: ApiOptions = {}) => {
     // Public metadata must never send credentials or trigger a session refresh on failure.
-    if (url === providerStatusPath) {
+    if (url === providerStatusPath || url === providerHealthPath) {
       const response = await fetch(url, { signal: options.signal, cache: 'no-store', credentials: 'omit' })
       if (!response.ok) throw new TypeError('Provider status unavailable')
       return await response.json() as T
@@ -84,6 +85,11 @@ export function useWorkspaceApi({ session, setSession }: {
         throw new RequestError('Project changed.', '项目已变更。', response.status, conflict?.error?.code)
       }
       if (url.startsWith('/api/generations') && response.status === 402) {
+        const detail = await response.json().catch(() => null)
+        if (detail?.error?.code === 'project_budget_exceeded') {
+          throw new RequestError('This project budget would be exceeded. Open Budget & usage to review it.',
+            '此项目预算将超出，请打开预算与用量查看。', response.status, detail.error.code)
+        }
         throw new RequestError('You need 5 available credits to generate a preview.', '生成试听需要 5 个可用积分。', response.status)
       }
       if (response.status === 409 && (url === cancelAllQueuedPath || url === retryFailedPath || url === queuePausePath ||

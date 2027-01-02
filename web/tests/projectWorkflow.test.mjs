@@ -61,7 +61,7 @@ test('project workflow documentation uses the exact project, history and version
   let section
   const lines = path => createInterface({ input: createReadStream(new URL('../../' + path, import.meta.url)), crlfDelay: Infinity })
   for await (const line of lines('docs/development.md')) {
-    if (line.startsWith('<a id=')) section = line.match(/id="(s7[567]|s8[01267])"/)?.[1]
+    if (line.startsWith('<a id=')) section = line.match(/id="(s7[567]|s8[01267]|s90|s91)"/)?.[1]
     if (section) guide.set(section, (guide.get(section) ?? '') + '\n' + line)
   }
   for (const [lang, projectLang, readme] of [
@@ -81,13 +81,15 @@ test('project workflow documentation uses the exact project, history and version
       s87: [ledger.link, ledger.title, ledger.project, ledger.job, ledger.apply, ledger.clear, ledger.byJob, ledger.account, ledger.refresh, ledger.retry, '/credits'],
       s86: [queue.generate, queue.simulateFailure, queue.cancelPreview, queue.retryGeneration, queue.title, queue.showEvents],
       s82: [projects.projects, bundle.open, bundle.manifest, bundle.download, bundle.refresh],
+      s90: [projects.projects, projects.budget, projects.budgetTitle, projects.budgetCredits, projects.budgetLedger],
+      s91: [projects.projects, projects.takeComparison, projects.takeComparisonTitle, projects.takeStart, projects.takeHistory],
       s80: [versions.title, versionSearchCopy[lang].add, versionSearchCopy[lang].allTags, versions.mark, versions.unmark, versions.pinned, versions.milestones],
       s77: [projects.projects, projects.language, trash.title, trash.move, trash.confirmMove, trash.restore, trash.purge, trash.confirmPurge],
     }
     const instructions = new Map()
     if (readme) {
       for await (const line of lines(readme)) {
-        const id = line.match(/docs\/development\.md#(s7[567]|s8[01267])\)/)?.[1]
+        const id = line.match(/docs\/development\.md#(s7[567]|s8[01267]|s90|s91)\)/)?.[1]
         if (id) instructions.set(id, line)
       }
     }

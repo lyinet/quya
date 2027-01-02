@@ -7,6 +7,8 @@ pub mod drafts;
 pub mod generations;
 pub mod jobs;
 pub mod producers;
+pub mod project_budget;
+pub mod project_comparison;
 pub mod project_export;
 pub mod project_trash;
 pub mod providers;

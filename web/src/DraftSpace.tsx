@@ -16,6 +16,8 @@ import { DraftSources } from './VersionReuse'
 import { draftNavigationLabels, reuseCopy, seedDraft } from './reuse'
 import type { DraftSeed, ReuseChoice } from './reuse'
 import { ProjectLibrary } from './ProjectLibrary'
+import './projectBudget.css'
+import './projectTakeComparison.css'
 
 type Navigate = (route: ProducerRoute | DraftRoute) => void
 

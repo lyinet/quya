@@ -7,7 +7,11 @@ use utoipa::ToSchema;
 use crate::domain::Inspiration;
 
 mod contract;
+mod health;
 pub use contract::*;
+pub use health::{
+    HealthSimulation, ModelCapability, ProviderConnection, ProviderHealth, ProviderModel,
+};
 
 pub trait LlmProvider: Sync {
     fn generate_text(&self, prompt: &str) -> impl Future<Output = ProviderResult<String>> + Send;

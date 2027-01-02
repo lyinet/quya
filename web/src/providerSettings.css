@@ -1,0 +1,45 @@
+.provider-settings {
+  display: grid;
+  gap: 1.25rem;
+  padding-block: 1.5rem 4rem;
+  overflow-wrap: anywhere;
+}
+.provider-settings-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .8rem;
+}
+.provider-settings h1 { margin: 0; font-size: clamp(2rem, 5vw, 3.2rem); }
+.provider-settings h2 { font-size: 1.25rem; font-weight: 750; }
+.provider-settings select, .provider-settings section {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  padding: clamp(1rem, 3vw, 1.6rem);
+  min-width: 0;
+}
+.provider-settings select { padding: .65rem .9rem; color: var(--ink); }
+.provider-settings p, .provider-settings dt, .provider-settings code {
+  color: var(--muted);
+  font-size: .9rem;
+}
+.provider-settings p { margin-top: .55rem; }
+.provider-settings dl, .provider-settings ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: .8rem;
+  margin-top: 1rem;
+}
+.provider-settings dl { border-top: 1px solid var(--line); padding-top: 1rem; }
+.provider-settings dd { font-weight: 650; font-variant-numeric: tabular-nums; }
+.provider-settings [data-status="connected"] { color: color-mix(in srgb, #159260 70%, var(--ink)); }
+.provider-settings [role="alert"] { color: color-mix(in srgb, var(--accent) 62%, var(--ink)); }
+.provider-settings li {
+  display: grid;
+  gap: .25rem;
+  padding: 1rem;
+  border-radius: .75rem;
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+}

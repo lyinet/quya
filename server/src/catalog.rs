@@ -33,6 +33,10 @@ use quya_server::{
         QueueCancellation, QueueMove, QueueRetry, QueuedPreview, RenameProviderProfile,
         ReorderGeneration, RetryFailedGenerations, SetQueuePause, SubmitGeneration,
     },
+    project_budget::{ProjectBudget, ProjectBudgetError},
+    project_comparison::{
+        ProjectComparisonError, ProjectTake, ProjectTakeComparison, ProjectTakeHistory,
+    },
     project_trash::{PurgeProject, RestoreProject, TrashedProject},
     repository::{TemplateError, Workspace},
     version_batch::{BatchAction, BatchStatus, VersionBatch, VersionOutcome},
@@ -69,6 +73,26 @@ pub(super) fn routes() -> Router<AppState> {
             axum::routing::delete(trash::purge),
         )
         .route("/projects/{project_id}/stats", get(project_stats))
+        .route(
+            "/projects/{project_id}/budget",
+            get(project_budget).put(set_project_budget),
+        )
+        .route(
+            "/projects/{project_id}/take-comparison/takes",
+            get(project_takes),
+        )
+        .route(
+            "/projects/{project_id}/take-comparison/history",
+            get(project_comparison_history),
+        )
+        .route(
+            "/projects/{project_id}/take-comparison",
+            post(start_project_comparison),
+        )
+        .route(
+            "/projects/{project_id}/take-comparison/{round_id}",
+            put(vote_project_comparison),
+        )
         .route("/projects/{project_id}/export", get(export_project))
         .route(
             "/projects/{project_id}/template",
@@ -145,6 +169,26 @@ struct CreateProject {
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+struct SetProjectBudget {
+    #[schema(minimum = 0)]
+    budget_credits: i64,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct StartProjectComparison {
+    a_id: uuid::Uuid,
+    b_id: uuid::Uuid,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct VoteProjectComparison {
+    winner_id: uuid::Uuid,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 struct CreateSong {
     #[schema(min_length = 1, max_length = 120)]
     title: String,
@@ -184,6 +228,61 @@ impl From<TemplateError> for ApiError {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal_error",
                 "Template request failed. / 模板请求失败。 / 範本請求失敗。",
+            ),
+        }
+    }
+}
+
+impl From<ProjectBudgetError> for ApiError {
+    fn from(error: ProjectBudgetError) -> Self {
+        match error {
+            ProjectBudgetError::Database(error) => error.into(),
+            ProjectBudgetError::InvalidBudget => Self::bad_request(
+                "Budget must be a non-negative whole number. / 预算必须是非负整数。 / 預算必須是非負整數。",
+            ),
+            ProjectBudgetError::NotFound => Self::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "Project unavailable. / 项目不可用。 / 專案無法使用。",
+            ),
+            ProjectBudgetError::Conflict => Self::new(
+                StatusCode::CONFLICT,
+                "project_budget_conflict",
+                "Budget is below current usage or reservations. / 预算低于当前用量或预留。 / 預算低於目前用量或預留。",
+            ),
+            ProjectBudgetError::Exceeded { .. } => Self::new(
+                StatusCode::PAYMENT_REQUIRED,
+                "project_budget_exceeded",
+                "This project budget would be exceeded. / 此项目预算将超出。 / 此專案預算將超出。",
+            ),
+        }
+    }
+}
+
+impl From<ProjectComparisonError> for ApiError {
+    fn from(error: ProjectComparisonError) -> Self {
+        match error {
+            ProjectComparisonError::Database(error) => error.into(),
+            ProjectComparisonError::SameTake => Self::bad_request(
+                "Choose two different takes. / 请选择两个不同试听版本。 / 請選擇兩個不同試聽版本。",
+            ),
+            ProjectComparisonError::DifferentProject => Self::new(
+                StatusCode::CONFLICT,
+                "different_project",
+                "Both takes must belong to this project. / 两个试听版本必须属于此项目。 / 兩個試聽版本必須屬於此專案。",
+            ),
+            ProjectComparisonError::TakeUnavailable => Self::new(
+                StatusCode::NOT_FOUND,
+                "take_unavailable",
+                "This take is unavailable or has no saved audio. / 此试听版本不可用或没有已保存音频。 / 此試聽版本無法使用或沒有已儲存音訊。",
+            ),
+            ProjectComparisonError::InvalidWinner => Self::bad_request(
+                "Choose one of the two takes as the winner. / 请从两个试听版本中选择胜者。 / 請從兩個試聽版本中選擇勝者。",
+            ),
+            ProjectComparisonError::Conflict => Self::new(
+                StatusCode::CONFLICT,
+                "take_round_conflict",
+                "This take round already has a different winner. / 此试听轮次已有不同的胜者。 / 此試聽輪次已有不同的勝者。",
             ),
         }
     }
@@ -436,6 +535,93 @@ async fn project_stats(Session(repo): Session, path: Id) -> Result<Json<ProjectS
             ),
         })?;
     Ok(Json(stats))
+}
+
+#[utoipa::path(get, path = "/projects/{project_id}/budget",
+    params(("project_id" = Uuid, Path)),
+    responses((status = 200, body = ProjectBudget), (status = 401, body = ErrorResponse),
+        (status = 404, body = ErrorResponse)), security(("bearerAuth" = [])))]
+async fn project_budget(Session(repo): Session, path: Id) -> Result<Json<ProjectBudget>, ApiError> {
+    Ok(Json(repo.project_budget(id(path)?).await?))
+}
+
+#[utoipa::path(put, path = "/projects/{project_id}/budget", request_body = SetProjectBudget,
+    params(("project_id" = Uuid, Path)),
+    responses((status = 200, body = ProjectBudget), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse),
+        (status = 409, body = ErrorResponse)), security(("bearerAuth" = [])))]
+async fn set_project_budget(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<SetProjectBudget>,
+) -> Result<Json<ProjectBudget>, ApiError> {
+    let input = body(payload)?;
+    Ok(Json(
+        repo.set_project_budget(id(path)?, input.budget_credits)
+            .await?,
+    ))
+}
+
+#[utoipa::path(get, path = "/projects/{project_id}/take-comparison/takes",
+    params(("project_id" = Uuid, Path)),
+    responses((status = 200, body = [ProjectTake]), (status = 401, body = ErrorResponse),
+        (status = 404, body = ErrorResponse)), security(("bearerAuth" = [])))]
+async fn project_takes(
+    Session(repo): Session,
+    path: Id,
+) -> Result<Json<Vec<ProjectTake>>, ApiError> {
+    Ok(Json(repo.project_takes(id(path)?).await?))
+}
+
+#[utoipa::path(post, path = "/projects/{project_id}/take-comparison",
+    params(("project_id" = Uuid, Path)), request_body = StartProjectComparison,
+    responses((status = 201, body = ProjectTakeComparison), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn start_project_comparison(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<StartProjectComparison>,
+) -> Result<(StatusCode, Json<ProjectTakeComparison>), ApiError> {
+    let project_id = id(path)?;
+    let input = body(payload)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            repo.start_project_comparison(project_id, input.a_id, input.b_id)
+                .await?,
+        ),
+    ))
+}
+
+#[utoipa::path(put, path = "/projects/{project_id}/take-comparison/{round_id}",
+    params(("project_id" = Uuid, Path), ("round_id" = Uuid, Path)),
+    request_body = VoteProjectComparison,
+    responses((status = 200, body = ProjectTakeHistory), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse),
+        (status = 409, body = ErrorResponse)), security(("bearerAuth" = [])))]
+async fn vote_project_comparison(
+    Session(repo): Session,
+    path: Id<(uuid::Uuid, uuid::Uuid)>,
+    payload: Payload<VoteProjectComparison>,
+) -> Result<Json<ProjectTakeHistory>, ApiError> {
+    let (project_id, round_id) = id(path)?;
+    let input = body(payload)?;
+    Ok(Json(
+        repo.vote_project_comparison(project_id, round_id, input.winner_id)
+            .await?,
+    ))
+}
+
+#[utoipa::path(get, path = "/projects/{project_id}/take-comparison/history",
+    params(("project_id" = Uuid, Path)),
+    responses((status = 200, body = [ProjectTakeHistory]), (status = 401, body = ErrorResponse),
+        (status = 404, body = ErrorResponse)), security(("bearerAuth" = [])))]
+async fn project_comparison_history(
+    Session(repo): Session,
+    path: Id,
+) -> Result<Json<Vec<ProjectTakeHistory>>, ApiError> {
+    Ok(Json(repo.project_comparison_history(id(path)?).await?))
 }
 
 #[utoipa::path(post, path = "/projects/{project_id}/songs",
@@ -887,7 +1073,8 @@ impl Modify for BearerAuth {
     paths(projects, create_project, trash::list, trash::remove, trash::restore, trash::purge,
         project_templates, save_project_template, clone_project,
         create_project_from_template, template_detail, rename_project_template, delete_project_template,
-        project, project_stats, export_project, songs, create_song, song, versions, create_version, version,
+        project, project_stats, project_budget, set_project_budget, project_takes, start_project_comparison,
+        vote_project_comparison, project_comparison_history, export_project, songs, create_song, song, versions, create_version, version,
         version_tree, batch_versions, search_versions, set_tags, set_milestone, set_favorite, set_release, set_rating,
         blind_results, record_blind_result, clear_blind_results,
         drafts::list, drafts::detail, drafts::save, drafts::reuse, drafts::release_sheet, drafts::lyric_pair, drafts::compare_versions, drafts::restore_lyrics,
@@ -900,7 +1087,7 @@ impl Modify for BearerAuth {
         credit_balance, credit_ledger, credit_audit, job_events, inspirations::list, inspirations::create,
         inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze,
         producers::list, producers::detail, producers::chat, producers::directions),
-    components(schemas(CreateProject, CreateSong, CopyProject, SaveProjectTemplate, NewVersion, Project, ProjectTemplate, Song, SongVersion, RestoreLyrics,
+    components(schemas(CreateProject, SetProjectBudget, StartProjectComparison, VoteProjectComparison, CreateSong, CopyProject, SaveProjectTemplate, NewVersion, Project, ProjectBudget, ProjectTake, ProjectTakeComparison, ProjectTakeHistory, ProjectTemplate, Song, SongVersion, RestoreLyrics,
         ProjectStats, TrashedProject, RestoreProject, PurgeProject, TemplateDetail, TemplateSong, TemplateVersion,
         VersionBatch, BatchAction, VersionOutcome, BatchStatus,
         GenerationAction, GenerationBatch, GenerationReceipt, GenerationItem, GenerationOutcome,

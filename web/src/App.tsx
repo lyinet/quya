@@ -6,6 +6,8 @@ import type { DraftRoute } from './drafts'
 import { language } from './language'
 import { Locale, useText } from './locale'
 import { ProfileAccount } from './ProviderProfiles'
+import { ProviderSettings } from './ProviderSettings'
+import { providerHealthCopy } from './providerHealth'
 import { CreditAuditPage } from './CreditAuditPage'
 import { auditCopy } from './creditAuditCopy'
 import { ServiceStatus } from './ServiceStatus'
@@ -18,11 +20,12 @@ import type { InboxRoute } from './inspirations'
 import { apiError, clearSession, isUser, readSession, refreshSession, saveSession } from './auth'
 import type { AuthSession, User } from './auth'
 
-type WorkspaceRoute = '/credits' | InboxRoute | ProducerRoute | DraftRoute
+type WorkspaceRoute = '/credits' | '/settings/providers' | InboxRoute | ProducerRoute | DraftRoute
 type Route = '/' | '/login' | '/register' | '/me' | WorkspaceRoute
 
 function isWorkspaceRoute(value: unknown): value is WorkspaceRoute {
-  return value === '/credits' || isInboxRoute(value) || isProducerRoute(value) || isDraftRoute(value)
+  return value === '/credits' || value === '/settings/providers' ||
+    isInboxRoute(value) || isProducerRoute(value) || isDraftRoute(value)
 }
 
 type Navigate = (path: Route, replace?: boolean) => void
@@ -104,6 +107,9 @@ function Header({ dark, setDark, session, navigate, toggleLanguage }: {
         {session && <button className="account-link" onClick={() => navigate('/inspirations')}>{t('Ideas', '灵感箱')}</button>}
         {session && <button className="account-link" onClick={() => navigate('/credits')}>
           {t(auditCopy.en.link, auditCopy['zh-CN'].link)}
+        </button>}
+        {session && <button className="account-link" onClick={() => navigate('/settings/providers')}>
+          {t(providerHealthCopy.en.link, providerHealthCopy['zh-CN'].link)}
         </button>}
         {session ? (
           <button className="account-link" onClick={() => navigate('/me')}>{t('Account', '我的')}</button>
@@ -365,6 +371,8 @@ export function App() {
     content = <MyPage session={session} setSession={setSession} navigate={navigate} />
   } else if (route === '/credits') {
     content = session && <CreditAuditPage session={session} setSession={setSession} />
+  } else if (route === '/settings/providers') {
+    content = session && <ProviderSettings key={session.user.id} session={session} setSession={setSession} />
   } else if (isDraftRoute(route)) {
     content = session && <DraftSpace key={session.user.id} route={route} navigate={navigate} session={session} setSession={setSession} />
   } else if (isProducerRoute(route)) {

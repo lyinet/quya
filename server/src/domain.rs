@@ -12,6 +12,7 @@ pub struct Project {
     pub user_id: Uuid,
     pub name: String,
     pub description: String,
+    pub budget_credits: i64,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]

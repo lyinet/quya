@@ -1,0 +1,13 @@
+.project-take-comparison { margin-top: 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: 1rem; background: color-mix(in srgb, var(--surface) 86%, transparent); }
+.take-selectors { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; align-items: end; margin: .8rem 0 1rem; }
+.take-selectors label { display: grid; gap: .35rem; font-size: .9rem; font-weight: 650; }
+.take-selectors button { grid-column: 1 / -1; justify-self: start; }
+.take-round { margin-top: 1rem; }
+.take-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; margin-top: .7rem; }
+.take-card { display: grid; gap: .5rem; padding: .8rem; border: 1px solid var(--line); border-radius: .7rem; }
+.take-card span { color: var(--focus-ink); }
+.take-winner { border-color: var(--focus-ink); background: var(--tint); }
+.take-history { display: grid; gap: .55rem; padding: 0; list-style: none; }
+.take-history li { display: grid; grid-template-columns: auto 1fr auto auto; gap: .7rem; align-items: baseline; padding: .55rem .65rem; background: var(--surface); border-radius: .55rem; }
+.take-history time { color: var(--muted); font-size: .85rem; }
+@media (max-width: 42rem) { .take-selectors, .take-cards { grid-template-columns: 1fr; } .take-history li { grid-template-columns: 1fr; gap: .2rem; } }

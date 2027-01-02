@@ -101,6 +101,7 @@ impl From<GenerationError> for ApiError {
                 "insufficient_credits",
                 "Not enough credits / 可用积分不足",
             ),
+            GenerationError::ProjectBudget(error) => error.into(),
             _ => Self::internal(),
         }
     }

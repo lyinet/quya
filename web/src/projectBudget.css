@@ -1,0 +1,8 @@
+.project-budget { margin-top: 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: 1rem; background: color-mix(in srgb, var(--surface) 86%, transparent); }
+.budget-form { display: flex; flex-wrap: wrap; align-items: end; gap: .7rem; margin: .8rem 0; }
+.budget-form label { display: grid; min-width: min(100%, 18rem); gap: .35rem; font-size: .9rem; font-weight: 650; }
+.budget-form input { width: 100%; }
+.budget-ledger { display: grid; gap: .45rem; padding: 0; list-style: none; }
+.budget-ledger li { display: grid; grid-template-columns: minmax(5rem, .7fr) minmax(4rem, .5fr) minmax(9rem, 1fr); gap: .75rem; align-items: baseline; padding: .5rem .65rem; border-radius: .55rem; background: var(--surface); }
+.budget-ledger time { color: var(--muted); font-size: .85rem; }
+@media (max-width: 38rem) { .budget-ledger li { grid-template-columns: 1fr auto; } .budget-ledger time { grid-column: 1 / -1; } }

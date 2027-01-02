@@ -24,6 +24,7 @@ use crate::{
     credits::{self, CreditError, Operation},
     domain::{JobStatus, NewVersion},
     drafts::Genes,
+    project_budget::{self, ProjectBudgetError},
     providers::{MOCK_MUSIC_COST, MOCK_MUSIC_MODEL, PreviewPlan},
     repository::{Channels, Workspace},
 };
@@ -238,6 +239,8 @@ pub enum GenerationError {
     Route(#[from] ChannelError),
     #[error(transparent)]
     Credit(#[from] CreditError),
+    #[error(transparent)]
+    ProjectBudget(#[from] ProjectBudgetError),
     #[error("Invalid provider profile copy number")]
     InvalidProfileCopy,
     #[error("Profile copy not found in this account")]
@@ -292,6 +295,7 @@ const DETAIL: &str =
 #[derive(FromRow)]
 struct Source {
     song_id: Uuid,
+    project_id: Uuid,
     revision: i32,
     params: Value,
     sections: Value,
@@ -337,6 +341,7 @@ impl Source {
 struct ReplaySource {
     draft_id: Uuid,
     song_id: Uuid,
+    project_id: Uuid,
     revision: i32,
     params: Value,
 }
@@ -437,7 +442,7 @@ impl Workspace {
         lock_queue(&mut tx).await?;
         // Serialize duplicate submissions with each other and with lyric edits.
         let source: Source = sqlx::query_as(
-            "SELECT s.id AS song_id, l.revision, v.params, l.sections
+            "SELECT s.id AS song_id, s.project_id, l.revision, v.params, l.sections
              FROM lyrics l JOIN song_versions v ON v.id = l.version_id
              JOIN active_songs s ON s.id = v.song_id WHERE s.user_id=$1 AND l.draft_id=$2
              FOR UPDATE OF l",
@@ -491,6 +496,7 @@ impl Workspace {
                         input.draft_id,
                         source.revision,
                         source.song_id,
+                        source.project_id,
                         source.preview_params(profile, copy, name),
                         input.simulate_failure && input.retry_of.is_none(),
                     )
@@ -653,9 +659,11 @@ impl Workspace {
         // Never reopen or refund the original hold. The worker must already
         // have closed it with a full refund in the failed job's transaction.
         let source: ReplaySource = sqlx::query_as(
-            "SELECT j.source_draft_id AS draft_id, j.song_id, j.source_revision AS revision,
-                    j.params
-             FROM active_generation_jobs j JOIN credit_ledger r
+            "SELECT j.source_draft_id AS draft_id, j.song_id, s.project_id,
+                    j.source_revision AS revision, j.params
+             FROM active_generation_jobs j JOIN active_songs s
+               ON s.id=j.song_id AND s.user_id=j.user_id
+             JOIN credit_ledger r
                ON r.user_id=j.user_id AND r.freeze_id=j.freeze_id AND r.kind='refund'
                   AND r.frozen_delta < 0 AND r.balance_delta = -r.frozen_delta
              WHERE j.user_id=$1 AND j.id=$2 AND j.status='failed'
@@ -672,6 +680,7 @@ impl Workspace {
             source.draft_id,
             source.revision,
             source.song_id,
+            source.project_id,
             source.params,
             false,
         )
@@ -900,9 +909,11 @@ impl Workspace {
         lock_queue(&mut tx).await?;
         // Serialize retries with submit and with replays of other jobs for this revision.
         let source: ReplaySource = sqlx::query_as(
-            "SELECT j.source_draft_id AS draft_id, j.song_id, j.source_revision AS revision,
-                    j.params
-             FROM active_generation_jobs j JOIN lyrics l ON l.draft_id = j.source_draft_id
+            "SELECT j.source_draft_id AS draft_id, j.song_id, s.project_id,
+                    j.source_revision AS revision, j.params
+             FROM active_generation_jobs j JOIN active_songs s
+               ON s.id=j.song_id AND s.user_id=j.user_id
+             JOIN lyrics l ON l.draft_id = j.source_draft_id
              WHERE j.user_id = $1 AND j.id = $2 AND j.freeze_id IS NOT NULL
              FOR UPDATE OF l",
         )
@@ -932,6 +943,7 @@ impl Workspace {
                         source.draft_id,
                         source.revision,
                         source.song_id,
+                        source.project_id,
                         source.params,
                         false,
                     )
@@ -957,6 +969,7 @@ impl Workspace {
         draft_id: Uuid,
         revision: i32,
         song_id: Uuid,
+        project_id: Uuid,
         mut params: Value,
         simulate_failure: bool,
     ) -> Result<Uuid, GenerationError> {
@@ -975,6 +988,13 @@ impl Workspace {
         params["source_revision"] = json!(revision);
         let id = Uuid::new_v4();
         let queue_priority = next_queue_priority(conn).await?;
+        project_budget::check_before_generation(
+            conn,
+            self.user_id,
+            project_id,
+            i64::from(MOCK_MUSIC_COST),
+        )
+        .await?;
         let hold = credits::post_in(
             conn,
             self.user_id,
@@ -1105,6 +1125,7 @@ mod tests {
     fn a_new_preview_replaces_the_entire_source_profile() {
         let source = || Source {
             song_id: Uuid::nil(),
+            project_id: Uuid::nil(),
             revision: 2,
             params: json!({"provider_profile": "fast", "provider_profile_copy": 7, "provider_profile_name": "Stale",
                            "direction": {"title": "Orbit"}}),
