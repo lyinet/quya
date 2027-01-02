@@ -467,7 +467,7 @@ impl Workspace {
             .fetch_one(&mut *tx)
             .await?;
         }
-        history::record(&mut tx, id, parent, false).await?;
+        history::record(&mut tx, id, parent, false, None).await?;
         let result = sqlx::query_as(DETAIL)
             .bind(self.user_id)
             .bind(id)

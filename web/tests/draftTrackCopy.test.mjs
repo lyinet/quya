@@ -7,6 +7,7 @@ import { chordFitCopy } from '../src/chordFitCopy.ts'
 import { draftHistoryCopy } from '../src/draftHistoryCopy.ts'
 import { generationHistoryLanguages, generationLanguage } from '../src/generations.ts'
 import { language } from '../src/language.ts'
+import { melodyVariantCopy } from '../src/melodyVariantCopy.ts'
 import { pianoRollCopy } from '../src/pianoRollCopy.ts'
 import { rhymeCopy } from '../src/rhymeCopy.ts'
 
@@ -21,8 +22,10 @@ test('draft track controls default to English and all three locales keep their k
     assert.equal(alignmentCopy[lang].add, 'Add bar & syllable alignment')
     assert.equal(chordFitCopy[lang].title, 'Chord & melody fit')
     assert.equal(draftHistoryCopy[lang].title, 'Draft branches')
+    assert.equal(draftHistoryCopy[lang].merge, 'Merge sections')
+    assert.equal(melodyVariantCopy[lang].title, 'Melody variations')
   }
-  for (const copy of [pianoRollCopy, alignmentCopy, chordFitCopy, draftHistoryCopy]) {
+  for (const copy of [pianoRollCopy, alignmentCopy, chordFitCopy, draftHistoryCopy, melodyVariantCopy]) {
     assert.deepEqual(Object.keys(copy).sort(), locales)
     for (const lang of locales) {
       assert.deepEqual(Object.keys(copy[lang]).sort(), Object.keys(copy.en).sort())
@@ -46,7 +49,7 @@ async function draftDocs(path) {
   const found = new Map()
   for await (const line of lines) {
     if (line.startsWith('### 4.')) break
-    const id = line.match(/\(docs\/development\.md#(s11[56]|s12[01])\)/)?.[1]
+    const id = line.match(/\(docs\/development\.md#(s11[56]|s12[0156])\)/)?.[1]
     if (!id) continue
     const lang = path === 'README.en.md' ? 'en' : line.startsWith('**繁體中文**') ? 'zh-Hant' : 'zh'
     const key = lang + '.' + id
@@ -55,19 +58,25 @@ async function draftDocs(path) {
   return found
 }
 
-test('the README links reach all four draft guides and use the actual labels in each language', async () => {
+test('the README links reach all six draft guides and use the actual labels in each language', async () => {
   const english = await draftDocs('README.en.md')
   const chinese = await draftDocs('README.md')
   for (const lang of locales) {
     const guide = lang === 'en' ? english : chinese
     const fit = chordFitCopy[lang]
     const history = draftHistoryCopy[lang]
+    const variation = melodyVariantCopy[lang]
     const entries = {
       s115: [pianoRollCopy[lang].title, pianoRollCopy[lang].snap],
       s116: [alignmentCopy[lang].add, alignmentCopy[lang].meter, alignmentCopy[lang].length, alignmentCopy[lang].flagged],
       s120: [fit.title, fit.outside, fit.offGrid, fit.held, fit.replace, fit.shift, fit.undo],
       s121: [history.title, history.fork, history.switch, history.pickA, history.pickB, history.compare,
         history.lyrics, history.chords, history.melody, history.alignment, history.language],
+      s125: [history.title, history.merge, history.conflict, history.left, history.right, history.tracks,
+        history.review, history.revise, history.cancel, history.confirm],
+      s126: [variation.title, variation.kind, variation.seed, variation.rhythm, variation.mirror, variation.ornament,
+        variation.simplify, variation.generate, variation.next, variation.playCurrent, variation.playCandidate,
+        variation.stop, variation.apply, variation.undo],
     }
     for (const [id, labels] of Object.entries(entries)) {
       const section = guide.get(lang + '.' + id)
@@ -78,8 +87,50 @@ test('the README links reach all four draft guides and use the actual labels in 
   const anchors = []
   const lines = createInterface({ input: createReadStream(new URL('../../docs/development.md', import.meta.url)) })
   for await (const line of lines) {
-    if (/^<a id="(?:s11[56]|s12[01])"><\/a>$/.test(line)) anchors.push(line)
-    if (anchors.length === 4) break
+    if (/^<a id="(?:s11[56]|s12[0156])"><\/a>$/.test(line)) anchors.push(line)
+    if (anchors.length === 6) break
   }
-  assert.deepEqual(anchors, ['s115', 's116', 's120', 's121'].map(id => '<a id="' + id + '"></a>'))
+  assert.deepEqual(anchors, ['s115', 's116', 's120', 's121', 's125', 's126'].map(id => '<a id="' + id + '"></a>'))
+})
+
+test('draft merge and melody variations developer notes cover the API and all three locales', async () => {
+  const lines = createInterface({ input: createReadStream(new URL('../../docs/development.md', import.meta.url)) })
+  const prose = new Map()
+  const modes = new Map()
+  let section, example = '', json = false
+  for await (const line of lines) {
+    if (line.startsWith('<a id=')) section = line.match(/id="(s12[56])"/)?.[1]
+    if (!section) continue
+    if (line.startsWith('**Targeted checks')) break
+    const language = line.match(/^\*\*(English|简体中文|繁體中文)\*\*/)?.[1]
+    if (language) {
+      const key = section + '.' + language
+      prose.set(key, (prose.get(key) ?? '') + line)
+    }
+    if (section === 's125') {
+      if (line.startsWith('~~~')) json = line === '~~~json'
+      else if (json) example += line
+    } else if (line.startsWith('| `')) {
+      const [, mode, ...translations] = line.split('|')
+      modes.set(mode.trim().replaceAll('`', ''), translations)
+    }
+  }
+  assert.deepEqual(JSON.parse(example), {
+    action: 'merge', revision: 3, source: 2,
+    merge: { right: 3, choices: ['left', 'right', 'left', 'right'], tracks: 'left', confirmed: true },
+  })
+  for (const [i, lang] of locales.entries()) {
+    const name = ['English', '简体中文', '繁體中文'][i]
+    const a = draftHistoryCopy[lang]
+    const b = melodyVariantCopy[lang]
+    for (const term of [a.merge, a.review, a.confirm, '0037_draft_merge.sql', 'parent_revision', 'merge_revision', 'tracks']) {
+      assert.ok(prose.get('s125.' + name)?.includes(term), name + ' ' + term)
+    }
+    for (const term of [b.title, b.next, b.playCandidate, b.apply, b.undo, '4294967295', '120', 'Web Audio']) {
+      assert.ok(prose.get('s126.' + name)?.includes(term), name + ' ' + term)
+    }
+    for (const kind of ['rhythm', 'mirror', 'ornament', 'simplify']) {
+      assert.ok(modes.get(kind)?.[i].includes(b[kind]), name + ' ' + kind)
+    }
+  }
 })

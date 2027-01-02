@@ -1,0 +1,44 @@
+.melody-variations {
+  display: grid;
+  gap: .65rem;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  font-variant-numeric: tabular-nums;
+}
+.melody-variations > button { justify-self: start; }
+.variation-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.variation-tools button { max-width: 100%; white-space: normal; }
+.variation-tools span { color: var(--muted); font-size: .85rem; }
+.variation-tools button[aria-pressed=true] { background: var(--focus-ink); color: var(--surface); }
+.variation-settings { align-items: end; }
+.variation-settings label:first-child { flex: 1 1 12rem; }
+.variation-settings label:nth-child(2) { flex: 0 1 9rem; }
+.variation-contours {
+  display: grid;
+  gap: .85rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: .9rem;
+  padding: .85rem;
+  font-size: .85rem;
+}
+.variation-contours figure { margin: 0; min-width: 0; color: var(--muted); }
+.variation-contours figure:last-child { color: var(--focus-ink); }
+.variation-contours figcaption { font-weight: 650; }
+.variation-contours summary { cursor: pointer; }
+.variation-contours p { max-height: 9rem; overflow: auto; overflow-wrap: anywhere; }
+.variation-roll {
+  position: relative;
+  height: 5.5rem;
+  margin: .45rem 0;
+  background: repeating-linear-gradient(to bottom, var(--line) 0 1px, transparent 1px 25%);
+}
+.variation-roll span {
+  position: absolute;
+  transform: translateY(-50%);
+  height: .35rem;
+  min-width: 1px;
+  border-radius: .15rem;
+  background: currentColor;
+  box-shadow: inset -1px 0 var(--bg);
+}

@@ -4,6 +4,13 @@ export const meters = { '2/4': 2, '3/4': 3, '4/4': 4, '6/8': 6 }
 export type AlignmentSettings = { meter: keyof typeof meters, bars_per_line: number }
 export const defaultAlignment: AlignmentSettings = { meter: '4/4', bars_per_line: 1 }
 
+// In 6/8 each slot is an eighth note. Keep accompaniment and rhythm edits
+// on the same tick grid for every time signature.
+export function barGrid(meter: AlignmentSettings['meter'], ticksPerBeat: number) {
+  const unit = meter === '6/8' ? ticksPerBeat / 2 : ticksPerBeat
+  return { unit, length: meters[meter] * unit }
+}
+
 export interface AlignedLine {
   section: number
   line: number

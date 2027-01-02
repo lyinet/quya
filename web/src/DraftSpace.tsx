@@ -19,7 +19,7 @@ import type { GenerationHistoryLanguage } from './generations'
 import './drafts.css'
 import { VersionTree } from './VersionTree'
 import { DraftHistory } from './DraftHistory'
-import { historyUrl, validSnapshot, type HeadAction } from './draftHistory'
+import { historyUrl, validSnapshot, type HeadChange } from './draftHistory'
 import { DraftSources } from './VersionReuse'
 import { draftNavigationLabels, seedDraft } from './reuse'
 import type { DraftSeed, ReuseChoice } from './reuse'
@@ -209,17 +209,25 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
     })
   }
 
-  function changeHead(action: HeadAction, source: number) {
+  function changeHead(change: HeadChange) {
     if (!saved || busy || dirty || deleting || draftRemoved) return
+    const { action, source } = change
     const url = historyUrl(saved.id)
     void history.run(async signal => {
-      const expected = await api<unknown>(url + '/' + source, { signal })
-      if (!validSnapshot(expected, saved.id, source)) throw new TypeError('Invalid draft snapshot')
+      let expected: Snapshot
+      if (change.action === 'merge') {
+        expected = change.expected
+      } else {
+        const snapshot = await api<unknown>(url + '/' + source, { signal })
+        if (!validSnapshot(snapshot, saved.id, source)) throw new TypeError('Invalid draft snapshot')
+        expected = snapshot
+      }
       const revision = saved.revision
+      const merge = change.action === 'merge' ? { ...change.merge, confirmed: true } : undefined
       const result = await api<Draft>(url, {
-        method: 'POST', signal, body: JSON.stringify({ action, source, revision }),
+        method: 'POST', signal, body: JSON.stringify({ action, source, revision, merge }),
       })
-      if (result?.revision !== revision + 1 || result.head_revision !== (action === 'fork' ? revision + 1 : source) ||
+      if (result?.revision !== revision + 1 || result.head_revision !== (action === 'switch' ? source : revision + 1) ||
           result.melody === undefined || result.alignment === undefined ||
           !confirmsSave(saved.id, saved, expected, result)) throw new TypeError('Invalid draft history response')
       return result

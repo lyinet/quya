@@ -2498,9 +2498,9 @@ node --experimental-strip-types --test --test-isolation=none --test-concurrency=
 
 | API / 接口 / 介面 | English | 简体中文 | 繁體中文 |
 | --- | --- | --- | --- |
-| `GET /api/drafts/{id}/history` | Owner only. Nodes are ordered by revision. Each has a nullable `parent_revision` and a `fork` flag. | 仅所有者可读。按修订号排序，节点含可空父修订号和分叉标记。 | 限擁有者讀取。按修訂號排序，節點含可為空值的父修訂號和分支標記。 |
+| `GET /api/drafts/{id}/history` | Owner only. Nodes are ordered by revision. Each has a nullable `parent_revision` and a `fork` flag. Merges also include `merge_revision`. | 仅所有者可读。按修订号排序，节点含可空父修订号和分叉标记。合并节点另含 `merge_revision`。 | 限擁有者讀取。按修訂號排序，節點含可為空值的父修訂號和分支標記。合併節點另含 `merge_revision`。 |
 | `GET /api/drafts/{id}/history/{revision}` | Fetch one immutable snapshot. Compare section types and lines, ordered chords, note pitch and tick ranges, meter and per-line alignment statistics. | 读取不可变快照。比较段落类型及逐行歌词、和弦顺序、音高与起止格位、拍号和逐行对齐统计。 | 讀取不可變快照。比較段落類型與逐行歌詞、和弦順序、音高和起訖格位、拍號及逐行對齊統計。 |
-| `POST /api/drafts/{id}/history` | Send `action` (`fork` or `switch`), latest write `revision` and snapshot number `source`. Fork creates a child. Switch selects an existing snapshot. Save pending edits first. | 先保存修改。提交操作、最新写入修订号与来源快照编号。分叉创建子版本，切换选中已有快照。 | 先儲存修改。送出操作、最新寫入修訂號與來源快照編號。建立分支會產生子版本，切換會選取已有快照。 |
+| `POST /api/drafts/{id}/history` | Save edits first. Send `action`, latest write `revision` and snapshot `source`. Use `fork` for a child, `switch` for an existing snapshot or [`merge`](#s125) for a new snapshot with two sources. | 先保存修改。提交操作、最新写入修订号与来源快照编号。分叉创建子版本，切换选中已有快照，[合并](#s125)从两个来源创建新快照。 | 先儲存修改。送出操作、最新寫入修訂號與來源快照編號。建立分支會產生子版本，切換會選取已有快照，[合併](#s125)從兩個來源建立新快照。 |
 | `revision` / `head_revision` | Switching R2 to R1 advances the write revision to 3 and selects head 1. A changed save produces R4 under R1. For a stale write (409), reopen before retrying. | 从 R2 切回 R1 后，写入修订号为 3，当前快照为 1。保存修改会在 R1 下生成 R4。遇到 409 修订冲突时，重新打开再试。 | 從 R2 切回 R1 後，寫入修訂號為 3，目前快照為 1。儲存修改會在 R1 下產生 R4。遇到 409 修訂衝突時，重新開啟再試。 |
 
 **Synthetic checks from the repository root / 从根目录运行合成验证 / 從根目錄執行合成驗證**
@@ -2509,4 +2509,69 @@ node --experimental-strip-types --test --test-isolation=none --test-concurrency=
 cargo test --locked --offline -j 1 -p quya-server --lib --bin quya-server -- drafts::chords::tests drafts::history::tests draft_history_rejects_invalid_sources draft_routes_require_auth_and_expose_structured_sections --test-threads=1
 cd web
 node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec tests/draftTrackCopy.test.mjs tests/chords.test.mjs tests/ui/chordFit.test.mjs tests/draftTracksSql.test.mjs tests/ui/draftHistory.test.mjs
+~~~
+
+<a id="s125"></a>
+
+### S125 · Merge draft sections / 草稿按段落合并 / 草稿按段落合併
+
+**English** · Apply `0037_draft_merge.sql` after 0036. In **Draft branches**, select two snapshots of the same draft and choose **Merge sections**. The editor pairs sections by position, including repeated verses. A change in type, text or chord order, or a missing section, requires a choice. Pick the empty side to omit the section. **Review merge** shows original and final positions. Only **Confirm merge** sends the request.
+
+**简体中文** · 在 0036 后应用 `0037_draft_merge.sql`。在「草稿分支」选择同一草稿的两个快照，点「按段落合并」。重复的主歌也按位置配对。类型、正文、和弦顺序不同或缺段时，必须选择一侧。选空白侧即略过该段。「预览合并结果」同时显示原段号和新段号。只有点「确认合并」才发送写请求。
+
+**繁體中文** · 在 0036 後套用 `0037_draft_merge.sql`。在「草稿分支」選擇同一草稿的兩個快照，點「按段落合併」。重複的主歌也依位置配對。類型、內文、和弦順序不同或缺段時，必須選擇一側。選空白側即略過該段。「預覽合併結果」同時顯示原段號和新段號。只有點「確認合併」才送出寫入請求。
+
+`POST /api/drafts/{id}/history` · R2 + R3 → R4
+
+~~~json
+{
+  "action": "merge", "revision": 3, "source": 2,
+  "merge": {
+    "right": 3, "choices": ["left", "right", "left", "right"],
+    "tracks": "left", "confirmed": true
+  }
+}
+~~~
+
+**English** · R2 has three sections and R3 has four. Send one entry in `choices` per position of the longer snapshot, up to 32. The example takes sections 1 and 3 from R2 and sections 2 and 4 from R3. `tracks` picks the whole melody and alignment settings together. The server recalculates alignment on the selected lyrics. Under the draft lock it writes R4 with `parent_revision` 2 and `merge_revision` 3 and makes R4 current. Neither source changes. Use the latest write `revision`, which can differ from the current snapshot number.
+
+**简体中文** · R2 有三段，R3 有四段。`choices` 按较长一版的段数逐段填写，最多 32 项。示例从 R2 取第 1、3 段，从 R3 取第 2、4 段。`tracks` 一起选定整曲旋律和对齐设置。服务端按所选歌词重算对齐，在草稿锁内写入 R4 并设为当前版，`parent_revision` 为 2，`merge_revision` 为 3。两份来源不变。`revision` 使用最新写入修订号，可能与当前快照号不同。
+
+**繁體中文** · R2 有三段，R3 有四段。`choices` 依較長版本的段數逐段填寫，最多 32 項。範例從 R2 取第 1、3 段，從 R3 取第 2、4 段。`tracks` 一併選定整首旋律與對齊設定。伺服器依所選歌詞重算對齊，在草稿鎖內寫入 R4 並設為目前版本，`parent_revision` 為 2，`merge_revision` 為 3。兩個來源不變。`revision` 使用最新寫入修訂號，可能與目前快照編號不同。
+
+| HTTP | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| 400 | Check that the sources differ, all choices are present and `confirmed` is true. | 检查来源是否不同、逐段选择是否齐全及确认标记是否为真。 | 檢查來源是否不同、逐段選擇是否齊全及確認標記是否為真。 |
+| 404 | Check that both snapshot numbers exist in this accessible draft. A switch can leave a gap. | 检查两个编号是否属于有权访问的同一草稿，切换会产生编号空缺。 | 檢查兩個編號是否屬於有權存取的同一草稿，切換會產生編號空缺。 |
+| 409 | Reopen the draft and review the choices against the latest revision. | 重新打开草稿，按最新修订重新核对选择。 | 重新開啟草稿，依最新修訂重新核對選擇。 |
+
+<a id="s126"></a>
+
+### S126 · Seeded melody variations / 种子旋律变体 / 種子旋律變體
+
+**English** · Open **Melody variations** beside the piano roll. `melodyVariant` uses the current notes, meter, mode and a decimal seed from 0 to 4294967295. The same inputs give the same result. **Next seed** wraps to 0 after the maximum. Distinct seeds can select the same valid change. A mode with no eligible notes offers no application.
+
+**简体中文** · 在钢琴卷帘旁打开「旋律变体」。`melodyVariant` 接收当前音符、拍号、模式和 0 到 4294967295 的十进制整数种子。相同输入给出相同结果。「下一个种子」超过上限后回到 0。不同种子也可能选中同一变化。没有符合条件的音符时无法应用该模式。
+
+**繁體中文** · 在鋼琴捲簾旁開啟「旋律變體」。`melodyVariant` 接收目前音符、拍號、模式及 0 到 4294967295 的十進位整數種子。相同輸入會得到相同結果。「下一個種子」超過上限後回到 0。不同種子也可能選中相同變化。沒有符合條件的音符時無法套用該模式。
+
+| Mode / 模式 | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `rhythm` | **Rhythm shift** moves an attack and the preceding release together by one or two ticks. If no boundary can move, slide a note only within its original bars. A note filling [0, 12) in 3/4 or 6/8 has no room. Changing the meter stops the rhythm preview. | 「节奏位移」将起音和前一个音的结束位置一起移动一到两格。无可移动边界时，单音仅在原占用小节内移动。3/4 或 6/8 下占满 [0, 12) 的单音没有移动空间。切换拍号会停止节奏预览。 | 「節奏位移」將起音與前一個音的結束位置一起移動一到兩格。無可移動邊界時，單音僅在原佔用小節內移動。3/4 或 6/8 下佔滿 [0, 12) 的單音沒有移動空間。切換拍號會停止節奏預覽。 |
+| `mirror` | **Pitch inversion** reverses each interval around a seeded axis near the middle of the range. Timing stays fixed. | 「音高倒影」在音域中部附近按种子选轴，反转音程方向，保留时间。 | 「音高倒影」在音域中部附近依種子選軸，反轉音程方向，保留時間。 |
+| `ornament` | **Add grace notes** takes the first tick of a note lasting at least three ticks and shifts it by one or two semitones. | 「添加装饰音」取至少三格长的音符的第一格，升降一到两个半音。 | 「加入裝飾音」取至少三格長的音符的第一格，升降一到兩個半音。 |
+| `simplify` | **Remove grace notes** joins a one-tick approach to the next note when they touch, differ by one or two semitones and the next note lasts at least two ticks. | 「精简装饰音」将一格短音并入紧随其后的音符，要求两音相距一到两个半音，后音至少两格。 | 「精簡裝飾音」將一格短音併入緊接的下一音，要求兩音相距一到兩個半音，後音至少兩格。 |
+
+**English** · The monophonic track allows 512 notes, MIDI 0–127 and tick ranges within [0, 4096). **Play variation** uses local Web Audio at 120 BPM, four ticks per beat. Both previews start at the earlier first onset. **Apply variation** updates only the melody. **Undo variation** restores one previous track while keeping later lyric and chord edits. Save to persist the notes. Manual note edits, switching snapshots or reopening clear the undo history.
+
+**简体中文** · 单声部轨道最多 512 个音符，MIDI 0–127，格位区间为 [0, 4096)。「试听变体」使用本地 Web Audio，每分钟 120 拍，每拍四格。两次试听都从两轨中较早的首次起音开始。「应用变体」只更新旋律。「撤销变体」每次恢复一版音轨，保留后来修改的歌词和和弦。保存草稿可保留音符。手改音符、切换快照或重开草稿会清空撤销记录。
+
+**繁體中文** · 單聲部音軌最多 512 個音符，MIDI 0–127，格位區間為 [0, 4096)。「試聽變體」使用本機 Web Audio，每分鐘 120 拍，每拍四格。兩次試聽都從兩軌中較早的首次起音開始。「套用變體」只更新旋律。「復原變體」每次還原一版音軌，保留後來修改的歌詞與和弦。儲存草稿可保留音符。手動修改音符、切換快照或重新開啟草稿會清空復原記錄。
+
+**Targeted checks from the repository root / 从根目录运行定向验证 / 從根目錄執行定向驗證**
+
+~~~sh
+cargo test --locked --offline -j 1 -p quya-server --lib --bin quya-server -- drafts::history::merge::tests draft_history_rejects_invalid_sources draft_routes_require_auth_and_expose_structured_sections --test-threads=1
+cd web
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec --test-name-pattern='^(draft merge|melody varia|melody preview|rhythm fallback|draft track controls|the README links)' tests/draftTrackCopy.test.mjs tests/draftTracksSql.test.mjs tests/ui/draftHistory.test.mjs tests/ui/melodyVariants.test.mjs
 ~~~

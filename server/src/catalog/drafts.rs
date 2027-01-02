@@ -134,7 +134,7 @@ pub(super) async fn snapshot(
     Ok(Json(repo.draft_snapshot(draft, revision).await?))
 }
 
-/// Fork a snapshot or select it as current. 分叉或切换当前版。分支或切換目前版本。
+/// Fork, switch or merge by section. 分叉、切换或按段落合并。分支、切換或按段落合併。
 #[utoipa::path(post, path = "/drafts/{id}/history", params(("id" = Uuid, Path)),
     request_body = ChangeHead, responses((status = 200, body = Draft),
         (status = 400, body = ErrorResponse), (status = 401, body = ErrorResponse),

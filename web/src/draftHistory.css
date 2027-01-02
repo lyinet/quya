@@ -28,3 +28,25 @@
 }
 .draft-differences th:first-child { width: 24%; }
 .draft-differences td:last-child { background: var(--tint); }
+.draft-merge { min-width: 0; }
+.merge-list { max-height: 34rem; overflow: auto; margin-bottom: 1rem; }
+.merge-row { min-width: 0; border: 0; margin: 0 0 1rem; padding: 0; }
+.merge-row legend { padding: .5rem 0; }
+.merge-row legend b { color: var(--focus-ink); }
+.merge-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .6rem; }
+.merge-card {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  min-width: 0;
+  gap: .45rem;
+  padding: .8rem;
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+  overflow-wrap: anywhere;
+}
+.merge-card[data-picked=true] { border-color: var(--focus-ink); background: var(--tint); }
+.merge-card p { margin: 0; white-space: pre-wrap; }
+.merge-card details { font-size: .88rem; }
+.merge-card summary { cursor: pointer; }
+.merge-list > .merge-card + .merge-card { margin-top: .5rem; }

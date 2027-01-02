@@ -1,4 +1,4 @@
-import { meters, type AlignmentSettings } from './alignment'
+import { barGrid, type AlignmentSettings } from './alignment'
 import { chordTones, sameHarmony, transposeChord, validChords, type Section } from './drafts'
 import { ticksPerBeat, type MelodyNote } from './melody'
 
@@ -28,8 +28,7 @@ function cost(hits: Hit[], tones: Set<number>, shift = 0) {
 export function chordFit(sections: Section[], notes: MelodyNote[], meter: AlignmentSettings['meter']) {
   if (sections.some(s => !validChords(s.chords ?? []))) return null
   const slots = sections.flatMap((s, section) => (s.chords ?? []).map((chord, index) => ({ section, index, chord })))
-  const unit = meter === '6/8' ? ticksPerBeat / 2 : ticksPerBeat
-  const length = meters[meter] * unit
+  const { unit, length } = barGrid(meter, ticksPerBeat)
   const count = Math.max(slots.length, Math.ceil((notes.at(-1)?.end ?? 0) / length))
   const bars: FitBar[] = []
   const totals = shifts.map(() => 0)

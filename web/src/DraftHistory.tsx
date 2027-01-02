@@ -3,8 +3,9 @@ import type { AlignedLine } from './alignment'
 import { kinds, type Draft } from './drafts'
 import {
   branchRows, compareDrafts, historyUrl, validNodes, validSnapshot,
-  type DraftNode, type DraftSnapshot, type HeadAction,
+  type DraftNode, type DraftSnapshot, type HeadChange,
 } from './draftHistory'
+import { DraftMerge } from './DraftMerge'
 import { draftHistoryCopy } from './draftHistoryCopy'
 import {
   generationHistoryCopy, generationHistoryLanguages, generationLanguage, type GenerationHistoryLanguage,
@@ -21,7 +22,7 @@ type Props = {
   dirty: boolean
   busy: boolean
   error?: 'stale' | 'unconfirmed'
-  change: (action: HeadAction, source: number) => void
+  change: (change: HeadChange) => void
 }
 
 function Changes({ a, b, lang }: { a: DraftSnapshot, b: DraftSnapshot, lang: Language }) {
@@ -80,13 +81,14 @@ function Branches({ nodes, lang, api, draft, busy, dirty, change }: Props & { no
   const rows = useMemo(() => branchRows(nodes), [nodes])
   const [left, setLeft] = useState(nodes.find(n => n.revision !== head)?.revision ?? head)
   const [right, setRight] = useState(head)
-  const [pair, setPair] = useState<[number, number]>()
+  const [mode, setMode] = useState<'compare' | 'merge'>()
   if (!nodes.some(n => n.revision === head) || nodes.at(-1)!.revision > draft.revision) {
     return <p role="alert">{c.stale}</p>
   }
   function picker(label: string, value: number, select: (v: number) => void) {
     return <label>{label}
-      <select aria-label={label} value={value} onChange={e => { select(Number(e.target.value)); setPair(undefined) }}>
+      <select aria-label={label} value={value} disabled={busy}
+        onChange={e => { select(Number(e.target.value)); setMode(undefined) }}>
         {nodes.map(n => <option key={n.revision} value={n.revision}>R{n.revision}</option>)}
       </select>
     </label>
@@ -100,12 +102,13 @@ function Branches({ nodes, lang, api, draft, busy, dirty, change }: Props & { no
             <strong>{n === branch && depth > 0 ? '↳ ' : ''}R{n}</strong>
             {n === head && <b>{c.current}</b>}
             <span>{c.branch} R{branch}</span>
-            {node.parent_revision && <span>{c.parent} R{node.parent_revision}</span>}
+            {node.parent_revision && <span>{node.merge_revision ? c.mergedFrom : c.parent} R{node.parent_revision}
+              {node.merge_revision && ' + R' + node.merge_revision}</span>}
           </div>
           <div>
             {(['fork', 'switch'] as const).map(action =>
               <button key={action} type="button" disabled={dirty || busy || (action === 'switch' && head === n)}
-                aria-label={c[action] + ' R' + n} onClick={() => change(action, n)}>{c[action]} R{n}</button>)}
+                aria-label={c[action] + ' R' + n} onClick={() => change({ action, source: n })}>{c[action]} R{n}</button>)}
           </div>
         </li>
       })}
@@ -113,12 +116,15 @@ function Branches({ nodes, lang, api, draft, busy, dirty, change }: Props & { no
     {nodes.length > 1 && <div className="history-tools">
       {picker(c.pickA, left, setLeft)}
       {picker(c.pickB, right, setRight)}
-      <button type="button" className="secondary-button" disabled={left === right}
-        onClick={() => setPair([left, right])}>{c.compare}</button>
+      {(['compare', 'merge'] as const).map(value =>
+        <button key={value} type="button" className="secondary-button" disabled={busy || left === right}
+          aria-pressed={mode === value} onClick={() => setMode(value)}>{c[value]}</button>)}
     </div>}
-    {pair && <Snapshot key={pair.join('-')} api={api} lang={lang} id={draft.id} revision={pair[0]}>
-      {a => <Snapshot api={api} lang={lang} id={draft.id} revision={pair[1]}>
-        {b => <Changes a={a} b={b} lang={lang} />}
+    {mode && <Snapshot key={left + '-' + right} api={api} lang={lang} id={draft.id} revision={left}>
+      {a => <Snapshot api={api} lang={lang} id={draft.id} revision={right}>
+        {b => mode === 'compare' ? <Changes a={a} b={b} lang={lang} />
+          : <DraftMerge a={a} b={b} lang={lang} dirty={dirty} busy={busy} change={change}
+            cancel={() => setMode(undefined)} />}
       </Snapshot>}
     </Snapshot>}
   </>
@@ -133,7 +139,8 @@ export function DraftHistory(props: Props) {
   const [open, setOpen] = useState(false)
   return <section className="draft-target draft-history" lang={lang} aria-label={c.title}>
     <div className="history-tools">
-      <button type="button" className="secondary-button" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button type="button" className="secondary-button" aria-expanded={open} disabled={props.busy}
+        onClick={() => setOpen(!open)}>
         {c.title}
       </button>
       <strong role="status">{c.current} · R{draft.head_revision ?? draft.revision}</strong>

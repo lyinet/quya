@@ -1,10 +1,16 @@
-import { meters, type AlignedLine, type LyricAlignment } from './alignment'
+import { alignSections, meters, type AlignedLine, type LyricAlignment } from './alignment'
 import { validSections, type Section } from './drafts'
 import { diffItems, sideBySide } from './lyricDiff'
-import { validMelody, type MelodyNote } from './melody'
+import { sameMelody, validMelody, type MelodyNote } from './melody'
 
-export type DraftNode = { revision: number, parent_revision: number | null, fork: boolean }
-export type HeadAction = 'fork' | 'switch'
+export type DraftNode = { revision: number, parent_revision: number | null, merge_revision?: number, fork: boolean }
+export type Side = 'left' | 'right'
+export type HeadChange = { action: 'fork' | 'switch', source: number } | {
+  action: 'merge'
+  source: number
+  merge: { right: number, choices: Side[], tracks: Side }
+  expected: Pick<DraftSnapshot, 'sections' | 'melody' | 'alignment'>
+}
 export type DraftSnapshot = {
   draft_id: string
   revision: number
@@ -22,9 +28,45 @@ export function validNodes(value: unknown): value is DraftNode[] {
     if (!node || !Number.isSafeInteger(node.revision) || node.revision < 1 ||
         typeof node.fork !== 'boolean' || (i && node.revision <= value[i - 1].revision)) return false
     if (i ? !seen.has(node.parent_revision) : node.parent_revision !== null || node.fork) return false
+    if (node.merge_revision !== undefined &&
+        (!node.fork || !seen.has(node.merge_revision) || node.merge_revision === node.parent_revision)) return false
     seen.add(node.revision)
     return true
   })
+}
+
+// Use the same positions as compareDrafts. An absent side means "omit",
+// so either keeping or dropping a one-sided section requires a decision.
+export function mergeRows(a: DraftSnapshot, b: DraftSnapshot) {
+  const sections = Array.from({ length: Math.max(a.sections.length, b.sections.length) }, (_, i) => {
+    const left = a.sections[i]
+    const right = b.sections[i]
+    const conflict = !left || !right || left.kind !== right.kind || left.text !== right.text ||
+      (left.chords ?? []).join() !== (right.chords ?? []).join()
+    return { left, right, conflict }
+  })
+  const x = a.alignment?.settings
+  const y = b.alignment?.settings
+  const tracksDiffer = !sameMelody(a.melody, b.melody) || x?.meter !== y?.meter ||
+    x?.bars_per_line !== y?.bars_per_line
+  return { sections, tracksDiffer }
+}
+
+export function mergePreview(a: DraftSnapshot, b: DraftSnapshot, choices: (Side | null)[], tracks: Side | null) {
+  if (a.draft_id !== b.draft_id || a.revision === b.revision || !tracks ||
+      choices.length !== Math.max(a.sections.length, b.sections.length) ||
+      !choices.every((side): side is Side => side === 'left' || side === 'right')) return null
+  const sources = { left: a, right: b }
+  const sections: Section[] = []
+  const positions = choices.map((side, i) => {
+    const section = sources[side].sections[i]
+    return section ? sections.push(section) : null
+  })
+  const { melody, alignment } = sources[tracks]
+  return {
+    positions, action: 'merge' as const, source: a.revision, merge: { right: b.revision, choices, tracks },
+    expected: { sections, melody, alignment: alignment && alignSections(sections, alignment.settings) },
+  }
 }
 
 // Visit continuations before forks, even when the user checked out an old

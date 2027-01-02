@@ -83,9 +83,39 @@ async fn draft_history_rejects_invalid_sources_before_database_access() {
             Err(DraftError::Invalid)
         ));
     }
+    let plan = json!({"right":2,"choices":["left"],"tracks":"right","confirmed":true});
+    for (action, field, value) in [
+        ("merge", "right", json!(1)),
+        ("merge", "right", json!(0)),
+        ("merge", "right", json!(3)),
+        ("merge", "choices", json!([])),
+        ("merge", "choices", json!(vec!["left"; 33])),
+        ("merge", "confirmed", json!(false)),
+        ("fork", "confirmed", json!(true)),
+        ("switch", "confirmed", json!(true)),
+    ] {
+        let mut invalid = plan.clone();
+        invalid[field] = value;
+        let change = serde_json::from_value(json!({
+            "action":action,"revision":2,"source":1,"merge":invalid
+        }))
+        .unwrap();
+        assert!(matches!(
+            repo.change_head(Uuid::new_v4(), change).await,
+            Err(DraftError::Invalid)
+        ));
+    }
     for bad in [
         json!({"revision":1,"source":1,"action":"delete"}),
         json!({"revision":1,"source":1,"action":"switch","sections":[]}),
+        json!({"revision":2,"source":1,"action":"merge","merge":null}),
+        json!({"revision":2,"source":1,"action":"merge","merge":{
+            "right":2,"choices":["both"],"tracks":"left","confirmed":true
+        }}),
+        json!({"revision":2,"source":1,"action":"merge","merge":{
+            "right":2,"choices":["left"],"tracks":"right"
+        }}),
+        json!({"revision":2,"source":1,"action":"merge","merge":plan,"sections":[]}),
     ] {
         assert!(serde_json::from_value::<ChangeHead>(bad).is_err());
     }
@@ -108,7 +138,8 @@ async fn draft_history_fork_switch_and_save_keep_all_snapshots() {
         body["alignment"] = json!({"meter":"3/4","bars_per_line":1});
         let first = save(&app, &auth, &path, &body, S::OK).await;
         assert_eq!(first["head_revision"], 1);
-        let edit = json!({"revision":1,"sections":[{"kind":"verse","text":"New"}],
+        let edit = json!({"revision":1,"sections":[{"kind":"verse","text":"New"},
+            {"kind":"chorus","text":"合成","chords":["G"]}],
             "melody":[],"alignment":null});
         let second = save(&app, &auth, &path, &edit, S::OK).await;
         assert_eq!(save(&app, &auth, &path, &edit, S::OK).await, second);
@@ -144,7 +175,42 @@ async fn draft_history_fork_switch_and_save_keep_all_snapshots() {
                 {"revision":5,"parent_revision":1,"fork":false}
             ])
         );
-        for (n, expected) in [(1, first), (2, second), (3, third), (5, fifth)] {
+        let merge = json!({"action":"merge","revision":5,"source":2,"merge":{
+            "right":3,"choices":["right","left"],"tracks":"right","confirmed":true
+        }});
+        request(&app, &guest, &history, Some(merge.clone()), S::NOT_FOUND).await;
+        let mut invalid = merge.clone();
+        invalid["merge"]["right"] = json!(4);
+        request(&app, &auth, &history, Some(invalid), S::NOT_FOUND).await;
+        let mut invalid = merge.clone();
+        invalid["merge"]["choices"] = json!(["right"]);
+        request(&app, &auth, &history, Some(invalid), S::BAD_REQUEST).await;
+        let sixth = request(&app, &auth, &history, Some(merge.clone()), S::OK).await;
+        assert_eq!(sixth["head_revision"], 6);
+        assert_eq!(
+            sixth["sections"],
+            json!([third["sections"][0], second["sections"][1]])
+        );
+        assert_eq!(sixth["melody"], third["melody"]);
+        assert_eq!(
+            sixth["alignment"]["settings"],
+            third["alignment"]["settings"]
+        );
+        assert_eq!(
+            sixth["alignment"]["lines"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["section"],
+            2
+        );
+        request(&app, &auth, &history, Some(merge), S::CONFLICT).await;
+        let nodes = request(&app, &auth, &history, None, S::OK).await;
+        assert_eq!(
+            nodes[4],
+            json!({"revision":6,"parent_revision":2,"merge_revision":3,"fork":true})
+        );
+        for (n, expected) in [(1, first), (2, second), (3, third), (5, fifth), (6, sixth)] {
             let item = request(&app, &auth, &format!("{history}/{n}"), None, S::OK).await;
             for key in ["sections", "melody", "alignment"] {
                 assert_eq!(item[key], expected[key]);
@@ -488,13 +554,24 @@ fn draft_routes_require_auth_and_expose_structured_sections() {
         "#/components/schemas/RestoreLyrics"
     );
     let schemas = &doc["components"]["schemas"];
-    assert_eq!(schemas["HistoryAction"]["enum"], json!(["fork", "switch"]));
+    assert_eq!(
+        schemas["MergePlan"]["properties"]["choices"]["maxItems"],
+        32
+    );
+    assert_eq!(
+        schemas["HistoryAction"]["enum"],
+        json!(["fork", "switch", "merge"])
+    );
+    assert!(schemas["DraftNode"]["properties"]["merge_revision"].is_object());
     assert!(schemas["Draft"]["properties"]["head_revision"].is_object());
     assert_eq!(
         schemas["AlignmentSettings"]["properties"]["bars_per_line"]["maximum"],
         4
     );
-    assert_eq!(schemas["Meter"]["enum"], json!(["2/4", "3/4", "4/4", "6/8"]));
+    assert_eq!(
+        schemas["Meter"]["enum"],
+        json!(["2/4", "3/4", "4/4", "6/8"])
+    );
     assert!(schemas["LyricAlignment"]["properties"]["lines"].is_object());
     for name in ["SaveDraft", "Draft"] {
         assert_eq!(schemas[name]["properties"]["melody"]["maxItems"], 512);
@@ -581,9 +658,21 @@ async fn restore_lyrics_creates_a_new_child_and_keeps_old_versions_unchanged() {
         assert_eq!(restored["parent_version_id"], parent_id.to_string());
         assert!(restored["generation_job_id"].is_null());
         let restored_id: Uuid = restored["id"].as_str().unwrap().parse().unwrap();
-        assert_eq!(repo.lyrics(restored_id).await.unwrap().sections, source_lyrics);
-        assert_eq!(repo.lyrics(source.id).await.unwrap().sections, source_lyrics);
-        assert_eq!(repo.versions(song_id, quya_server::repository::Page::new(100, 0).unwrap()).await.unwrap().len(), 3);
+        assert_eq!(
+            repo.lyrics(restored_id).await.unwrap().sections,
+            source_lyrics
+        );
+        assert_eq!(
+            repo.lyrics(source.id).await.unwrap().sections,
+            source_lyrics
+        );
+        assert_eq!(
+            repo.versions(song_id, quya_server::repository::Page::new(100, 0).unwrap())
+                .await
+                .unwrap()
+                .len(),
+            3
+        );
         request_with_method(
             &app,
             &auth,

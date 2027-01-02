@@ -26,7 +26,13 @@ function fixture(t) {
   db.exec(read('migrations/0034_draft_melody.sql').replaceAll('::jsonb', '')
     .replaceAll('jsonb_typeof', 'json_type').replaceAll('jsonb_array_length', 'json_array_length'))
   db.exec(read('migrations/0035_draft_alignment.sql').replaceAll('jsonb_typeof', 'json_type'))
-  db.exec(read('migrations/0036_draft_history.sql'))
+  // SQLite cannot add a composite foreign key with ALTER TABLE. Apply both
+  // clauses of 0037 at table creation and exercise the same checks and FK.
+  const merge = read('migrations/0037_draft_merge.sql')
+  const [, column, key] = merge.match(/ADD COLUMN ([^;]+);\s+ALTER TABLE draft_snapshots ADD ([^;]+);/)
+  db.exec(read('migrations/0036_draft_history.sql')
+    .replace('sections JSONB', column + ', sections JSONB')
+    .replace('PRIMARY KEY (draft_id, revision)', key + ', PRIMARY KEY (draft_id, revision)'))
   const statement = prefix => {
     const start = sql.indexOf('"' + prefix)
     assert.notEqual(start, -1)
@@ -66,7 +72,7 @@ test('draft SQL migrates legacy rows, writes a melody, reopens by owner and clea
   assert.equal(readDraft().revision, 3)
 })
 
-test('draft history SQL backfills once, isolates owners, forks, checks out and keeps both paths', t => {
+function historyFixture(t) {
   const { db, readDraft, create, edit } = fixture(t)
   const history = read('src/drafts/history.rs')
   const query = prefix => {
@@ -80,10 +86,45 @@ test('draft history SQL backfills once, isolates owners, forks, checks out and k
   const update = query('UPDATE lyrics SET head_revision')
   const byOwner = { $1: 'owner', $2: 'draft' }
   const snapshot = n => lookup.get({ ...byOwner, $3: n })
-  const save = (parent, fork = 0) => record.get({ $1: 'draft', $2: parent, $3: fork })
+  const save = (parent, fork = 0, right = null) =>
+    record.get({ $1: 'draft', $2: parent, $3: fork, $4: right })
   const apply = (revision, target, row) => update.get({
     $1: 'draft', $2: target, $3: row.sections, $4: row.melody, $5: row.alignment, $6: revision,
   })
+  return { db, readDraft, create, edit, lookup, list, byOwner, snapshot, save, apply }
+}
+
+test('draft merge SQL records both parents, keeps both branches and rejects missing or invalid parents', t => {
+  const { db, readDraft, create, list, byOwner, snapshot, save, apply } = historyFixture(t)
+  const row = (text, chords) => JSON.stringify([
+    { kind: 'verse', text, chords }, { kind: 'chorus', text: text + ' tail', chords },
+  ])
+  create([])
+  save(null)
+  apply(1, 2, { ...snapshot(1), sections: row('Left', ['F']) })
+  save(1)
+  apply(2, 3, { ...snapshot(1), sections: row('Right', ['C']) })
+  save(1, 1)
+  const left = snapshot(2)
+  const right = snapshot(3)
+  apply(3, 1, snapshot(1))
+  const sections = JSON.stringify([JSON.parse(left.sections)[0], JSON.parse(right.sections)[1]])
+  assert.equal(apply(3, 4, left), undefined)
+  apply(4, 5, { ...right, sections })
+  assert.throws(() => save(2, 1, 4), /FOREIGN KEY/)
+  for (const args of [[2, 1, 2], [2, 0, 3], [2, 1, 5]]) assert.throws(() => save(...args), /CHECK/)
+  save(2, 1, 3)
+  assert.equal(readDraft().head_revision, 5)
+  assert.equal(snapshot(5).sections, sections)
+  assert.deepEqual({ ...list.all(byOwner).at(-1) }, { revision: 5, parent_revision: 2, merge_revision: 3, fork: 1 })
+  assert.deepEqual(snapshot(2), left)
+  assert.deepEqual(snapshot(3), right)
+  db.exec("DELETE FROM lyrics WHERE draft_id='draft'")
+  assert.deepEqual(list.all(byOwner), [])
+})
+
+test('draft history SQL backfills once, isolates owners, forks, checks out and keeps both paths', t => {
+  const { db, readDraft, create, edit, lookup, list, byOwner, snapshot, save, apply } = historyFixture(t)
   assert.equal(readDraft('legacy').head_revision, 6)
   assert.deepEqual(list.all({ ...byOwner, $2: 'legacy' }).map(n => n.revision), [6])
   const melody = [{ pitch: 63, start: 1, end: 12 }]

@@ -1,11 +1,13 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'
+import type { AlignmentSettings } from './alignment'
 import type { GenerationHistoryLanguage } from './generations'
 import {
   dragNote, insertNote, noteLimit, pitchName, quantizeMelody, sameMelody, ticksPerBeat, trackEnd, transposeMelody,
 } from './melody'
 import type { DragPart, MelodyNote } from './melody'
 import { pianoRollCopy } from './pianoRollCopy'
+import { MelodyVariantPanel } from './MelodyVariantPanel'
 import './pianoRoll.css'
 
 const step = 36
@@ -14,7 +16,8 @@ const pitches = Array.from({ length: 128 }, (_, i) => 127 - i)
 type Gesture = {
   id: number, index: number, x: number, y: number, part: DragPart, original: MelodyNote[]
 }
-type RollProps = {
+export type RollProps = {
+  meter: AlignmentSettings['meter']
   lang: GenerationHistoryLanguage, notes: MelodyNote[], change: (notes: MelodyNote[]) => void, disabled: boolean
 }
 
@@ -173,11 +176,19 @@ function Grid({ lang, notes, change, disabled }: RollProps) {
 
 export function PianoRoll(props: RollProps) {
   const [open, setOpen] = useState(false)
-  return <div className="piano-roll">
-    <button type="button" className="secondary-button" aria-expanded={open} onClick={() => setOpen(!open)}>
-      {pianoRollCopy[props.lang].title}
-    </button>
-    <small>{props.notes.length} / {noteLimit}</small>
-    {open && <Grid {...props} />}
-  </div>
+  const [gridVersion, setGridVersion] = useState(0)
+  return <>
+    <div className="piano-roll">
+      <button type="button" className="secondary-button" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {pianoRollCopy[props.lang].title}
+      </button>
+      <small>{props.notes.length} / {noteLimit}</small>
+      {open && <Grid key={gridVersion} {...props} />}
+    </div>
+    <MelodyVariantPanel {...props} change={next => {
+      // Replacement may remove the selected note or move the whole pitch range.
+      setGridVersion(version => version + 1)
+      props.change(next)
+    }} />
+  </>
 }

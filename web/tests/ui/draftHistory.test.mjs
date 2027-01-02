@@ -7,7 +7,7 @@ import { draftHistoryCopy } from '../../src/draftHistoryCopy.ts'
 import { chordFitCopy } from '../../src/chordFitCopy.ts'
 
 const require = createRequire(import.meta.url)
-const { branchRows, compareDrafts, validNodes, validSnapshot } = require('../../src/draftHistory.ts')
+const { branchRows, compareDrafts, mergePreview, mergeRows, validNodes, validSnapshot } = require('../../src/draftHistory.ts')
 const first = {
   draft_id: 'draft', revision: 1,
   sections: [{ kind: 'verse', text: '星光\n山', chords: ['C', 'G'] }],
@@ -81,9 +81,8 @@ test('draft branches and chord fit ship matching English, Simplified and Traditi
   }
 })
 
-function fixture(t) {
+function fixture(t, snapshots = [first, second, third]) {
   const view = mount(t)
-  const snapshots = [first, second, third]
   const nodes = tree.slice()
   const root = '/api/drafts/draft'
   const log = []
@@ -93,7 +92,7 @@ function fixture(t) {
     song_title: 'Synthetic', project_name: 'Test', generation_id: null, reuse: null,
     session_id: 'session', direction: { title: 'Fixture', genre: 'folk' },
   }
-  let saved = { ...base, ...third, head_revision: 3 }
+  let saved = { ...base, ...snapshots[2], head_revision: 3 }
   async function api(path, { method, body } = {}) {
     if (path === root + '/history' && !method) return nodes.slice()
     if (path.startsWith(root + '/history/')) {
@@ -105,13 +104,21 @@ function fixture(t) {
       log.push(data)
       const { action, source, revision } = data
       assert.equal(revision, saved.revision)
-      const item = snapshots.find(s => s.revision === source)
-      const fork = action === 'fork'
+      let item = snapshots.find(s => s.revision === source)
+      if (action === 'merge') {
+        const { right, choices, tracks, confirmed } = data.merge
+        assert.equal(confirmed, true)
+        const sources = { left: item, right: snapshots.find(s => s.revision === right) }
+        const sections = choices.map((side, i) => sources[side].sections[i]).filter(Boolean)
+        const { melody, alignment } = sources[tracks]
+        item = { draft_id: 'draft', sections, melody, alignment: alignment && alignSections(sections, alignment.settings) }
+      }
+      const fork = action !== 'switch'
       const next = { ...base, ...item, revision: revision + 1, head_revision: fork ? revision + 1 : source }
       if (state.respond) return state.respond(next)
       if (fork) {
         snapshots.push({ ...item, revision: revision + 1 })
-        nodes.push(node(revision + 1, source, true))
+        nodes.push({ ...node(revision + 1, source, true), ...(data.merge && { merge_revision: data.merge.right }) })
       }
       saved = next
       return saved
@@ -145,6 +152,175 @@ function fixture(t) {
   const table = label => view.container.findAll('TABLE').find(el => el.getAttribute('aria-label') === label)
   return { ...view, choose, text, save, edit, snapshots, nodes, state, log, render, table, close: () => view.render(null) }
 }
+
+function mergePair() {
+  const common = { kind: 'verse', text: 'Same opening' }
+  const left = { ...second, sections: [
+    common, { kind: 'verse', text: 'Left line', chords: ['F', 'G'] },
+    { kind: 'chorus', text: 'Shared words', chords: ['C'] },
+  ] }
+  left.alignment = alignSections(left.sections, second.alignment.settings)
+  const right = { ...third, sections: [
+    { ...common, chords: [] }, { kind: 'bridge', text: 'Right line', chords: ['Dm'] },
+    { kind: 'chorus', text: 'Shared words', chords: ['G'] }, { kind: 'outro', text: '尾声' },
+  ] }
+  return [left, right]
+}
+
+test('draft merge pairs by position, handles missing sections, chords and settings, and checks both parents', () => {
+  const [a, b] = mergePair()
+  assert.deepEqual(mergeRows(a, b).sections.map(row => row.conflict), [false, true, true, true])
+  const typeOnly = { ...a, sections: [{ ...a.sections[0], kind: 'chorus' }, ...a.sections.slice(1)] }
+  assert.ok(mergeRows(a, typeOnly).sections[0].conflict)
+  assert.equal(mergeRows(a, typeOnly).tracksDiffer, false)
+  assert.equal(mergeRows(a, { ...a, alignment: null }).tracksDiffer, true)
+  assert.equal(mergeRows(a, { ...a, melody: [] }).tracksDiffer, true)
+  const choices = ['left', 'right', 'left', 'left']
+  const result = mergePreview(a, b, choices, 'right')
+  assert.deepEqual(result.expected, { sections: [a.sections[0], b.sections[1], a.sections[2]], melody: [], alignment: null })
+  assert.deepEqual(mergePreview(b, a, choices, 'left').expected.sections.at(-1), b.sections[3])
+  assert.equal(mergePreview(a, b, choices, null), null)
+  assert.equal(mergePreview(a, b, ['left', null, 'right', 'left'], 'left'), null)
+  assert.equal(mergePreview(a, b, choices.slice(1), 'left'), null)
+  assert.equal(mergePreview(a, a, choices.slice(1), 'left'), null)
+  assert.equal(mergePreview(a, { ...b, draft_id: 'other' }, choices, 'left'), null)
+  const merged = { ...node(4, 2, true), merge_revision: 3 }
+  assert.ok(validNodes([...tree, merged]))
+  for (const bad of [{ fork: false }, { merge_revision: 2 }, { merge_revision: 4 }, { merge_revision: 9 }]) {
+    assert.equal(validNodes([...tree, { ...merged, ...bad }]), false)
+  }
+})
+
+test('draft merge reviews conflicts, confirms one new snapshot and reopens both original branches', async t => {
+  const [left, right] = mergePair()
+  const original = structuredClone([first, left, right])
+  const { render, click, button, choose, close, nodes, snapshots, log, container } = fixture(t, [first, left, right])
+  await render()
+  await click('Draft branches')
+  await choose('First version', 2)
+  await click('Merge sections')
+  assert.equal(container.findAll('LEGEND').filter(el => el.textContent.includes('Conflict')).length, 4)
+  assert.match(container.textContent, /Choices left · 4/)
+  assert.match(container.textContent, /No section here/)
+  assert.equal(button('Section 1 · Left · R2').getAttribute('aria-pressed'), 'true')
+  assert.notEqual(button('Review merge').getAttribute('disabled'), null)
+  await click('Section 2 · Right · R3')
+  await click('Section 3 · Left · R2')
+  await click('Section 4 · Left · R2')
+  assert.notEqual(button('Review merge').getAttribute('disabled'), null)
+  await click('Melody and alignment · Left · R2')
+  await click('Review merge')
+  const review = () => container.findAll('SECTION').find(el => el.getAttribute('aria-label') === 'Merge sections').textContent
+  assert.match(review(), /Right line/)
+  assert.doesNotMatch(review(), /Left line|尾声/)
+  await click('Edit choices')
+  await click('Section 4 · Right · R3')
+  await click('Review merge')
+  assert.match(review(), /尾声/)
+  assert.match(review(), /Both sources stay unchanged/)
+  assert.deepEqual(log, [])
+  await click('Confirm merge')
+  assert.deepEqual(log, [{ action: 'merge', source: 2, revision: 3, merge: {
+    right: 3, choices: ['left', 'right', 'left', 'right'], tracks: 'left', confirmed: true,
+  } }])
+  const sections = [left.sections[0], right.sections[1], left.sections[2], right.sections[3]]
+  assert.deepEqual(snapshots[3], { draft_id: 'draft', revision: 4, sections, melody: left.melody,
+    alignment: alignSections(sections, left.alignment.settings) })
+  assert.deepEqual(snapshots.slice(0, 3), original)
+  assert.deepEqual(nodes, [...tree, { ...node(4, 2, true), merge_revision: 3 }])
+  assert.match(container.textContent, /Current · R4/)
+  assert.match(container.textContent, /Merged from R2 \+ R3/)
+  await close()
+  await render()
+  await click('Draft branches')
+  const lyrics = () => container.findAll('TEXTAREA').map(el => el.value ?? el.defaultValue)
+  assert.deepEqual(lyrics(), sections.map(s => s.text))
+  for (const item of [left, right, snapshots[3]]) {
+    await click('Set as current R' + item.revision)
+    assert.deepEqual(lyrics(), item.sections.map(s => s.text))
+  }
+  assert.deepEqual(snapshots.slice(0, 3), original)
+  assert.equal(snapshots.length, 4)
+})
+
+test('draft merge renumbers kept sections after an omission and locks confirmation while posting', async t => {
+  const [, right] = mergePair()
+  const left = { ...right, revision: 2, sections: right.sections.slice(0, 1) }
+  const { render, choose, click, button, container, state, log } = fixture(t, [first, left, right])
+  await render()
+  await click('Draft branches')
+  await choose('First version', 2)
+  await click('Merge sections')
+  await click('Section 2 · Left · R2')
+  await click('Section 3 · Right · R3')
+  await click('Section 4 · Right · R3')
+  await click('Review merge')
+  const review = container.findAll('SECTION').find(el => el.getAttribute('aria-label') === 'Merge sections')
+  assert.match(review.textContent, /Source section 2 · Omitted/)
+  assert.match(review.textContent, /Section 2 · Right · R3 · Source section 3/)
+  assert.match(review.textContent, /Section 3 · Right · R3 · Source section 4/)
+  let finish
+  state.respond = () => new Promise(resolve => { finish = resolve })
+  await click('Confirm merge')
+  for (const label of ['Confirm merge', 'Edit choices', 'Cancel merge']) {
+    assert.notEqual(button(label).getAttribute('disabled'), null, label)
+  }
+  await act(async () => finish(null))
+  assert.equal(log.length, 1)
+  assert.equal(button('Edit choices').getAttribute('disabled'), null)
+})
+
+test('draft merge localizes, cancels, resets changed sources and blocks unsaved edits', async t => {
+  const { render, click, choose, button, container, edit, log } = fixture(t)
+  await render()
+  await click('Draft branches')
+  await choose('First version', 3)
+  assert.notEqual(button('Merge sections').getAttribute('disabled'), null)
+  await choose('First version', 1)
+  await choose('Draft history language', 'zh')
+  await click('按段落合并')
+  await click('旋律和对齐 · 左侧 · R1')
+  await click('预览合并结果')
+  await choose('草稿历史语言', 'zh-TW')
+  assert.match(container.textContent, /兩個來源版本保持不變/)
+  await click('取消合併')
+  assert.doesNotMatch(container.textContent, /確認合併/)
+  await click('按段落合併')
+  await click('旋律與對齊 · 左側 · R1')
+  await click('預覽合併結果')
+  await choose('第二個版本', 2)
+  assert.doesNotMatch(container.textContent, /確認合併/)
+  await click('按段落合併')
+  assert.match(container.textContent, /待選擇 · 2/)
+  await click('段落 1 · 右側 · R2')
+  await click('旋律與對齊 · 左側 · R1')
+  await click('預覽合併結果')
+  await edit('Local change')
+  assert.notEqual(button('確認合併').getAttribute('disabled'), null)
+  assert.deepEqual(log, [])
+})
+
+test('draft merge refuses mismatched receipts and reports a stale write without replacing the editor', async t => {
+  const { render, click, choose, state, container, text, snapshots } = fixture(t)
+  await render()
+  await click('Draft branches')
+  await choose('First version', 2)
+  await click('Merge sections')
+  await click('Section 1 · Left · R2')
+  await click('Melody and alignment · Left · R2')
+  await click('Review merge')
+  for (const bad of [{ head_revision: 2 }, { sections: third.sections }, { alignment: null }, { melody: [] }]) {
+    state.respond = next => ({ ...next, ...bad })
+    await click('Confirm merge')
+    assert.match(container.textContent, /Could not confirm the selected version/)
+    assert.match(container.textContent, /Current · R3/)
+  }
+  state.respond = () => { throw new RequestError('Stale', '已变更', 409) }
+  await click('Confirm merge')
+  assert.match(container.textContent, /This draft has changed/)
+  assert.equal(text().value ?? text().defaultValue, third.sections[0].text)
+  assert.equal(snapshots.length, 3)
+})
 
 test('draft branches compare two noncurrent snapshots in either direction and localize the result', async t => {
   const { render, click, choose, table, button, log } = fixture(t)

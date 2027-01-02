@@ -174,7 +174,7 @@ export function LyricStructureEditor({
     {invalid.includes(true) && <p className="structure-note">* {copy.fill}</p>}
     <TemplatePicker lang={lang} sections={sections} update={arrange} />
     <Transpose lang={lang} sections={sections} update={update} />
-    <PianoRoll lang={lang} notes={melody} change={editMelody} disabled={busy} />
+    <PianoRoll lang={lang} notes={melody} change={editMelody} meter={alignment?.meter ?? '4/4'} disabled={busy} />
     <ChordFitPanel lang={lang} sections={sections} melody={melody} meter={alignment?.meter ?? '4/4'} update={update} />
     <AlignmentPanel lang={lang} sections={sections} settings={alignment} change={editAlignment} onJump={jump} />
     <p className="structure-note">{words.help}</p>
