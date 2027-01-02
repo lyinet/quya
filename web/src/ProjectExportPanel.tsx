@@ -4,22 +4,28 @@ import { RequestError } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import { projectArchivePath } from './projects'
 import type { Project, ProjectLanguage } from './projects'
-import { exportCopy, verifyProjectArchive } from './projectExport'
+import { exportCopy, readProjectArchive } from './projectExport'
 import type { ProjectFile } from './projectExport'
+import { ReleasePackageEditor } from './ReleasePackageEditor'
+import { releaseCatalog } from './releasePackage'
+import type { ReleaseCatalog } from './releasePackage'
+import { releasePackageCopy } from './releasePackageCopy'
 import { statsCopy } from './projectStats'
 import './projectStats.css'
 
-type Props = { api: RequestApi, project: Project, lang: ProjectLanguage, close: () => void }
+type Props = { api: RequestApi, project: Project, lang: ProjectLanguage, close: () => void, release: boolean }
 type Archive = { file: Blob, entries: ProjectFile[] }
 type Phase = 'loading' | 'checking' | 'unavailable' | 'failed' | 'invalid' | 'unsupported'
 
-export function ProjectExportPanel({ api, project, lang, close }: Props) {
+export function ProjectExportPanel({ api, project, lang, close, release }: Props) {
   const copy = exportCopy[lang]
+  const panel = release ? releasePackageCopy[lang] : copy
   const stats = statsCopy[lang]
   const [attempt, setAttempt] = useState(0)
-  const [result, setResult] = useState<Phase | Archive>('loading')
+  const [result, setResult] = useState<Phase | Archive | ReleaseCatalog>('loading')
   const [notice, setNotice] = useState<'started' | 'blocked'>()
-  const archive = typeof result === 'string' ? undefined : result
+  const archive = typeof result === 'object' && 'file' in result ? result : undefined
+  const catalog = typeof result === 'object' && 'songs' in result ? result : undefined
   const busy = result === 'loading' || result === 'checking'
   const id = project.id
   const read = useEffectEvent((signal: AbortSignal) =>
@@ -44,8 +50,8 @@ export function ProjectExportPanel({ api, project, lang, close }: Props) {
       if (signal.aborted) return
       setResult('checking')
       try {
-        const entries = await verifyProjectArchive(file, id, signal)
-        if (!signal.aborted) setResult({ file, entries })
+        const { entries, snapshot } = await readProjectArchive(file, id, signal)
+        if (!signal.aborted) setResult(release ? releaseCatalog(snapshot) : { file, entries })
       } catch {
         if (!signal.aborted) setResult('invalid')
       }
@@ -54,7 +60,7 @@ export function ProjectExportPanel({ api, project, lang, close }: Props) {
     // server's full snapshot for a panel already closed in the same turn.
     queueMicrotask(() => { if (!signal.aborted) void prepare() })
     return () => controller.abort()
-  }, [id, attempt])
+  }, [id, attempt, release])
 
   function download() {
     if (!archive) return
@@ -66,13 +72,15 @@ export function ProjectExportPanel({ api, project, lang, close }: Props) {
     }
   }
 
-  return <section className="project-stats project-export" aria-label={copy.open} aria-busy={busy}>
+  return <section className="project-stats project-export" aria-label={panel.open} aria-busy={busy}>
     <div className="draft-head">
-      <h4>{copy.open} · <bdi>{project.name}</bdi></h4>
-      <button type="button" className="text-button" onClick={close}>{copy.close}</button>
+      <h4>{panel.open} · <bdi>{catalog?.project.name ?? project.name}</bdi></h4>
+      <button type="button" className="text-button" onClick={close}>{panel.close}</button>
     </div>
-    <p>{copy.note}</p>
+    <p>{panel.note}</p>
+    {release && <p>{releasePackageCopy[lang].privacy}</p>}
     {typeof result === 'string' && <p role={busy ? 'status' : 'alert'}>{copy[result]}</p>}
+    {catalog && <ReleasePackageEditor catalog={catalog} lang={lang} />}
     {archive && <>
       <p role="status">{copy.verified}</p>
       {archive.entries[1].records === 0 ? <p>{copy.empty}</p> : <>
@@ -99,7 +107,7 @@ export function ProjectExportPanel({ api, project, lang, close }: Props) {
         setNotice(undefined)
         setResult('loading')
         setAttempt(n => n + 1)
-      }}>{archive ? copy.refresh : copy.retry}</button>
+      }}>{archive || catalog ? panel.refresh : copy.retry}</button>
     </div>}
   </section>
 }

@@ -2281,3 +2281,57 @@ This event excerpt shows a scheduled switch. `retryable` classifies the error. W
 上面的事件片段表示已安排转移。`retryable` 表示错误分类。达到次数上限后，临时错误仍标为 `true`，此时状态为 `failed`，`next_provider` 为 `null`，退避秒数为 0。
 
 上方事件片段表示已安排轉移。`retryable` 表示錯誤分類。達到次數上限後，暫時性錯誤仍標為 `true`，此時狀態為 `failed`，`next_provider` 為 `null`，退避秒數為 0。
+
+<a id="s100"></a>
+
+### S100 · Lyric structure / 歌词结构 / 歌詞結構
+
+**English** · In a new or saved draft, use **Add section**, **Duplicate** and ↑/↓. Preview **Verse & chorus**, **Pop with bridge** or **AABA** before **Apply template**. The editor matches sections of each type in order. A missing chorus copies the last nonempty chorus when available. Other gaps start blank. Existing blanks stay blank and extra sections retain their order at the end. Copies are independent. A reused source chorus stays locked until the first save.
+
+**简体中文** · 新建或打开草稿，用「添加段落」「复制」和 ↑/↓ 编辑。在「套用模板」前预览「主歌与副歌」「流行曲（含桥段）」或「AABA 曲式」。编辑器按类型依次匹配段落。缺少副歌时，若前面有非空副歌，就复制最近的一段。其他缺项留空，原有空段保持空白，多出的段落按原顺序放在末尾。副本可独立编辑。复用的来源副歌在首次保存前保持锁定。
+
+**繁體中文** · 新建或開啟草稿，用「新增段落」「複製」和 ↑/↓ 編輯。在「套用範本」前預覽「主歌與副歌」「流行曲（含橋段）」或「AABA 曲式」。編輯器按類型依序配對段落。缺少副歌時，若前面有非空副歌，就複製最近的一段。其他缺項留空，原有空段保持空白，多出的段落按原順序放在末尾。副本可獨立編輯。沿用的來源副歌在首次儲存前保持鎖定。
+
+| Action / 操作 | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `planStructure` | Previewing leaves the draft unchanged. Applying more than 32 sections is blocked. | 预览不改草稿。超过 32 段不能套用。 | 預覽不改草稿。超過 32 段不能套用。 |
+| `POST /api/drafts/analyze` | Analyze unsaved lyrics. Select a number such as 3.2 to edit line 2 of section 3. Changes cancel pending analysis. | 可分析未保存的歌词。点 3.2 编辑第 3 段第 2 行。修改会中止正在进行的分析。 | 可分析未儲存的歌詞。點選 3.2 編輯第 3 段第 2 行。修改會中止進行中的分析。 |
+| `PUT /api/drafts/{id}` | Fix starred sections before saving. Each needs 1–4,000 characters and some nonblank text. The first save sends `start` and revision 0. Later saves send the current revision and ordered sections. | 保存前修正带星号的段落。每段 1–4000 个字符，不能全为空白。首次提交含 `start` 和修订号 0，后续提交当前修订号与有序段落。 | 儲存前修正帶星號的段落。每段 1–4000 個字元，不能全為空白。首次送出含 `start` 和修訂號 0，後續送出目前修訂號與有序段落。 |
+
+<a id="s101"></a>
+
+### S101 · Release package / 发布包 / 發布包
+
+**English** · In **Projects → Release package**, review one version per song. The marked release takes priority, then the latest successful music preview. If neither exists, the newest version is shown for diagnosis. For a local test, save a synthetic draft and generate a successful mock preview for each song. Choose those versions and use **Fill blank prompts** or enter up to 2,000 characters per cover prompt. Resolve every checklist item before **Prepare release package → Download release package**.
+
+**简体中文** · 在「项目 → 发布包」逐曲核对版本。优先选正式版，其次选最近成功的音乐试听，两者都没有时显示最新版本及缺项。本地测试可为每首歌保存合成草稿，生成成功的模拟试听并选用。点「补齐空白提示词」或逐曲填写不超过 2000 个字符的封面提示词。解决所有缺项后点「准备发布包 → 下载发布包」。
+
+**繁體中文** · 在「專案 → 發布包」逐曲核對版本。優先選正式版，其次選最近成功的音樂試聽，兩者都沒有時顯示最新版本及缺項。本機測試可為每首歌儲存合成草稿，生成成功的模擬試聽並選用。點「補齊空白提示詞」或逐曲填寫不超過 2000 個字元的封面提示詞。解決所有缺項後點「準備發布包 → 下載發布包」。
+
+The browser checks the [S82 snapshot](#s82) from `GET /api/projects/{project_id}/export` before building `quya-release-{project_id}.tar`. Web Crypto requires HTTPS or localhost. The selected output must have its own lyrics and a successful music job with matching source, revision, provider, model, profile and attempt data. Later draft edits never replace those lyrics.
+
+浏览器先校验 [S82 项目快照](#s82)，再生成发布包。Web Crypto 需要 HTTPS 或 localhost。所选版本必须有自己的歌词快照及成功的音乐任务，来源关联须匹配，修订号、供应商、模型、档位和尝试次数须完整。不会用后来编辑的草稿替代歌词。
+
+瀏覽器先核對 [S82 專案快照](#s82)，再生成發布包。Web Crypto 需要 HTTPS 或 localhost。所選版本必須有自己的歌詞快照及成功的音樂任務，來源關聯須相符，修訂號、供應商、模型、檔位和嘗試次數須完整。後續編輯的草稿不會取代歌詞。
+
+| TAR | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `versions.json` | Selected versions, parents and job IDs | 所选版本、父版本和任务编号 | 所選版本、父版本和任務編號 |
+| `lyrics.json` | Output revision and ordered lyric sections | 输出版本的修订号和有序歌词段落 | 輸出版本的修訂號和有序歌詞段落 |
+| `generations.json` | Matching jobs and generation metadata | 对应任务及生成元数据 | 對應任務及生成中繼資料 |
+| `cover-prompts.json` | One prompt per song and selected version | 每首歌及所选版本对应的提示词 | 每首歌及所選版本對應的提示詞 |
+| `manifest.json` | `quya-release` v1, project, tracks, record counts, UTF-8 byte lengths and SHA-256 hashes | 项目、曲目及四份文件的记录数、UTF-8 字节数和 SHA-256 校验值 | 專案、曲目及四份檔案的記錄數、UTF-8 位元組數和 SHA-256 校驗值 |
+| `SHA256SUMS` | Checksums of all five JSON files, including the manifest | 含清单在内的五份 JSON 校验值 | 含清單在內的五份 JSON 校驗值 |
+
+**English** · The browser rechecks the TAR before download. Changing a version or prompt invalidates the prepared file. Closing or refreshing clears local edits. The package excludes audio, images and account settings. Export costs no credits. After extraction, run `sha256sum -c SHA256SUMS` in the extracted directory.
+
+**简体中文** · 浏览器在下载前复核 TAR。改选版本或修改提示词会使已准备的包失效，关闭或刷新会清空本地编辑。包内不含音频、图片或账号设置，导出不扣积分。解包后在解包目录执行 `sha256sum -c SHA256SUMS`。
+
+**繁體中文** · 瀏覽器在下載前複核 TAR。改選版本或修改提示詞會使已準備的發布包失效，關閉或重新整理會清空本機編輯。封裝檔不含音訊、圖片或帳號設定，匯出不扣積分。解壓縮後在解壓縮目錄執行 `sha256sum -c SHA256SUMS`。
+
+**Targeted synthetic tests / 定向合成测试 / 定向合成測試**
+
+~~~sh
+cd web
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec tests/lyricStructure.test.mjs tests/ui/lyricStructure.test.mjs tests/ui/lyricAnalysis.test.mjs tests/projectExport.test.mjs tests/ui/projectExport.test.mjs tests/ui/releasePackage.test.mjs
+~~~

@@ -5,12 +5,12 @@ function check(valid: unknown): asserts valid {
   if (!valid) throw new TypeError('Invalid Quya project archive')
 }
 
-// Accept only Quya's fixed, flat v1 ustar layout. Never extract paths from the response.
-function readEntries(bytes: Uint8Array<ArrayBuffer>) {
+// Only accept the exact sequence of flat names supplied by the caller.
+export function readTarEntries(bytes: Uint8Array<ArrayBuffer>, paths: readonly string[]) {
   const decode = new TextDecoder('utf-8', { fatal: true })
   let offset = 0
   const files = new Map<string, Uint8Array<ArrayBuffer>>()
-  for (const path of [...projectFiles, 'manifest.json']) {
+  for (const path of paths) {
     const header = bytes.subarray(offset, offset + 512)
     const field = (start: number, end: number) => decode.decode(header.subarray(start, end))
     check(header.length === 512 && field(0, path.length) === path && !header.subarray(path.length, 100).some(Boolean))
@@ -31,6 +31,17 @@ function readEntries(bytes: Uint8Array<ArrayBuffer>) {
 }
 
 type Row = Record<string, unknown>
+// Only these fields have been checked by checkLinks. Consumers must validate
+// any other metadata before using it in a release.
+export type ProjectSnapshot = {
+  project: { id: string, name: string }
+  songs: { id: string, project_id: string, title: string }[]
+  versions: (Row & { id: string, song_id: string, version_number: number,
+    parent_version_id: string | null, generation_job_id: string | null })[]
+  lyrics: (Row & { version_id: string, sections: unknown[] })[]
+  jobs: (Row & { id: string, song_id: string, source_version_id: string | null, version_id: string | null })[]
+}
+
 function index(rows: Row[], field = 'id') {
   const result = new Map<string, Row>()
   for (const row of rows) {
@@ -83,13 +94,21 @@ function checkLinks(projectId: string, [project, songs, versions, lyrics, jobs]:
     check(output === null || (typeof output === 'string' && versionMap.get(output)?.song_id === song_id &&
       versionMap.get(output)?.generation_job_id === job.id))
   }
+  return { project: project[0], songs, versions, lyrics, jobs } as ProjectSnapshot
 }
 
-export async function verifyProjectArchive(blob: Blob, projectId: string, signal: AbortSignal): Promise<ProjectFile[]> {
+export async function sha256(data: Uint8Array<ArrayBuffer>, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const digest = await crypto.subtle.digest('SHA-256', data)
+  signal.throwIfAborted()
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+export async function readProjectArchive(blob: Blob, projectId: string, signal: AbortSignal) {
   signal.throwIfAborted()
   const bytes = new Uint8Array(await blob.arrayBuffer())
   signal.throwIfAborted()
-  const files = readEntries(bytes)
+  const files = readTarEntries(bytes, [...projectFiles, 'manifest.json'])
   const decoder = new TextDecoder('utf-8', { fatal: true })
   const manifest = JSON.parse(decoder.decode(files.get('manifest.json')))
   check(manifest?.format === 'quya-project' && manifest.version === 1 && manifest.project_id === projectId &&
@@ -99,16 +118,18 @@ export async function verifyProjectArchive(blob: Blob, projectId: string, signal
     const entry = manifest.files[i]
     const data = files.get(path)!
     check(entry?.path === path && entry.bytes === data.byteLength)
-    const digest = await crypto.subtle.digest('SHA-256', data)
-    signal.throwIfAborted()
-    check(entry.sha256 === Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(''))
+    check(entry.sha256 === await sha256(data, signal))
     const content = JSON.parse(decoder.decode(data))
     const rows = i === 0 ? [content] : content
     check(Array.isArray(rows) && entry.records === rows.length)
     documents.push(rows)
   }
-  checkLinks(projectId, documents)
-  return manifest.files
+  const snapshot = checkLinks(projectId, documents)
+  return { entries: manifest.files as ProjectFile[], snapshot }
+}
+
+export async function verifyProjectArchive(blob: Blob, projectId: string, signal: AbortSignal): Promise<ProjectFile[]> {
+  return (await readProjectArchive(blob, projectId, signal)).entries
 }
 
 export const exportCopy = {

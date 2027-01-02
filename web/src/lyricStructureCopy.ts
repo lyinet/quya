@@ -1,0 +1,55 @@
+import type { GenerationHistoryLanguage } from './generations'
+import { reuseCopy } from './reuse'
+
+const en = {
+  title: 'Lyrics', sections: 'sections', language: 'Lyric editor language', outline: 'Song structure',
+  jump: 'Go to section', incomplete: 'Needs editing', fill: 'Complete or correct the starred sections before saving.',
+  template: 'Structure template', choose: 'Choose a template', apply: 'Apply template',
+  alternating: 'Verse & chorus', pop: 'Pop with bridge', aaba: 'AABA',
+  preview: 'Preview', keep: 'Sections match by type in order. Missing choruses copy the last nonempty chorus when available. Extra sections stay at the end.',
+  extra: 'Extra sections', repeats: 'New chorus copies', empty: 'Blank sections',
+  unchanged: 'This draft already follows the template.',
+  overflow: 'This arrangement needs {count} sections. The limit is {limit}.',
+  full: 'Section limit reached. Remove a section to add or duplicate one.',
+  type: 'Section type', up: 'Move up', down: 'Move down', remove: 'Remove section',
+  duplicate: 'Duplicate section', duplicateShort: 'Duplicate', add: 'Add section',
+  locked: reuseCopy.en.locked, placeholder: 'Write a line, then press Enter for the next…',
+  revision: 'Revision', dirty: 'Unsaved changes', saved: 'Saved', first: 'First save creates one version.',
+  saving: 'Saving…', save: 'Save draft',
+}
+
+export const structureCopy = {
+  en,
+  zh: {
+    title: '歌词', sections: '段', language: '歌词编辑器语言', outline: '歌曲结构',
+    jump: '跳到段落', incomplete: '待编辑', fill: '请先补全或修正带星号的段落再保存。',
+    template: '结构模板', choose: '选择模板', apply: '套用模板',
+    alternating: '主歌与副歌', pop: '流行曲（含桥段）', aaba: 'AABA 曲式',
+    preview: '预览', keep: '按类型依次匹配原段落。缺少副歌时，若前面有非空副歌，就复制最近的一段。多出的段落保留在末尾。',
+    extra: '末尾保留段数', repeats: '新增副歌副本', empty: '空白段数',
+    unchanged: '当前草稿已符合此模板。',
+    overflow: '此结构需要 {count} 段，超过 {limit} 段上限。',
+    full: '已达段落上限，请先删除一段再新增或复制。',
+    type: '段落类型', up: '上移', down: '下移', remove: '删除段落',
+    duplicate: '复制段落', duplicateShort: '复制', add: '添加段落',
+    locked: reuseCopy.zh.locked, placeholder: '写下一句歌词，回车换行…',
+    revision: '修订', dirty: '更改尚未保存', saved: '已保存', first: '首次保存会新建一个版本。',
+    saving: '保存中…', save: '保存草稿',
+  },
+  'zh-Hant': {
+    title: '歌詞', sections: '段', language: '歌詞編輯器語言', outline: '歌曲結構',
+    jump: '跳到段落', incomplete: '待編輯', fill: '請先補全或修正帶星號的段落再儲存。',
+    template: '結構範本', choose: '選擇範本', apply: '套用範本',
+    alternating: '主歌與副歌', pop: '流行曲（含橋段）', aaba: 'AABA 曲式',
+    preview: '預覽', keep: '按類型依序配對原段落。缺少副歌時，若前面有非空副歌，就複製最近的一段。多出的段落保留在末尾。',
+    extra: '末尾保留段數', repeats: '新增副歌副本', empty: '空白段數',
+    unchanged: '目前草稿已符合此範本。',
+    overflow: '此結構需要 {count} 段，超過 {limit} 段上限。',
+    full: '已達段落上限，請先刪除一段再新增或複製。',
+    type: '段落類型', up: '上移', down: '下移', remove: '刪除段落',
+    duplicate: '複製段落', duplicateShort: '複製', add: '新增段落',
+    locked: '首次儲存後即可編輯沿用的副歌。', placeholder: '寫下一句歌詞，按 Enter 換行…',
+    revision: '修訂', dirty: '變更尚未儲存', saved: '已儲存', first: '首次儲存會建立一個版本。',
+    saving: '儲存中…', save: '儲存草稿',
+  },
+} satisfies Record<GenerationHistoryLanguage, Record<keyof typeof en, string>>

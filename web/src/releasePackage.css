@@ -1,0 +1,39 @@
+.release-package { margin-top: 1rem; }
+.release-progress {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .5rem 1rem;
+  margin-bottom: .7rem;
+}
+.release-progress span { color: var(--focus-ink); font-weight: 650; font-variant-numeric: tabular-nums; }
+.release-package ol { list-style: none; padding: 0; margin-block: 1rem; }
+.release-track {
+  padding: 1rem;
+  border-radius: .85rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+.release-track label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .4rem;
+  margin-top: .8rem;
+  font-weight: 650;
+}
+.release-track select, .release-track textarea {
+  font: inherit;
+  font-weight: 400;
+  font-size: 1rem;
+  line-height: 1.5;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+  padding: .6rem .75rem;
+  resize: vertical;
+  min-width: 0;
+}
+.release-issues { color: var(--danger, var(--ink)); list-style: disc; padding-inline-start: 1.2rem; }
+.release-package button:disabled { opacity: .55; cursor: default; }

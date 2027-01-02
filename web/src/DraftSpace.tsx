@@ -3,18 +3,18 @@ import type { FormEvent, RefObject } from 'react'
 import type { AuthSession } from './auth'
 import { Load, useAction, useWorkspaceApi } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
-import { destination, draftPayload, kinds, moveSection, nextSection, validSections } from './drafts'
+import { destination, draftPayload, validSections } from './drafts'
 import type { Draft, DraftRoute, DraftSummary, Section, Source } from './drafts'
 import type { ProducerRoute } from './producers'
 import { DirectionDetails } from './DirectionDetails'
 import { Locale, useText } from './locale'
 import { GenerationPanel } from './GenerationPanel'
-import { LyricAnalysisPanel } from './LyricAnalysisPanel'
+import { LyricStructureEditor } from './LyricStructureEditor'
 import type { GenerationHistoryLanguage } from './generations'
 import './drafts.css'
 import { VersionTree } from './VersionTree'
 import { DraftSources } from './VersionReuse'
-import { draftNavigationLabels, reuseCopy, seedDraft } from './reuse'
+import { draftNavigationLabels, seedDraft } from './reuse'
 import type { DraftSeed, ReuseChoice } from './reuse'
 import { ProjectLibrary } from './ProjectLibrary'
 import './projectBudget.css'
@@ -91,7 +91,6 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
 }) {
   const t = useText()
   const lang = useContext(Locale)
-  const copy = reuseCopy[lang]
   const reuse = saved?.reuse ?? seed?.source.reuse
   const backLabel = seed ? draftNavigationLabels(seed.source.reuse, lang).back
     : back ? t('Back to directions', '返回创作方向') : t('All drafts', '全部草稿')
@@ -131,13 +130,10 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
   }, [dirty])
 
   function update(next: Section[]) {
+    if (next === sections) return
     setDirty(true)
     setEditNumber(n => n + 1)
     setSections(next)
-  }
-
-  function patch(index: number, change: Partial<Section>) {
-    update(sections.map((section, i) => i === index ? { ...section, ...change } : section))
   }
 
   function leave() {
@@ -199,50 +195,9 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
           {saved && <GenerationPanel key={saved.revision} api={api} draft={saved} dirty={dirty}
             deletedVersions={deletedVersions} language={generationLanguage} onVersion={setLatest} />}
         </aside>
-        <section className="draft-paper" aria-label={t('Lyrics', '歌词')}>
-          <div className="draft-line">
-            <h2>{t('Lyrics', '歌词')}</h2>
-            <span>{sections.length} / 32 {t('sections', '段')}</span>
-          </div>
-          {sections.map((section, i) => {
-            const { kind, text } = section
-            const locked = section === seed?.section
-            return <div className="draft-section" key={i}>
-              <div className="draft-line">
-                <b>{String(i + 1).padStart(2, '0')}</b>
-                <select value={kind} disabled={locked} aria-label={t('Section type', '段落类型') + ' ' + (i + 1)}
-                  onChange={e => patch(i, {kind: e.target.value as Section['kind']})}>
-                  {Object.entries(kinds).map(([key, names]) => <option key={key} value={key}>{t(names[0], names[1])}</option>)}
-                </select>
-                <button type="button" aria-label={t('Move up', '上移') + ' ' + (i + 1)} disabled={i === 0}
-                  onClick={() => update(moveSection(sections, i, -1))}>↑</button>
-                <button type="button" aria-label={t('Move down', '下移') + ' ' + (i + 1)} disabled={i === sections.length - 1}
-                  onClick={() => update(moveSection(sections, i, 1))}>↓</button>
-                <button type="button" aria-label={t('Remove section', '删除段落') + ' ' + (i + 1)} disabled={sections.length === 1 || locked}
-                  onClick={() => update(sections.filter((_, index) => index !== i))}>×</button>
-              </div>
-              {locked && <p>{copy.locked}</p>}
-              <textarea required={!locked} readOnly={locked} rows={4} value={text} onChange={e => patch(i, {text: e.target.value})}
-                placeholder={t('Write a line, then press Enter for the next…', '写下一句歌词，回车换行…')}
-                aria-label={t('Lyrics', '歌词') + ' ' + (i + 1)} />
-              <p className={text && !validSections([section]) ? 'form-error' : ''}>{[...text].length} / 4000</p>
-            </div>
-          })}
-          <button type="button" className="secondary-button" disabled={sections.length === 32}
-            onClick={() => update([...sections, nextSection(sections)])}>
-            ＋ {t('Add section', '添加段落')}
-          </button>
-          <LyricAnalysisPanel api={api} sections={sections} revision={editNumber} language={generationLanguage[0] ?? lang} />
-          <div className="draft-footer">
-            <span role="status">{saved
-              ? dirty ? t('Unsaved changes', '更改尚未保存') : t('Saved', '已保存')
-              : t('First save creates one version.', '首次保存会新建一个版本。')}</span>
-            <button className="primary-button" disabled={busy || !canSave}>
-              {busy ? t('Saving…', '保存中…') : t('Save draft', '保存草稿')}
-            </button>
-          </div>
-          {error && <p role="alert" className="form-error">{error}</p>}
-        </section>
+        <LyricStructureEditor api={api} sections={sections} update={update} lockedSection={seed?.section}
+          revision={saved?.revision} analysisLanguage={generationLanguage[0]} editNumber={editNumber}
+          dirty={dirty} busy={busy} canSave={Boolean(canSave)} error={error} />
       </fieldset>}
       {saved && <VersionTree key={saved.id} api={api} songId={saved.song_id} revision={saved.revision}
         currentId={saved.version_id} base={saved.direction} latest={latest}

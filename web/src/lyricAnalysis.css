@@ -37,7 +37,15 @@
 }
 .analysis-lines li > div { flex: 1 1 10rem; min-width: 0; }
 .analysis-lines p { white-space: pre-wrap; }
-.analysis-lines b, .analysis-lines span { font-size: .85rem; }
+.analysis-position, .analysis-lines span { font-size: .85rem; }
+.analysis-position {
+  padding: .2rem;
+  font-weight: 700;
+  color: var(--focus-ink);
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.analysis-position:hover { background: var(--tint); }
 .analysis-lines [data-color="0"] { --rhyme: #b5eadb; }
 .analysis-lines [data-color="1"] { --rhyme: #ffdaa8; }
 .analysis-lines [data-color="2"] { --rhyme: #d7ceff; }

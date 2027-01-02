@@ -14,11 +14,14 @@ function position(row: AnalyzedLine) {
   return `${row.section}.${row.line}`
 }
 
-function Line({ row, text, copy }: { row: AnalyzedLine, text: string, copy: AnalysisCopy }) {
+type JumpProps = { onJump: (section: number, line: number) => void }
+
+function Line({ row, text, copy, onJump }: JumpProps & { row: AnalyzedLine, text: string, copy: AnalysisCopy }) {
   const { group, ending, rhyme } = row
   const start = text.lastIndexOf(ending)
   return <li data-rhyme-group={group ?? undefined} data-color={group && (group - 1) % 6}>
-    <b>{position(row)}</b>
+    <button type="button" className="analysis-position" aria-label={copy.jump + ' ' + position(row)}
+      onClick={() => onJump(row.section, row.line)}>{position(row)}</button>
     <div>
       <p>{text.slice(0, start)}{group ? <mark>{ending}</mark> : <strong>{ending}</strong>}{text.slice(start + ending.length)}</p>
       <small>{copy.chars} {row.characters} · {copy.syllables} ≈ {row.syllables}</small>
@@ -27,7 +30,7 @@ function Line({ row, text, copy }: { row: AnalyzedLine, text: string, copy: Anal
   </li>
 }
 
-function Report({ report, texts, copy }: { report: LyricAnalysis, texts: string[], copy: AnalysisCopy }) {
+function Report({ report, texts, copy, onJump }: JumpProps & { report: LyricAnalysis, texts: string[], copy: AnalysisCopy }) {
   const groups = new Set(report.lines.map(l => l.group).filter(Boolean))
   return <>
     <p className="analysis-note">{copy.note}</p>
@@ -37,7 +40,7 @@ function Report({ report, texts, copy }: { report: LyricAnalysis, texts: string[
       <span>{copy.groups} <b>{groups.size}</b></span>
     </div>
     <ol className="analysis-lines" tabIndex={0} aria-label={copy.title}>
-      {report.lines.map((row, i) => <Line key={position(row)} row={row} text={texts[i]} copy={copy} />)}
+      {report.lines.map((row, i) => <Line key={position(row)} row={row} text={texts[i]} copy={copy} onJump={onJump} />)}
     </ol>
     <h4>{copy.suggestions}</h4>
     {report.suggestions.length ? <ul className="analysis-suggestions" tabIndex={0} aria-label={copy.suggestions}>
@@ -54,7 +57,7 @@ function Report({ report, texts, copy }: { report: LyricAnalysis, texts: string[
 
 // A new edit unmounts this request and its report together. useAction aborts
 // the request on unmount, even if the API ignores cancellation and resolves late.
-function AnalysisRun({ api, sections, copy }: { api: RequestApi, sections: Section[], copy: AnalysisCopy }) {
+function AnalysisRun({ api, sections, copy, onJump }: JumpProps & { api: RequestApi, sections: Section[], copy: AnalysisCopy }) {
   const { run, busy, error } = useAction()
   const [report, setReport] = useState<LyricAnalysis>()
   const snapshot = lyricSnapshot(sections)
@@ -70,7 +73,7 @@ function AnalysisRun({ api, sections, copy }: { api: RequestApi, sections: Secti
   }
   if (snapshot && report) return <>
     <button type="button" className="text-button" onClick={() => setReport(undefined)}>{copy.close}</button>
-    <Report report={report} texts={snapshot.lines.map(line => line.text)} copy={copy} />
+    <Report report={report} texts={snapshot.lines.map(line => line.text)} copy={copy} onJump={onJump} />
   </>
   return <>
     {!snapshot?.lines.length && <p className="analysis-note">{snapshot ? copy.empty : copy.limits}</p>}
@@ -81,7 +84,7 @@ function AnalysisRun({ api, sections, copy }: { api: RequestApi, sections: Secti
   </>
 }
 
-export function LyricAnalysisPanel({ api, sections, revision, language }: {
+export function LyricAnalysisPanel({ api, sections, revision, language, onJump }: JumpProps & {
   api: RequestApi, sections: Section[], revision: number, language: GenerationHistoryLanguage
 }) {
   const [selected, setSelected] = useState<GenerationHistoryLanguage>()
@@ -96,6 +99,6 @@ export function LyricAnalysisPanel({ api, sections, revision, language }: {
           <option key={value} value={value}>{generationHistoryCopy[value].name}</option>)}
       </select>
     </header>
-    <AnalysisRun key={revision} api={api} sections={sections} copy={copy} />
+    <AnalysisRun key={revision} api={api} sections={sections} copy={copy} onJump={onJump} />
   </section>
 }

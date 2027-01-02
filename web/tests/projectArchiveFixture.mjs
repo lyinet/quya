@@ -14,6 +14,31 @@ export function example(id = 'p1') {
   }
 }
 
+// Match the generation worker's separate draft and generated lyric rows.
+export function releaseExample() {
+  const docs = example()
+  const versions = docs['versions.json']
+  const lyrics = docs['lyrics.json']
+  const jobs = docs['generations.json']
+  const created_at = '2026-05-04T14:00:00Z'
+  versions[1] = { ...versions[1], model: 'mock-music', is_release: true, created_at, audio_url: 'omit-audio' }
+  jobs[0] = { ...jobs[0], kind: 'music', attempts: 2, provider: 'mock', provider_profile: 'balanced',
+    source_revision: 3, created_at, result: 'omit-worker-result' }
+  lyrics[0] = { version_id: 'one', revision: 9, sections: [{ kind: 'verse', text: 'omit-newer-draft' }] }
+  lyrics.push({ version_id: 'two', revision: 1, forbidden_words: ['omit-list'],
+    sections: [{ kind: 'verse', text: '  海風 🌙\n\n光  ', note: 'omit-annotation' }, { kind: 'chorus', text: 'Echo' }] })
+  versions.push({ ...versions[1], id: 'three', version_number: 3, generation_job_id: 'latest', is_release: false })
+  jobs.push({ ...jobs[0], id: 'latest', version_id: 'three', source_revision: 6, provider_profile: 'fast' })
+  lyrics.push({ version_id: 'three', revision: 1, sections: [{ kind: 'bridge', text: 'Later' }] })
+  docs['songs.json'].push({ id: 's2', project_id: 'p1', title: '雲 $&' })
+  versions.push({ ...versions[0], id: 'base', song_id: 's2' },
+    { ...versions[1], id: 'child', song_id: 's2', generation_job_id: 'b', parent_version_id: 'base', is_release: false })
+  jobs.push({ ...jobs[0], id: 'b', song_id: 's2', source_version_id: 'base', version_id: 'child', source_revision: 1 })
+  lyrics.push({ version_id: 'base', revision: 1, sections: [{ kind: 'chorus', text: 'Mist' }] },
+    { version_id: 'child', revision: 1, sections: [{ kind: 'chorus', text: 'Mist' }] })
+  return docs
+}
+
 export function archive(docs = example(), edit = () => {}) {
   const parts = []
   const manifest = { format: 'quya-project', version: 1, project_id: docs['project.json'].id, files: [] }
