@@ -1,0 +1,49 @@
+.rhyme-tools, .rhyme-picker header, .rhyme-group > div {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  flex-wrap: wrap;
+}
+.rhyme-tools, .rhyme-picker header { justify-content: space-between; }
+.rhyme-tools button, .rhyme-picker header button {
+  color: var(--focus-ink);
+  font-size: .88rem;
+  font-weight: 650;
+  padding: .3rem .45rem;
+}
+.rhyme-picker {
+  display: grid;
+  gap: .55rem;
+  min-width: 0;
+  padding: .8rem;
+  margin-top: .5rem;
+  border: 1px solid var(--line);
+  border-radius: .9rem;
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+.rhyme-picker p { text-align: start; line-height: 1.5; }
+.rhyme-picker mark {
+  padding: .12rem .3rem;
+  color: var(--focus-ink);
+  background: var(--tint);
+  border-radius: .3rem;
+}
+.rhyme-group { display: grid; gap: .4rem; }
+.rhyme-group strong { font-size: .85rem; }
+.rhyme-group button {
+  display: inline-flex;
+  align-items: baseline;
+  gap: .35rem;
+  padding: .45rem .65rem;
+  min-height: 2.25rem;
+  font-size: .95rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+}
+.rhyme-group small { font-size: .76rem; color: var(--muted); }
+.rhyme-group button:hover:enabled, .rhyme-group button:focus-visible {
+  background: var(--tint);
+  border-color: var(--focus-ink);
+}

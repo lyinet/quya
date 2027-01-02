@@ -9,6 +9,9 @@ use uuid::Uuid;
 #[derive(Debug, FromRow, Serialize, ToSchema)]
 pub struct Project {
     pub id: Uuid,
+    // Newly created projects have no discussion rows.
+    #[sqlx(default)]
+    pub unresolved_count: i64,
     pub user_id: Uuid,
     pub name: String,
     pub description: String,
@@ -83,6 +86,8 @@ pub struct Song {
 #[derive(Debug, FromRow, Serialize, ToSchema)]
 pub struct SongVersion {
     pub id: Uuid,
+    #[sqlx(default)]
+    pub unresolved_count: i32,
     pub song_id: Uuid,
     pub version_number: i32,
     pub parent_version_id: Option<Uuid>,
@@ -109,6 +114,7 @@ pub struct SongVersion {
 #[derive(Debug, FromRow, Serialize, ToSchema)]
 pub struct VersionNode {
     pub id: Uuid,
+    pub unresolved_count: i32,
     pub change_summary: String,
     pub tags: Vec<String>,
     pub version_number: i32,

@@ -120,7 +120,7 @@ impl Workspace {
 
     pub async fn project(&self, id: Uuid) -> Result<Project> {
         sqlx::query_as(
-            "SELECT * FROM projects WHERE deleted_at IS NULL AND user_id = $1 AND id = $2",
+            "SELECT * FROM projects_with_discussions WHERE deleted_at IS NULL AND user_id = $1 AND id = $2",
         )
         .bind(self.user_id)
         .bind(id)
@@ -138,7 +138,7 @@ impl Workspace {
 
     pub async fn projects(&self, page: Page) -> Result<Vec<Project>> {
         sqlx::query_as(
-            "SELECT * FROM projects WHERE deleted_at IS NULL AND user_id = $1
+            "SELECT * FROM projects_with_discussions WHERE deleted_at IS NULL AND user_id = $1
              ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
         )
         .bind(self.user_id)
@@ -533,7 +533,9 @@ impl Workspace {
 
     pub async fn version(&self, id: Uuid) -> Result<SongVersion> {
         sqlx::query_as(
-            "SELECT v.* FROM song_versions v JOIN active_songs s ON s.id = v.song_id
+            "SELECT v.*, COALESCE(d.unresolved_count, 0) AS unresolved_count
+             FROM song_versions v JOIN active_songs s ON s.id = v.song_id
+             LEFT JOIN version_discussions d ON d.version_id = v.id
              WHERE s.user_id = $1 AND v.id = $2",
         )
         .bind(self.user_id)
@@ -545,7 +547,9 @@ impl Workspace {
     pub async fn versions(&self, song_id: Uuid, page: Page) -> Result<Vec<SongVersion>> {
         self.song(song_id).await?;
         sqlx::query_as(
-            "SELECT v.* FROM song_versions v JOIN active_songs s ON s.id = v.song_id
+            "SELECT v.*, COALESCE(d.unresolved_count, 0) AS unresolved_count
+             FROM song_versions v JOIN active_songs s ON s.id = v.song_id
+             LEFT JOIN version_discussions d ON d.version_id = v.id
              WHERE s.user_id = $1 AND s.id = $2
              ORDER BY v.version_number LIMIT $3 OFFSET $4",
         )
@@ -562,6 +566,7 @@ impl Workspace {
         // Only a linked job can establish generation mode. Manual params are user input.
         sqlx::query_as(
             "SELECT v.id, v.version_number, v.parent_version_id, v.created_at,
+                    COALESCE(d.unresolved_count, 0) AS unresolved_count,
                     EXISTS (SELECT 1 FROM lyrics l WHERE l.version_id = v.id) AS has_lyrics,
                     v.favorite, v.milestone,
                     v.change_summary, v.tags, v.is_release, v.satisfaction AS rating,
@@ -573,6 +578,7 @@ impl Workspace {
                     CASE WHEN j.id IS NOT NULL THEN
                         COALESCE(j.params->>'provider', 'mock') = 'mock' END AS mock
              FROM song_versions v JOIN active_songs s ON s.id = v.song_id
+             LEFT JOIN version_discussions d ON d.version_id = v.id
              LEFT JOIN blind_scores b ON b.user_id = s.user_id AND b.song_id = s.id
                 AND b.version_id = v.id
              LEFT JOIN active_generation_jobs j ON j.id = v.generation_job_id

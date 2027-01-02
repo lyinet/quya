@@ -1,4 +1,5 @@
 //! Authenticated routes for the user's workspace.
+mod discussion;
 mod drafts;
 mod generations;
 mod inspirations;
@@ -40,6 +41,10 @@ use quya_server::{
     project_trash::{PurgeProject, RestoreProject, TrashedProject},
     repository::{TemplateError, Workspace},
     version_batch::{BatchAction, BatchStatus, VersionBatch, VersionOutcome},
+    version_discussion::{
+        CommentAction, CommentAnchor, CommentThread, DiscussionChange, LyricLine, VersionComment,
+        VersionDiscussion,
+    },
 };
 use serde::Deserialize;
 use utoipa::{
@@ -112,6 +117,10 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/songs/{song_id}/version-tree", get(version_tree))
         .route("/songs/{song_id}/versions/batch", post(batch_versions))
         .route("/songs/{song_id}/version-search", post(search_versions))
+        .route(
+            "/versions/{version_id}/discussion",
+            get(discussion::get).post(discussion::change),
+        )
         .route("/versions/{version_id}/tags", put(set_tags))
         .route("/versions/{version_id}/milestone", put(set_milestone))
         .route("/versions/{version_id}", get(version))
@@ -1075,6 +1084,7 @@ impl Modify for BearerAuth {
         create_project_from_template, template_detail, rename_project_template, delete_project_template,
         project, project_stats, project_budget, set_project_budget, project_takes, start_project_comparison,
         vote_project_comparison, project_comparison_history, export_project, songs, create_song, song, versions, create_version, version,
+        discussion::get, discussion::change,
         version_tree, batch_versions, search_versions, set_tags, set_milestone, set_favorite, set_release, set_rating,
         blind_results, record_blind_result, clear_blind_results,
         drafts::list, drafts::analyze, drafts::detail, drafts::save, drafts::reuse, drafts::release_sheet, drafts::lyric_pair, drafts::compare_versions, drafts::restore_lyrics,
@@ -1089,6 +1099,7 @@ impl Modify for BearerAuth {
         producers::list, producers::detail, producers::chat, producers::directions),
     components(schemas(CreateProject, SetProjectBudget, StartProjectComparison, VoteProjectComparison, CreateSong, CopyProject, SaveProjectTemplate, NewVersion, Project, ProjectBudget, ProjectTake, ProjectTakeComparison, ProjectTakeHistory, ProjectTemplate, Song, SongVersion, RestoreLyrics,
         ProjectStats, TrashedProject, RestoreProject, PurgeProject, TemplateDetail, TemplateSong, TemplateVersion,
+        VersionDiscussion, DiscussionChange, CommentAction, CommentThread, VersionComment, CommentAnchor, LyricLine,
         VersionBatch, BatchAction, VersionOutcome, BatchStatus,
         GenerationAction, GenerationBatch, GenerationReceipt, GenerationItem, GenerationOutcome,
         VersionNode, VersionComparison, ComparedVersion, VersionSearch, SetVersionTags, SetMilestone, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,

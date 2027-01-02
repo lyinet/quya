@@ -1,6 +1,7 @@
 export type ProjectLanguage = 'en' | 'zh-CN' | 'zh-TW'
 
 export interface Project {
+  unresolved_count?: number
   id: string
   user_id: string
   name: string

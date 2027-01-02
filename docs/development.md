@@ -2335,3 +2335,50 @@ The browser checks the [S82 snapshot](#s82) from `GET /api/projects/{project_id}
 cd web
 node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec tests/lyricStructure.test.mjs tests/ui/lyricStructure.test.mjs tests/ui/lyricAnalysis.test.mjs tests/projectExport.test.mjs tests/ui/projectExport.test.mjs tests/ui/releasePackage.test.mjs
 ~~~
+
+<a id="s105"></a>
+
+### S105 · Version discussion / 版本批注与讨论 / 版本批註與討論
+
+**English** · Open **Version tree → Discussion** on a saved version. Choose **Whole version** or a line from the saved lyrics. The server keeps the quoted line and its lyric revision. Only unresolved threads count toward the version and project totals. A reply leaves the status unchanged. Deleting the first message removes its replies. The version tree, project list and lyric editor default to English and have independent language controls.
+
+**简体中文** · 从「版本树 → 批注与讨论」选择「整个版本」或已保存的歌词行。服务端保留当时的歌词原文和修订号。版本和项目只统计未解决主帖，回复不改变状态。删除主帖会一并删除回复。版本树、项目列表和歌词编辑器默认英文，可分别切换语言。
+
+**繁體中文** · 從「版本樹 → 批註與討論」選擇「整個版本」或已儲存的歌詞行。伺服器保留當時的歌詞原文和修訂號。版本與專案只計算未解決的主題，回覆不改變狀態。刪除主題會一併刪除回覆。版本樹、專案清單和歌詞編輯器預設英文，可分別切換語言。
+
+| Interface / 接口 / 介面 | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `0032_version_discussions.sql` | Apply after 0031. Trash preserves discussions. Permanent deletion cascades. Clones and exports omit private notes. | 在 0031 后应用。移入回收站保留讨论，永久删除时级联清理。克隆和导出不复制私有批注。 | 在 0031 後套用。移入資源回收筒保留討論，永久刪除時一併清除。複製和匯出不含私人批註。 |
+| `GET /api/versions/{version_id}/discussion` | Read the owner’s active version. The discussion revision is separate from the lyric revision. | 读取本人未移入回收站的版本。讨论修订号与歌词修订号独立。 | 讀取本人未移入資源回收筒的版本。討論修訂號與歌詞修訂號各自獨立。 |
+| `POST /api/versions/{version_id}/discussion` | Submit the last discussion revision and one change. On 409, copy pending text and reload. Limit each message to 2,000 characters and each version to 500 messages including replies. | 每次发送上次读取的讨论修订号及一项更改。遇到 409 先复制输入，再重新加载。每条最多 2000 字符，每版含回复最多 500 条。 | 每次傳送上次讀取的討論修訂號及一項變更。遇到 409 先複製輸入，再重新載入。每則最多 2000 個字元，每版含回覆最多 500 則。 |
+| `unresolved_count` | Check the project list, version list and tree after resolving or reopening. | 解决或重开后核对项目列表、版本列表及版本树。 | 解決或重新開啟後核對專案清單、版本清單及版本樹。 |
+
+**Synthetic request / 合成请求 / 合成請求** · First post on line 3 of section 2 / 第 2 段第 3 行的首条批注 / 第 2 段第 3 行的首則批註
+
+~~~json
+{"revision":0,"change":{"kind":"add","body":"Check the pause","line":{"lyric_revision":7,"section":2,"line":3}}}
+~~~
+
+<a id="s106"></a>
+
+### S106 · Rhyme suggestions / 同韵词推荐 / 同韻詞推薦
+
+**English** · Select a word or leave the cursor on a line, then choose **Find rhymes**. For example, a line ending in 光 uses the Mandarin family `ang`. Choose 霜 for the same rhyme or 山 for a near rhyme. The local dictionary gives part-of-speech hints. Mandarin uses the default reading of each character and English uses spelling estimates. A word may have no local match.
+
+**简体中文** · 选中一个词或将光标放在歌词行，点「找同韵词」。例如行尾「光」属于 `ang` 组，可选同韵「霜」或近韵「山」。本地词库标注词性。普通话按单字默认读音，英文按拼写估算，部分词可能没有匹配项。
+
+**繁體中文** · 選取詞語或將游標放在歌詞行，點「找同韻詞」。例如行尾「光」屬於 `ang` 組，可選同韻「霜」或近韻「山」。本機詞庫標示詞性。普通話按單字預設讀音，英文依拼字估算，部分詞可能沒有符合的候選詞。
+
+| Code / 代码 / 程式碼 | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `web/scripts/build_lyric_finals.py` | After updating the [S95](#s95) table, run this script with Python 3 to regenerate `web/src/lyricFinals.ts`. Edit words and near families in `web/src/rhymeWords.ts`. | 更新 S95 韵母表后用 Python 3 运行此脚本，重建本地索引。在词库文件中维护候选词与近韵组。 | 更新 S95 韻母表後以 Python 3 執行此指令碼，重建本機索引。在詞庫檔案中維護候選詞與近韻組。 |
+| `rhymeTarget` / `replaceRhyme` | Map textarea offsets back to the original text. Preserve line separators, punctuation and other sections. Locked sections and replacements over 4,000 characters are disabled. | 将选区位置映射回原文，保留换行、标点和其他段落。锁定段落或替换后超过 4000 字符时禁用替换。 | 將選取位置對應回原文，保留換行、標點和其他段落。鎖定段落或替換後超過 4000 個字元時停用替換。 |
+| `PUT /api/drafts/{id}` | Lookup stays in the browser. On a complete saved draft, choosing a word submits all pending edits with the current revision. Use **Save draft** for new or incomplete drafts after filling required fields. | 查词在浏览器内完成。已保存且各段有效时，选词会把所有待保存修改和当前修订号一起提交。新建或未完成的草稿补全后点「保存草稿」。 | 查詞在瀏覽器內完成。已儲存且各段有效時，選詞會將所有待儲存變更與目前修訂號一併送出。新建或未完成的草稿補齊後點「儲存草稿」。 |
+
+**Targeted synthetic checks / 定向合成验证 / 定向合成驗證**
+
+~~~sh
+cargo test --locked --offline -j 1 -p quya-server --lib --bin quya-server -- version_discussion::tests discussion_requires_a_session openapi_declares_catalog_security_and_payloads --test-threads=1
+cd web
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec --test-name-pattern='discussion|^generated version|^a pending line|^local Mandarin|^all local words|^line endings|^a selection|^English ranges|^invalid ranges' tests/projectTrashSql.test.mjs tests/ui/versionDiscussion.test.mjs tests/ui/rhymeWords.test.mjs
+~~~

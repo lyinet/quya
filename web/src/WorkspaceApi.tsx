@@ -69,6 +69,7 @@ export function useWorkspaceApi({ session, setSession }: {
           throw new RequestError('Reload copies to check the list.', '请重新加载副本以核对列表。', 401)
         }
         if ((options.method === 'DELETE' && (url.startsWith('/api/project-templates/') || url.startsWith('/api/projects/'))) ||
+          (url.endsWith('/discussion') && typeof options.body === 'string' && JSON.parse(options.body).change?.kind === 'delete') ||
           (url.endsWith('/versions/batch') && typeof options.body === 'string' && JSON.parse(options.body).action === 'delete')) {
           throw new RequestError('Confirm deletion again.', '请再次确认删除。', 401)
         }
@@ -111,6 +112,7 @@ export function useWorkspaceApi({ session, setSession }: {
       }
       throw new RequestError('Request failed. Check your input and try again.', await apiError(response), response.status)
     }
+    if (url.endsWith('/discussion') && response.status !== 200) throw new TypeError('Incomplete discussion')
     if (url.startsWith('/api/credits/audit?') && response.status !== 200) {
       throw new TypeError('Incomplete credit audit')
     }

@@ -20,6 +20,9 @@ import type {
 } from './versions'
 import type { Direction } from './producers'
 import { VersionComparison } from './VersionComparison'
+import { useVersionDiscussion } from './useVersionDiscussion'
+import { VersionDiscussion } from './VersionDiscussion'
+import { discussionCopy } from './versionDiscussion'
 import { VersionDiff } from './VersionDiff'
 import { useVersionSearch, VersionSearch, VersionTags } from './VersionSearch'
 import { ReusePanel } from './VersionReuse'
@@ -110,14 +113,20 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
   const key = `${songId}:${attempt}`
   const loading = needsVersionRead(result, key, latest)
   const nodes = result?.nodes ?? []
+  const notes = discussionCopy[lang]
+  const discussion = useVersionDiscussion(api, (id, count) => {
+    setResult(prev => prev?.nodes ? {
+      ...prev, nodes: prev.nodes.map(node => node.id === id ? { ...node, unresolved_count: count } : node),
+    } : prev)
+  })
   const batch = useVersionBatch({
     api, songId, nodes, currentId, lang, canDeleteCurrent: allowReuse, apply: applyBatch, setDeleting: onDeleting,
-    disabled: loading || !!result?.refreshFailed || !!unconfirmed || editing || tagging || marking ||
+    disabled: discussion.busy || loading || !!result?.refreshFailed || !!unconfirmed || editing || tagging || marking ||
       recording.busy || clearing.busy || restoring.busy,
   })
   const busy = editing || tagging || marking || batch.busy
   const historyBusy = recording.busy || clearing.busy
-  const writing = busy || historyBusy || restoring.busy
+  const writing = busy || historyBusy || restoring.busy || discussion.busy
   const read = useEffectEvent((signal: AbortSignal) => loadVersions(api, songId, signal))
   useEffect(() => {
     // A background read must not overwrite a confirmed write.
@@ -161,6 +170,7 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
     if (removed.size) {
       select({ removed })
       if (reuseId && removed.has(reuseId)) setReuseId(null)
+      if (discussion.selected && removed.has(discussion.selected)) discussion.close()
       setLastPick(null)
       onDeleted?.(removed)
     }
@@ -378,6 +388,7 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
             const expanded = allowReuse && reuseId === node.id
             const favoriteLabel = node.favorite ? copy.remove : copy.favorite
             const name = `V${node.version_number}`
+            const discussing = discussion.selected === node.id
             const recommended = node.id === recommendedId
             const releaseLabel = node.is_release ? copy.clearRelease : copy.setRelease
             const releaseAction = (
@@ -412,6 +423,11 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
                 </div>
                 <div className="version-actions">
                   {batch.toggle(node)}
+                  <button type="button" aria-expanded={discussing} disabled={discussion.busy || loading || batch.busy}
+                    aria-label={`${discussing ? notes.close : notes.title} ${name} · ${notes.unresolved} ${node.unresolved_count ?? 0}`}
+                    onClick={() => discussing ? discussion.close() : discussion.load(node.id)}>
+                    {discussing ? notes.close : notes.title} · {notes.unresolved} {node.unresolved_count ?? 0}
+                  </button>
                   <button type="button" aria-label={`${node.milestone ? copy.unmark : copy.mark} ${name}`}
                     aria-pressed={!!node.milestone} disabled={busy || loading || !!result.refreshFailed}
                     onClick={() => setMilestone(node.id, !node.milestone)}>
@@ -438,6 +454,8 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
                     {expanded ? reuse.close : reuse.open}
                   </button>
                 </div>
+                {discussing && <VersionDiscussion discussion={discussion} id={node.id} name={name} lang={lang}
+                  count={node.unresolved_count ?? 0} draftRevision={node.id === currentId ? revision : undefined} />}
                 {expanded && <ReusePanel key={snapshotKey} api={api} id={node.id} nodes={nodes}
                   disabled={loading || busy} choose={onReuse} />}
               </li>

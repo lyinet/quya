@@ -100,6 +100,7 @@ pub(super) async fn request_with_method(
                 "generation_queue_conflict"
             }
             StatusCode::CONFLICT if path.ends_with("/cancel") => "generation_not_queued",
+            StatusCode::CONFLICT if path.ends_with("/discussion") => "discussion_changed",
             StatusCode::CONFLICT => "draft_changed",
             StatusCode::METHOD_NOT_ALLOWED => "method_not_allowed",
             _ => unreachable!(),
@@ -155,6 +156,8 @@ fn openapi_declares_catalog_security_and_payloads() {
         ("/api/songs/{song_id}/version-tree", "get", "200"),
         ("/api/songs/{song_id}/versions/batch", "post", "200"),
         ("/api/songs/{song_id}/version-search", "post", "200"),
+        ("/api/versions/{version_id}/discussion", "get", "200"),
+        ("/api/versions/{version_id}/discussion", "post", "200"),
         ("/api/versions/{version_id}/tags", "put", "204"),
         ("/api/versions/{version_id}/milestone", "put", "204"),
         ("/api/songs/{song_id}/release-sheet", "get", "200"),
@@ -231,6 +234,12 @@ fn openapi_declares_catalog_security_and_payloads() {
         );
     }
     assert_eq!(schemas["SetVersionTags"]["required"], json!(["tags"]));
+    for name in ["Project", "SongVersion", "VersionNode"] {
+        assert_eq!(
+            schemas[name]["properties"]["unresolved_count"]["type"],
+            "integer"
+        );
+    }
     assert_eq!(schemas["SetMilestone"]["required"], json!(["milestone"]));
     for name in ["VersionNode", "SongVersion", "SetMilestone"] {
         assert_eq!(schemas[name]["properties"]["milestone"]["type"], "boolean");
@@ -1557,4 +1566,65 @@ async fn project_archive_is_private_read_only_and_excludes_trashed_projects() {
         request(&app, &a, &path, None, StatusCode::NOT_FOUND).await;
     })
     .await;
+}
+
+#[tokio::test]
+async fn discussion_requires_a_session_before_read_or_change() {
+    let app = app_with_state(AppState::unconfigured());
+    let path = format!("/api/versions/{}/discussion", Uuid::nil());
+    for input in [None, Some(json!({}))] {
+        request(&app, "", &path, input, StatusCode::UNAUTHORIZED).await;
+    }
+}
+
+#[tokio::test]
+async fn private_version_threads_survive_reload_and_match_catalog_counts() {
+    use StatusCode as S;
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        let repo = Workspace::new(db.clone(), owner);
+        let project = repo.create_project("Synthetic", "").await.unwrap();
+        let song = repo.create_song(project.id, "Mock").await.unwrap();
+        let version = repo.create_version(song.id, &serde_json::from_value(json!({})).unwrap()).await.unwrap();
+        sqlx::query("INSERT INTO lyrics (version_id, sections) VALUES ($1, $2)")
+            .bind(version.id)
+            .bind(json!([{"kind":"verse","text":"Alpha\n\nBeta","annotation":"omit"}]))
+            .execute(&db).await.unwrap();
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let access = issue_token(&state, owner, "access", 60).unwrap();
+        let foreign = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let path = format!("/api/versions/{}/discussion", version.id);
+        let post = json!({"revision":0,"change":{"kind":"add","body":"Note","line":{
+            "section":1,"line":3,"lyric_revision":1}}});
+        for input in [None, Some(post.clone())] {
+            request(&app, &foreign, &path, input, S::NOT_FOUND).await;
+        }
+        let saved = request(&app, &access, &path, Some(post.clone()), S::OK).await;
+        assert_eq!(saved["sections"], json!(["Alpha\n\nBeta"]));
+        assert_eq!(saved["threads"][0]["anchor"]["quote"], "Beta");
+        assert_eq!(request(&app, &access, &path, None, S::OK).await, saved);
+        request(&app, &access, &path, Some(post), S::CONFLICT).await;
+        let id = &saved["threads"][0]["comment"]["id"];
+        let reply = json!({"revision":1,"change":{"kind":"reply","thread_id":id,"body":"Reply"}});
+        request(&app, &access, &path, Some(reply), S::OK).await;
+        let page = || Page::new(10, 0).unwrap();
+        for (revision, resolved, count) in [(2, true, 0), (3, false, 1)] {
+            let resolve = json!({"revision":revision,"change":{"kind":"resolve","thread_id":id,"resolved":resolved}});
+            request(&app, &access, &path, Some(resolve), S::OK).await;
+            assert_eq!(repo.projects(page()).await.unwrap()[0].unresolved_count, count);
+            assert_eq!(repo.versions(song.id, page()).await.unwrap()[0].unresolved_count, count as i32);
+            assert_eq!(repo.version_tree(song.id, page()).await.unwrap()[0].unresolved_count, count as i32);
+        }
+        sqlx::query("UPDATE projects SET deleted_at=now() WHERE id=$1").bind(project.id).execute(&db).await.unwrap();
+        let delete = json!({"revision":4,"change":{"kind":"delete","id":id}});
+        for input in [None, Some(delete.clone())] {
+            request(&app, &access, &path, input, S::NOT_FOUND).await;
+        }
+        sqlx::query("UPDATE projects SET deleted_at=NULL WHERE id=$1").bind(project.id).execute(&db).await.unwrap();
+        let result = request(&app, &access, &path, Some(delete), S::OK).await;
+        assert_eq!(result["threads"], json!([]));
+        assert_eq!(repo.project(project.id).await.unwrap().unresolved_count, 0);
+    }).await;
 }

@@ -1,0 +1,47 @@
+.version-discussion {
+  flex: 1 0 100%;
+  min-width: 0;
+  display: grid;
+  gap: .55rem;
+  padding: .8rem;
+  border-radius: 12px;
+  background: var(--tint);
+  overflow-wrap: anywhere;
+}
+.version-discussion fieldset, .comment-composer, .comment-thread {
+  display: grid;
+  gap: .5rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.version-discussion label { display: grid; gap: .3rem; min-width: 0; }
+.version-discussion select, .version-discussion textarea {
+  min-width: 0;
+  max-width: 100%;
+  padding: .5rem;
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--surface);
+  color: var(--ink);
+}
+.version-discussion textarea { resize: vertical; }
+.comment-actions { display: flex; gap: .45rem; flex-wrap: wrap; align-items: center; }
+.comment-actions time { margin-inline-end: auto; font-size: .82rem; color: var(--muted); }
+.comment-thread {
+  padding: .7rem;
+  background: var(--surface);
+  border-radius: .6rem;
+  border-inline-start: .2rem solid var(--focus-ink);
+}
+.comment-thread[data-resolved="true"] { border-color: var(--line); }
+.comment-thread blockquote, .comment-reply {
+  padding-inline-start: .75rem;
+  margin: .2rem 0 .2rem .6rem;
+  border-inline-start: 2px solid var(--line);
+}
+.version-discussion .comment-text, .comment-thread blockquote { white-space: pre-wrap; color: var(--ink); }
+.version-discussion button { justify-self: start; }
+.version-discussion button:disabled { opacity: .55; cursor: not-allowed; }

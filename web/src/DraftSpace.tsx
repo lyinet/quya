@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { FormEvent, RefObject } from 'react'
 import type { AuthSession } from './auth'
-import { Load, useAction, useWorkspaceApi } from './WorkspaceApi'
+import { Load, RequestError, useAction, useWorkspaceApi } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import { destination, draftPayload, validSections } from './drafts'
 import type { Draft, DraftRoute, DraftSummary, Section, Source } from './drafts'
@@ -9,6 +9,7 @@ import type { ProducerRoute } from './producers'
 import { DirectionDetails } from './DirectionDetails'
 import { Locale, useText } from './locale'
 import { GenerationPanel } from './GenerationPanel'
+import { structureCopy } from './lyricStructureCopy'
 import { LyricStructureEditor } from './LyricStructureEditor'
 import type { GenerationHistoryLanguage } from './generations'
 import './drafts.css'
@@ -86,6 +87,15 @@ export function DraftEditor(props: EditorProps) {
     onReuse={choice => saved && setSeed(seedDraft(saved, choice))} />
 }
 
+function confirmsSave(saved: Draft, submitted: Section[], result: Draft) {
+  const matches = (sections: Section[]) => Array.isArray(sections) && sections.length === submitted.length &&
+    submitted.every(({ kind, text }, i) => sections[i]?.kind === kind && sections[i].text === text)
+  // save_draft returns the existing revision for an identical snapshot.
+  return result?.id === saved.id && result.project_id === saved.project_id && result.song_id === saved.song_id &&
+    result.version_id === saved.version_id && matches(result.sections) && Number.isSafeInteger(result.revision) &&
+    (result.revision > saved.revision || (result.revision === saved.revision && matches(saved.sections)))
+}
+
 function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, onReuse }: EditorProps & {
   seed?: DraftSeed, onSave: (draft: Draft) => void, onReuse: (choice: ReuseChoice) => void
 }) {
@@ -108,7 +118,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
   const [sections, setSections] = useState<Section[]>(() => saved?.sections ?? [seed?.section ?? {kind: 'verse', text: ''}])
   const [editNumber, setEditNumber] = useState(0)
   const [dirty, setDirty] = useState(false)
-  const { run, busy, error } = useAction()
+  const { run, busy, error, errorCode } = useAction()
   const guardRef = useContext(DraftLeaveGuard)
   const mayLeave = useCallback(() => !busy && (!dirty ||
     window.confirm(t('Discard your unsaved changes?', '放弃未保存的修改？'))), [busy, dirty, t])
@@ -146,12 +156,22 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
     (project || name.trim()) && (song || title.trim()))
   function submit(event: FormEvent) {
     event.preventDefault()
-    if (!canSave || busy || deleting || draftRemoved) return
+    if (canSave) persist(sections)
+  }
+
+  function persist(nextSections: Section[]) {
+    if (busy || deleting || draftRemoved || !validSections(nextSections)) return
     const start = source && { ...source, ...destination(project?.id ?? '', name, song?.id ?? '', title) }
-    const payload = draftPayload(sections, saved?.revision ?? 0, start)
-    void run(signal => api<Draft>(`/api/drafts/${id}`, {
-      method: 'PUT', signal, body: JSON.stringify(payload),
-    }), next => {
+    const payload = draftPayload(nextSections, saved?.revision ?? 0, start)
+    void run(async signal => {
+      const result = await api<Draft>(`/api/drafts/${id}`, {
+        method: 'PUT', signal, body: JSON.stringify(payload),
+      })
+      if (saved && !confirmsSave(saved, nextSections, result)) {
+        throw new RequestError(structureCopy.en.unconfirmed, structureCopy.zh.unconfirmed, undefined, 'draft_unconfirmed')
+      }
+      return result
+    }, next => {
       setDirty(false)
       if (!saved) navigate(`/drafts/${next.id}`)
       else onSave(next)
@@ -196,8 +216,10 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
             deletedVersions={deletedVersions} language={generationLanguage} onVersion={setLatest} />}
         </aside>
         <LyricStructureEditor api={api} sections={sections} update={update} lockedSection={seed?.section}
+          saveReplacement={saved && validSections(sections) ? persist : undefined}
           revision={saved?.revision} analysisLanguage={generationLanguage[0]} editNumber={editNumber}
-          dirty={dirty} busy={busy} canSave={Boolean(canSave)} error={error} />
+          dirty={dirty} busy={busy} canSave={Boolean(canSave)} error={error}
+          unconfirmed={errorCode === 'draft_unconfirmed'} />
       </fieldset>}
       {saved && <VersionTree key={saved.id} api={api} songId={saved.song_id} revision={saved.revision}
         currentId={saved.version_id} base={saved.direction} latest={latest}

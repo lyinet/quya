@@ -25,6 +25,7 @@ function editor(t, sections, lang = 'en') {
     calls.push({ path, method, signal, data })
     if (path === '/api/drafts/analyze') return state.analyze()
     if (state.failSave) throw new TypeError('offline')
+    if (state.saveResponse) return state.saveResponse(draft, data)
     draft = { ...draft, sections: data.sections, revision: data.revision + 1 }
     return draft
   }
@@ -199,4 +200,59 @@ test('lyric structure blocks overflow without dirtying the draft and keeps all e
   assert.deepEqual(calls[1].data, calls[0].data)
   assert.equal(calls[1].data.revision, 7)
   assert.match(container.textContent, /Saved · Revision 8/)
+})
+
+test('rhyme replacement keeps edits retryable when a successful PUT returns a stale or unrelated snapshot', async t => {
+  const verse = { kind: 'verse', text: 'Light!\n\nOther' }
+  const chorus = { kind: 'chorus', text: 'Echo' }
+  const { render, fields, state, edit, click, calls, button, container, save, choose } = editor(t, [verse, chorus])
+  await render()
+  await edit(1, 'Pending edit')
+  fields()[0].selectionStart = fields()[0].selectionEnd = 0
+  await click('Find rhymes 1')
+  state.saveResponse = old => old
+  await click('Replace and save with Night · Noun')
+  const sections = [{ ...verse, text: 'Night!\n\nOther' }, { ...chorus, text: 'Pending edit' }]
+  assert.deepEqual(calls[0].data, { revision: 7, sections })
+  assert.deepEqual(fields().map(fieldText), sections.map(s => s.text))
+  assert.equal(button('Save draft').getAttribute('disabled'), null,
+    'A stale PUT response must not mark the local rhyme replacement as saved')
+  assert.match(container.textContent, /Unsaved changes · Revision 7/)
+  assert.match(container.textContent, /Could not confirm the saved lyrics/)
+  await choose('Lyric editor language', 'zh')
+  assert.match(container.textContent, /无法确认已保存的歌词/)
+  await choose('歌词编辑器语言', 'zh-TW')
+  assert.match(container.textContent, /無法確認已儲存的歌詞/)
+  await choose('歌詞編輯器語言', 'en')
+  for (const override of [
+    { id: 'other' }, { song_id: 'other' }, { version_id: 'other' }, { project_id: 'other' },
+    { sections: [verse, chorus] }, { sections: [sections[1], sections[0]] },
+    { sections: [{ ...sections[0], kind: 'bridge' }, sections[1]] },
+    { revision: 7 }, { revision: 6 }, { revision: 8.5 },
+  ]) {
+    state.saveResponse = old => ({ ...old, revision: 8, sections, ...override })
+    await save()
+    assert.match(container.textContent, /Unsaved changes · Revision 7/)
+    assert.deepEqual(calls.at(-1).data, calls[0].data)
+  }
+  state.saveResponse = undefined
+  await save()
+  assert.deepEqual(calls.at(-1).data, calls[0].data)
+  assert.match(container.textContent, /Saved · Revision 8/)
+  assert.doesNotMatch(container.textContent, /Could not confirm the saved lyrics/)
+})
+
+test('rhyme replacement back to the saved text accepts an unchanged revision from an idempotent save', async t => {
+  const { render, fields, edit, click, calls, state, button, container } = editor(t, [{ kind: 'verse', text: 'Night' }])
+  await render()
+  await edit(0, 'Light')
+  fields()[0].selectionStart = fields()[0].selectionEnd = 0
+  state.saveResponse = old => old
+  await click('Find rhymes 1')
+  await click('Replace and save with Night · Noun')
+  assert.deepEqual(calls[0].data, { revision: 7, sections: [{ kind: 'verse', text: 'Night' }] })
+  assert.match(container.textContent, /Saved · Revision 7/)
+  assert.notEqual(button('Save draft').getAttribute('disabled'), null)
+  const paper = container.findAll('SECTION').find(el => el.getAttribute('class') === 'draft-paper')
+  assert.equal(paper.findAll('P').some(el => el.getAttribute('role') === 'alert'), false)
 })

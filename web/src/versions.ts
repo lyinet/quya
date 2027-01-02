@@ -22,6 +22,7 @@ export interface VersionNode {
   mock: boolean | null
   favorite: boolean
   milestone?: boolean
+  unresolved_count?: number
   is_release: boolean
   rating: Rating | null
   blind_wins: number
@@ -378,6 +379,8 @@ export async function loadVersions(api: RequestApi, songId: string, signal: Abor
     )
     for (const node of page) {
       if ((node.tags !== undefined && !validTags(node.tags, validStoredTag))
+        || (node.unresolved_count !== undefined &&
+          (!Number.isSafeInteger(node.unresolved_count) || node.unresolved_count < 0))
         || (node.milestone !== undefined && typeof node.milestone !== 'boolean')
         || (node.change_summary !== undefined && typeof node.change_summary !== 'string')) {
         throw new TypeError('Invalid version metadata')

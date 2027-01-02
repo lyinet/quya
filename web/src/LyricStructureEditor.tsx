@@ -1,4 +1,4 @@
-import { useContext, useRef, useState } from 'react'
+import { useContext, useLayoutEffect, useRef, useState } from 'react'
 import {
   duplicateSection, kinds, moveSection, nextSection, planStructure, sectionLimit, structureTemplates, validSections,
 } from './drafts'
@@ -7,6 +7,10 @@ import { generationHistoryCopy, generationHistoryLanguages, generationLanguage }
 import type { GenerationHistoryLanguage } from './generations'
 import { Locale } from './locale'
 import { LyricAnalysisPanel } from './LyricAnalysisPanel'
+import { RhymePicker } from './RhymePicker'
+import { rhymeCopy } from './rhymeCopy'
+import { replaceRhyme, rhymeTarget } from './rhymeSuggestions'
+import type { RhymeTarget } from './rhymeSuggestions'
 import { structureCopy } from './lyricStructureCopy'
 import type { RequestApi } from './WorkspaceApi'
 
@@ -53,6 +57,7 @@ const nameIndex = { en: 0, zh: 1, 'zh-Hant': 2 } as const
 type EditorProps = StructureProps & {
   api: RequestApi
   lockedSection?: Section
+  saveReplacement?: (next: Section[]) => void
   revision?: number
   analysisLanguage?: GenerationHistoryLanguage
   editNumber: number
@@ -60,10 +65,11 @@ type EditorProps = StructureProps & {
   busy: boolean
   canSave: boolean
   error: string
+  unconfirmed: boolean
 }
 
 export function LyricStructureEditor({
-  sections, update, api, lockedSection, revision, analysisLanguage, editNumber, dirty, busy, canSave, error,
+  sections, update, api, lockedSection, saveReplacement, revision, analysisLanguage, editNumber, dirty, busy, canSave, error, unconfirmed,
 }: EditorProps) {
   const locale = useContext(Locale)
   const [selected, setSelected] = useState<GenerationHistoryLanguage>()
@@ -71,6 +77,9 @@ export function LyricStructureEditor({
   const copy = structureCopy[lang]
   const paper = useRef<HTMLElement>(null)
   const [keys, setKeys] = useState(() => sections.map((_, i) => i))
+  const [picker, setPicker] = useState<{ index: number, edit: number, target?: RhymeTarget }>()
+  const selection = useRef<{ index: number, start: number, end: number } | null>(null)
+  const words = rhymeCopy[lang]
   const full = sections.length >= sectionLimit
   const invalid = sections.map(s => !validSections([s]))
 
@@ -88,6 +97,35 @@ export function LyricStructureEditor({
     if (sections[index] === lockedSection) return
     update(sections.map((section, i) => i === index ? { ...section, ...change } : section))
   }
+
+  function findRhymes(index: number) {
+    const field = paper.current?.querySelectorAll('textarea')[index]
+    if (!field || busy || sections[index] === lockedSection) return
+    const target = rhymeTarget(sections[index], field.selectionStart ?? 0, field.selectionEnd ?? 0)
+    setPicker({ index, edit: editNumber, target })
+  }
+
+  function replace(target: RhymeTarget, word: string) {
+    if (busy || !picker || picker.edit !== editNumber || target.section === lockedSection) return
+    const { index } = picker
+    const next = replaceRhyme(sections, index, target, word)
+    if (!next) return
+    const start = target.selectionStart
+    selection.current = { index, start, end: start + word.length }
+    setPicker(undefined)
+    update(next)
+    // Submit the replaced snapshot directly. React state still holds the old text.
+    saveReplacement?.(next)
+  }
+
+  useLayoutEffect(() => {
+    if (busy || !selection.current) return
+    const { index, start, end } = selection.current
+    selection.current = null
+    const field = paper.current?.querySelectorAll('textarea')[index]
+    field?.focus()
+    field?.setSelectionRange?.(start, end)
+  }, [busy, editNumber])
 
   function jump(section: number, line?: number) {
     const field = paper.current?.querySelectorAll('textarea')[section - 1]
@@ -122,10 +160,12 @@ export function LyricStructureEditor({
     </div>
     {invalid.includes(true) && <p className="structure-note">* {copy.fill}</p>}
     <TemplatePicker lang={lang} sections={sections} update={arrange} />
+    <p className="structure-note">{words.help}</p>
     {full && <p className="structure-note" role="status">{copy.full}</p>}
     {sections.map((section, i) => {
       const { kind, text } = section
       const locked = section === lockedSection
+      const open = !locked && picker?.index === i && picker.edit === editNumber
       return <div className="draft-section" key={keys[i]}>
         <div className="draft-line">
           <b>{String(i + 1).padStart(2, '0')}</b>
@@ -145,8 +185,16 @@ export function LyricStructureEditor({
         </div>
         {locked && <p>{copy.locked}</p>}
         <textarea required={!locked} readOnly={locked} rows={4} value={text} onChange={e => patch(i, { text: e.target.value })}
+          onSelect={() => { if (open) findRhymes(i) }}
           placeholder={copy.placeholder} aria-label={copy.title + ' ' + (i + 1)} />
-        <p className={text && invalid[i] ? 'form-error' : ''}>{[...text].length} / 4000</p>
+        <div className="rhyme-tools">
+          <button type="button" className="text-button" disabled={locked || !text.trim()}
+            aria-label={words.find + ' ' + (i + 1)} aria-expanded={open}
+            onClick={() => findRhymes(i)}>{words.find}</button>
+          <p className={text && invalid[i] ? 'form-error' : ''}>{[...text].length} / 4000</p>
+        </div>
+        {open && <RhymePicker lang={lang} index={i} target={picker.target} dirty={dirty}
+          autoSave={!!saveReplacement} choose={replace} close={() => setPicker(undefined)} />}
       </div>
     })}
     <button type="button" className="secondary-button" disabled={full}
@@ -160,6 +208,6 @@ export function LyricStructureEditor({
         : `${dirty ? copy.dirty : copy.saved} · ${copy.revision} ${revision}`}</span>
       <button className="primary-button" disabled={busy || !canSave}>{busy ? copy.saving : copy.save}</button>
     </div>
-    {error && <p role="alert" className="form-error">{error}</p>}
+    {error && <p role="alert" className="form-error">{unconfirmed ? copy.unconfirmed : error}</p>}
   </section>
 }

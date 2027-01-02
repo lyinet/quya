@@ -15,3 +15,4 @@ pub mod project_trash;
 pub mod providers;
 pub mod repository;
 pub mod version_batch;
+pub mod version_discussion;

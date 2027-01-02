@@ -6,6 +6,7 @@ import { ProjectDetails, ProjectStatsPanel } from './ProjectStatsPanel'
 import { ProjectExportPanel } from './ProjectExportPanel'
 import { ProjectBudgetPanel } from './ProjectBudgetPanel'
 import { ProjectTakeComparisonPanel } from './ProjectTakeComparisonPanel'
+import { discussionCopy } from './versionDiscussion'
 import { exportCopy } from './projectExport'
 import { releasePackageCopy } from './releasePackageCopy'
 import { statsCopy } from './projectStats'
@@ -245,6 +246,7 @@ export function ProjectLibrary({ api, onProjectsChanged }: { api: RequestApi, on
         {!items.length && <p role="status">{copy.noProjects}</p>}
         {items.slice(0, 20).map(project => <article className="placeholder-panel" key={project.id}>
         <strong>{project.name}</strong>
+        <p>{discussionCopy[lang === 'zh-CN' ? 'zh' : lang === 'zh-TW' ? 'zh-Hant' : 'en'].unresolved} · {project.unresolved_count ?? 0}</p>
         {project.description && <p>{project.description}</p>}
         <div className="account-actions">
           <button type="button" className="secondary-button" disabled={busy} onClick={() => open('template', project)}>{copy.saveTemplate}</button>
