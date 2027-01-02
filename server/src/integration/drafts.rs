@@ -46,6 +46,38 @@ pub(super) async fn save(app: &Router, auth: &str, path: &str, body: &Value, sta
 }
 
 #[tokio::test]
+async fn section_review_endpoints_are_private_and_document_conflicts() {
+    let path = format!("/api/drafts/{}/section-review", Uuid::nil());
+    let app = app_with_state(AppState::unconfigured());
+    request(&app, "", &path, None, S::UNAUTHORIZED).await;
+    request(
+        &app,
+        "",
+        &path,
+        Some(json!({"version":0,"revision":1,
+        "change":{"kind":"add","section":1,"body":"Fixture"}})),
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
+    let route = &doc["paths"]["/api/drafts/{id}/section-review"];
+    for method in ["get", "post"] {
+        assert_eq!(route[method]["security"], json!([{"bearerAuth":[]}]));
+        assert_eq!(
+            route[method]["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/SectionReview"
+        );
+    }
+    for code in ["400", "409", "422"] {
+        assert!(route["post"]["responses"][code].is_object());
+    }
+    let schemas = &doc["components"]["schemas"];
+    assert!(schemas["SaveDraft"]["properties"]["section_origins"].is_object());
+    assert!(schemas["Draft"]["properties"]["review_counts"].is_object());
+    assert!(schemas["LyricSection"]["properties"]["review_counts"].is_null());
+}
+
+#[tokio::test]
 async fn invalid_melody_is_rejected_before_any_database_access() {
     use quya_server::drafts::DraftError;
     let state = AppState::unconfigured();

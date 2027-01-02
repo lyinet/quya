@@ -102,6 +102,12 @@ export function useWorkspaceApi({ session, setSession }: {
       if (url === '/api/generations' && response.status === 409) {
         throw new RequestError('Reopen the latest draft before generating.', '请重新打开最新草稿后再生成。')
       }
+      if (response.status === 409 && url.endsWith('/provider-comparison')) {
+        throw new RequestError('Comparison changed.', '盲评已变更。', 409)
+      }
+      if (response.status === 409 && url.endsWith('/section-review')) {
+        throw new RequestError('Review changed.', '段落批注已变更。', 409)
+      }
       if (response.status === 409 && url.startsWith('/api/drafts/')) {
         throw new RequestError('The draft, direction or source has changed. Copy your edits before reopening the draft or choosing the source again.',
           '草稿、方向或来源已更新。请先复制修改内容，再重新打开草稿或重新选择来源。')
@@ -118,6 +124,8 @@ export function useWorkspaceApi({ session, setSession }: {
       throw new TypeError('Unconfirmed sharing change')
     }
     if (url === providerDrillPath && response.status !== 200) throw new TypeError('Incomplete drill response')
+    if (url.endsWith('/provider-comparison') && response.status !== 200) throw new TypeError('Incomplete comparison')
+    if (url.endsWith('/section-review') && response.status !== 200) throw new TypeError('Incomplete section review')
     if (url.endsWith('/discussion') && response.status !== 200) throw new TypeError('Incomplete discussion')
     if (url.startsWith('/api/credits/audit?') && response.status !== 200) {
       throw new TypeError('Incomplete credit audit')

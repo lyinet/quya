@@ -80,6 +80,7 @@ pub(super) async fn run(
         }
         let local = crate::providers::LocalMusicProvider {
             route: decision.provider,
+            variation: None,
             scenario,
             attempt: job.attempts,
         };

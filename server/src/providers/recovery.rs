@@ -3,6 +3,7 @@
 use super::{
     Media, MockProvider, MusicProvider, ProviderError, ProviderResult, preview_tone, seed,
 };
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -47,6 +48,28 @@ pub(crate) struct LocalMusicProvider {
     pub route: MockRoute,
     pub scenario: Option<MockScenario>,
     pub attempt: i32,
+    pub variation: Option<u32>,
+}
+
+const B_OFFSET: u32 = 37;
+
+impl LocalMusicProvider {
+    /// Sample inside the simulators. Both receive the exact same creative input.
+    /// A uniform starting pitch and a symmetric gap hide the usual fixed B offset.
+    pub(crate) fn blind_pair(rng: &mut impl Rng) -> [Self; 2] {
+        let first = rng.gen_range(0..440);
+        let gap = rng.gen_range(B_OFFSET..=440 - B_OFFSET);
+        let local = |route, shift| Self {
+            route,
+            variation: Some(shift),
+            scenario: None,
+            attempt: 1,
+        };
+        [
+            local(MockRoute::MockA, first),
+            local(MockRoute::MockB, (first + gap - B_OFFSET) % 440),
+        ]
+    }
 }
 
 impl MusicProvider for LocalMusicProvider {
@@ -65,14 +88,22 @@ impl MusicProvider for LocalMusicProvider {
             _ => {}
         }
         match self.route {
-            MockA => MockProvider.generate_music(prompt).await,
+            MockA if self.variation.is_none() => MockProvider.generate_music(prompt).await,
             route => {
                 // Distinct deterministic test tones, identical billing and format.
-                let offset = if route == MockB { 37 } else { 73 };
+                let offset = match route {
+                    MockA => 0,
+                    MockB => B_OFFSET,
+                    MockC => 73,
+                };
+                let pitch = match self.variation {
+                    Some(shift) => seed(prompt) % 440 + offset + shift,
+                    None => seed(prompt).wrapping_add(offset),
+                };
                 Ok(super::Generated {
                     output: Media {
                         content_type: "audio/wav",
-                        bytes: preview_tone(seed(prompt).wrapping_add(offset)),
+                        bytes: preview_tone(pitch),
                     },
                     cost_credits: super::MOCK_MUSIC_COST,
                 })

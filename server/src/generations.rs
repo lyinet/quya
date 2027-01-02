@@ -2,11 +2,16 @@
 //! one database commit, with the existing leased queue between them.
 mod attachment;
 mod batch;
+mod comparison;
 mod drill;
 mod profiles;
 pub use attachment::GenerationAttachment;
 pub use batch::{
     GenerationAction, GenerationBatch, GenerationItem, GenerationOutcome, GenerationReceipt,
+};
+pub use comparison::{
+    ComparisonAction, ComparisonCommand, ComparisonPair, ComparisonReveal, ProviderComparison,
+    ProviderScore,
 };
 pub(crate) use drill::drill_standby;
 pub use drill::{DrillTask, ProviderDrill, RunDrill};
@@ -309,6 +314,8 @@ pub enum GenerationError {
     NotReorderable,
     #[error("Provider drill changed")]
     DrillConflict,
+    #[error("Provider comparison changed")]
+    ComparisonConflict,
     #[error("The generation queue changed")]
     QueueConflict,
 }
@@ -361,6 +368,19 @@ struct PreviousPreview {
 }
 
 impl Source {
+    async fn lock(conn: &mut PgConnection, owner: Uuid, draft_id: Uuid) -> sqlx::Result<Self> {
+        sqlx::query_as(
+            "SELECT s.id AS song_id, s.project_id, l.revision, l.head_revision, v.params, l.sections
+             FROM lyrics l JOIN song_versions v ON v.id = l.version_id
+             JOIN active_songs s ON s.id = v.song_id WHERE s.user_id=$1 AND l.draft_id=$2
+             FOR UPDATE OF l",
+        )
+        .bind(owner)
+        .bind(draft_id)
+        .fetch_one(conn)
+        .await
+    }
+
     // A source version may carry an unrelated copy and label. Only the
     // authenticated selection or the previous job can provide these fields.
     fn preview_params(
@@ -519,16 +539,7 @@ impl Workspace {
         // may insert a referencing job for this draft in the same transaction.
         lock_queue(&mut tx).await?;
         // Serialize duplicate submissions with each other and with lyric edits.
-        let source: Source = sqlx::query_as(
-            "SELECT s.id AS song_id, s.project_id, l.revision, l.head_revision, v.params, l.sections
-             FROM lyrics l JOIN song_versions v ON v.id = l.version_id
-             JOIN active_songs s ON s.id = v.song_id WHERE s.user_id=$1 AND l.draft_id=$2
-             FOR UPDATE OF l",
-        )
-        .bind(self.user_id)
-        .bind(input.draft_id)
-        .fetch_one(&mut *tx)
-        .await?;
+        let source = Source::lock(&mut tx, self.user_id, input.draft_id).await?;
         if source.revision != input.revision {
             return Err(GenerationError::Changed);
         }

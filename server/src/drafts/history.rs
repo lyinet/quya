@@ -158,6 +158,7 @@ impl Workspace {
         } else {
             left
         };
+        super::review::remap(&mut tx, &current, &source.sections, None, true).await?;
         sqlx::query(
             "UPDATE lyrics SET head_revision = $2, sections = $3, melody = $4, alignment = $5,
              revision = revision + 1, updated_at = clock_timestamp()

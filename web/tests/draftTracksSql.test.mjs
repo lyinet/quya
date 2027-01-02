@@ -26,6 +26,8 @@ function fixture(t) {
   db.exec(read('migrations/0034_draft_melody.sql').replaceAll('::jsonb', '')
     .replaceAll('jsonb_typeof', 'json_type').replaceAll('jsonb_array_length', 'json_array_length'))
   db.exec(read('migrations/0035_draft_alignment.sql').replaceAll('jsonb_typeof', 'json_type'))
+  db.exec(read('migrations/0041_draft_section_reviews.sql')
+    .replaceAll('jsonb_typeof', 'json_type').replaceAll('jsonb_array_length', 'json_array_length'))
   // SQLite cannot add a composite foreign key with ALTER TABLE. Apply both
   // clauses of 0037 at table creation and exercise the same checks and FK.
   const merge = read('migrations/0037_draft_merge.sql')
@@ -198,4 +200,37 @@ test('draft SQL stores the alignment alongside the melody and clears it independ
   assert.equal(readDraft().alignment, null)
   assert.equal(readDraft().revision, 2)
   assert.deepEqual(JSON.parse(readDraft().melody), melody)
+})
+
+test('section review SQL reopens counts and detached replies without changing lyric content or revision', t => {
+  const { db, create, readDraft, edit } = fixture(t)
+  const verse = { kind: 'verse', text: 'Dawn' }
+  const chorus = { kind: 'chorus', text: 'Echo' }
+  create([], null, JSON.stringify([verse, chorus]))
+  const queries = read('src/drafts/review.rs').split('"')
+  const save = db.prepare(queries.find(s => s.startsWith('INSERT INTO draft_section_reviews')))
+  const load = db.prepare(queries.find(s => s.startsWith('SELECT version, threads FROM draft_section_reviews')))
+  const thread = { section: 2, original_section: 2, quote: chorus.text, source_revision: 1, source_kind: 'chorus',
+    comment: { id: 'root', body: 'Lift this phrase' }, replies: [{ id: 'child', body: 'Try a harmony' }], resolved: false }
+  const store = (version, sections, orphaned) => save.run({
+    $1: 'draft', $2: version, $3: JSON.stringify([thread]), $4: JSON.stringify({ sections, orphaned }),
+  })
+  assert.equal(readDraft().review_counts, null)
+  store(2, [0, 1], 0)
+  assert.deepEqual(JSON.parse(readDraft().review_counts), { sections: [0, 1], orphaned: 0 })
+  assert.equal(readDraft('draft', 'guest'), undefined)
+  assert.equal(readDraft().revision, 1)
+  assert.deepEqual(JSON.parse(readDraft().sections), [verse, chorus])
+  db.exec('BEGIN')
+  edit([], null, JSON.stringify([verse]))
+  thread.section = null
+  store(3, [0], 1)
+  db.exec('COMMIT')
+  assert.deepEqual(JSON.parse(readDraft().review_counts), { sections: [0], orphaned: 1 })
+  const saved = load.get({ $1: 'draft' })
+  assert.equal(saved.version, 3)
+  assert.deepEqual(JSON.parse(saved.threads), [thread])
+  assert.deepEqual(JSON.parse(readDraft().sections), [verse])
+  db.exec("DELETE FROM lyrics WHERE draft_id='draft'")
+  assert.equal(load.get({ $1: 'draft' }), undefined)
 })

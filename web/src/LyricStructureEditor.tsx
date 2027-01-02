@@ -2,7 +2,9 @@ import { useContext, useLayoutEffect, useRef, useState } from 'react'
 import {
   duplicateSection, kinds, moveSection, nextSection, planStructure, sectionLimit, structureTemplates, validSections,
 } from './drafts'
-import type { Section, StructureTemplate } from './drafts'
+import type { Draft, Section, StructureTemplate } from './drafts'
+import { SectionComments, useSectionReview } from './SectionReview'
+import { reviewCopy } from './sectionReviewCopy'
 import { generationHistoryCopy, generationHistoryLanguages, generationLanguage } from './generations'
 import type { GenerationHistoryLanguage } from './generations'
 import { Locale } from './locale'
@@ -66,6 +68,9 @@ const nameIndex = { en: 0, zh: 1, 'zh-Hant': 2 } as const
 
 type EditorProps = StructureProps & {
   api: RequestApi
+  saved?: Draft
+  origins?: (number | null)[]
+  onArrange: (positions: (number | null)[]) => void
   melody: MelodyNote[]
   editMelody: (notes: MelodyNote[]) => void
   alignment: AlignmentSettings | null
@@ -84,6 +89,7 @@ type EditorProps = StructureProps & {
 }
 
 export function LyricStructureEditor({
+  saved, origins, onArrange,
   melody, editMelody, alignment, editAlignment, hasArrangement,
   sections, update, api, lockedSection, saveReplacement, revision, analysisLanguage, editNumber, dirty, busy, canSave, error, unconfirmed,
 }: EditorProps) {
@@ -91,7 +97,10 @@ export function LyricStructureEditor({
   const [selected, setSelected] = useState<GenerationHistoryLanguage>()
   const lang = selected ?? locale
   const copy = structureCopy[lang]
-  const paper = useRef<HTMLElement>(null)
+  // Inline review composers can add textareas between lyric fields.
+  const lyricFields = useRef<(HTMLTextAreaElement | null)[]>([])
+  const review = useSectionReview(api, saved, busy || dirty)
+  const notes = reviewCopy[lang]
   const [keys, setKeys] = useState(() => sections.map((_, i) => i))
   const nextKey = useRef(sections.length)
   // A reused chorus locks its text until first save. Its accompaniment is editable.
@@ -108,6 +117,12 @@ export function LyricStructureEditor({
   // Typing changes an object in place in the order, so patch keeps the keys.
   function arrange(next: Section[]) {
     if (next === sections) return
+    if (saved) {
+      // Compose moves against the last save. A new object created by a
+      // duplicate or template has no original thread, even with equal text.
+      const source = new Map(sections.map((section, i) => [section, origins ? origins[i] : i + 1]))
+      onArrange(next.map(section => source.get(section) ?? null))
+    }
     const existing = new Map(sections.map((section, i) => [section, keys[i]]))
     setKeys(next.map(section => existing.get(section) ?? nextKey.current++))
     update(next)
@@ -119,7 +134,7 @@ export function LyricStructureEditor({
   }
 
   function findRhymes(index: number) {
-    const field = paper.current?.querySelectorAll('textarea')[index]
+    const field = lyricFields.current[index]
     if (!field || busy || keys[index] === lockedKey) return
     const target = rhymeTarget(sections[index], field.selectionStart ?? 0, field.selectionEnd ?? 0)
     setPicker({ index, edit: editNumber, target })
@@ -142,13 +157,13 @@ export function LyricStructureEditor({
     if (busy || !selection.current) return
     const { index, start, end } = selection.current
     selection.current = null
-    const field = paper.current?.querySelectorAll('textarea')[index]
+    const field = lyricFields.current[index]
     field?.focus()
     field?.setSelectionRange?.(start, end)
   }, [busy, editNumber])
 
   function jump(section: number, line?: number, range?: { start: number, end: number }) {
-    const field = paper.current?.querySelectorAll('textarea')[section - 1]
+    const field = lyricFields.current[section - 1]
     if (!field) return
     field.focus()
     if (line !== undefined) {
@@ -159,7 +174,7 @@ export function LyricStructureEditor({
     }
   }
 
-  return <section className="draft-paper" lang={lang} ref={paper} aria-label={copy.title}>
+  return <section className="draft-paper" lang={lang} aria-label={copy.title}>
     <div className="draft-line structure-heading">
       <h2>{copy.title}</h2>
       <span>{sections.length} / {sectionLimit} {copy.sections}</span>
@@ -190,6 +205,7 @@ export function LyricStructureEditor({
     <AlignmentClinicPanel lang={lang} sections={sections} notes={melody} settings={alignment}
       disabled={busy} change={editMelody} jump={jump} />
     <p className="structure-note">{words.help}</p>
+    {saved && dirty && <p className="structure-note">{notes.dirty} {notes.hint}</p>}
     {full && <p className="structure-note" role="status">{copy.full}</p>}
     {sections.map((section, i) => {
       const { kind, text } = section
@@ -213,7 +229,8 @@ export function LyricStructureEditor({
             onClick={() => arrange(sections.filter((_, index) => index !== i))}>×</button>
         </div>
         {locked && <p>{copy.locked}</p>}
-        <textarea required={!locked} readOnly={locked} rows={4} value={text} onChange={e => patch(i, { text: e.target.value })}
+        <textarea ref={field => { lyricFields.current[i] = field }}
+          required={!locked} readOnly={locked} rows={4} value={text} onChange={e => patch(i, { text: e.target.value })}
           onSelect={() => { if (open) findRhymes(i) }}
           placeholder={copy.placeholder} aria-label={copy.title + ' ' + (i + 1)} />
         <div className="rhyme-tools">
@@ -226,8 +243,11 @@ export function LyricStructureEditor({
           autoSave={!!saveReplacement} choose={replace} close={() => setPicker(undefined)} />}
         <ChordEditor lang={lang} index={i} chords={section.chords}
           change={chords => update(sections.map((s, j) => j === i ? { ...s, chords } : s))} />
+        {saved && <SectionComments lang={lang} review={review} section={origins ? origins[i] ?? 0 : i + 1}
+          label={`${notes.title} ${i + 1} · ${kinds[kind][nameIndex[lang]]}`} />}
       </div>
     })}
+    {saved && <SectionComments lang={lang} review={review} section={null} label={notes.removed} />}
     <button type="button" className="secondary-button" disabled={full}
       onClick={() => arrange([...sections, nextSection(sections)])}>
       ＋ {copy.add}

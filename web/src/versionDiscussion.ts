@@ -48,19 +48,21 @@ function natural(value: number) {
   return Number.isSafeInteger(value) && value >= 0
 }
 
+export function validMessage(m: VersionComment, ids: Set<string>) {
+  if (!m || typeof m.id !== 'string' || !m.id || ids.has(m.id) || !validComment(m.body) ||
+      typeof m.edited !== 'boolean' || typeof m.created_at !== 'string' ||
+      !Number.isFinite(Date.parse(m.created_at))) return false
+  ids.add(m.id)
+  return true
+}
+
 export function validDiscussion(value: unknown, id: string): value is Discussion {
   const d = value as Discussion
   if (d?.version_id !== id || !natural(d.revision) || !natural(d.lyric_revision) ||
       !Array.isArray(d.sections) || !d.sections.every(text => typeof text === 'string') ||
       (!d.lyric_revision && d.sections.length) || !Array.isArray(d.threads)) return false
   const ids = new Set<string>()
-  function message(m: VersionComment) {
-    if (!m || typeof m.id !== 'string' || !m.id || ids.has(m.id) || !validComment(m.body) ||
-        typeof m.edited !== 'boolean' || typeof m.created_at !== 'string' ||
-        !Number.isFinite(Date.parse(m.created_at))) return false
-    ids.add(m.id)
-    return true
-  }
+  const message = (m: VersionComment) => validMessage(m, ids)
   return d.threads.every(t => {
     if (!t || typeof t.resolved !== 'boolean' || !message(t.comment) ||
         !Array.isArray(t.replies) || !t.replies.every(message)) return false

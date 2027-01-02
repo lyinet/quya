@@ -13,6 +13,7 @@ import type { ProducerRoute } from './producers'
 import { DirectionDetails } from './DirectionDetails'
 import { Locale, useText } from './locale'
 import { GenerationPanel } from './GenerationPanel'
+import { ProviderComparisonPanel } from './ProviderComparisonPanel'
 import { structureCopy } from './lyricStructureCopy'
 import { LyricStructureEditor } from './LyricStructureEditor'
 import { generationPayload, isGenerationSnapshot } from './generations'
@@ -141,6 +142,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
   const [melody, setMelody] = useState<MelodyNote[]>(() => saved?.melody ?? [])
   const [alignment, setAlignment] = useState<AlignmentSettings | null>(() => saved?.alignment?.settings ?? null)
   const [editNumber, setEditNumber] = useState(0)
+  const [origins, setOrigins] = useState<(number | null)[]>()
   const [dirty, setDirty] = useState(false)
   const { run, busy: saving, error, errorCode, clearError } = useAction()
   const history = useAction()
@@ -192,6 +194,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
     const start = source && { ...source, ...destination(project?.id ?? '', name, song?.id ?? '', title) }
     const payload = {
       ...draftPayload(nextSections, saved?.revision ?? 0, start),
+      ...(saved && origins && { section_origins: origins }),
       ...((melody.length || saved?.melody?.length) && { melody }),
       ...((alignment || saved?.alignment) && { alignment }),
     }
@@ -224,6 +227,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
       return { next: result, unconfirmed: false }
     }, ({ next, unconfirmed }) => {
       setUnconfirmedSubmission(unconfirmed)
+      setOrigins(undefined)
       setDirty(false)
       if (!saved) navigate(`/drafts/${next.id}`)
       else onSave(next)
@@ -255,6 +259,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
     }, next => {
       clearError()
       setSections(next.sections)
+      setOrigins(undefined)
       setMelody(next.melody ?? [])
       setAlignment(next.alignment?.settings ?? null)
       setEditNumber(n => n + 1)
@@ -276,6 +281,9 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
           {backLabel}
         </button>
       </div>
+      {saved && !draftRemoved && <ProviderComparisonPanel key={saved.id + ':' + saved.revision}
+        api={api} draftId={saved.id} revision={saved.revision} dirty={dirty} locked={busy || deleting}
+        lang={generationLanguage[0] ?? lang} />}
       {!draftRemoved && <fieldset className="draft-layout" disabled={busy || deleting}>
         <aside>
           {/* Section edits mark themselves dirty. Queue controls never edit the draft. */}
@@ -305,6 +313,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
             deletedVersions={deletedVersions} language={generationLanguage} onVersion={setLatest} />}
         </aside>
         <LyricStructureEditor key={editorKey} api={api} sections={sections} update={update} lockedSection={seed?.section}
+          saved={saved} origins={origins} onArrange={setOrigins}
           melody={melody} editMelody={next => { setMelody(next); setDirty(true) }}
           alignment={alignment} editAlignment={next => { setAlignment(next); setDirty(true) }}
           saveReplacement={saved && validSections(sections) ? persist : undefined}

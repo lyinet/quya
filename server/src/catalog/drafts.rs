@@ -9,7 +9,8 @@ use quya_server::{
     domain::SongVersion,
     drafts::{
         ChangeHead, ComparisonError, Draft, DraftError, DraftNode, DraftSnapshot, DraftSummary,
-        LyricPair, ReleaseSheet, RestoreLyrics, SaveDraft, VersionComparison, VersionReuse,
+        LyricPair, ReleaseSheet, RestoreLyrics, ReviewChange, SaveDraft, SectionReview,
+        VersionComparison, VersionReuse,
     },
     lyric_analysis::{AnalyzeLyrics, LyricAnalysis},
 };
@@ -38,6 +39,10 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/drafts", get(list))
         .route("/drafts/analyze", post(analyze))
         .route("/drafts/{id}", get(detail).put(save))
+        .route(
+            "/drafts/{id}/section-review",
+            get(review).post(change_review),
+        )
         .route("/drafts/{id}/history", get(history).post(change_head))
         .route("/drafts/{id}/history/{revision}", get(snapshot))
 }
@@ -110,6 +115,33 @@ pub(super) async fn save(
     payload: Payload<SaveDraft>,
 ) -> Result<Json<Draft>, ApiError> {
     Ok(Json(repo.save_draft(id(path)?, body(payload)?).await?))
+}
+
+/// Read the saved draft's section threads, including detached discussions.
+#[utoipa::path(get, path="/drafts/{id}/section-review", params(("id" = Uuid, Path)),
+    responses((status=200, body=SectionReview), (status=401, body=ErrorResponse),
+        (status=404, body=ErrorResponse)), security(("bearerAuth"=[])))]
+pub(super) async fn review(
+    Session(repo): Session,
+    path: Id,
+) -> Result<Json<SectionReview>, ApiError> {
+    Ok(Json(repo.section_review(id(path)?, None).await?))
+}
+
+/// Comment, reply or change resolution against the last seen review and lyric revisions.
+#[utoipa::path(post, path="/drafts/{id}/section-review", params(("id" = Uuid, Path)),
+    request_body=ReviewChange, responses((status=200, body=SectionReview),
+        (status=400, body=ErrorResponse), (status=401, body=ErrorResponse),
+        (status=404, body=ErrorResponse), (status=409, body=ErrorResponse),
+        (status=422, body=ErrorResponse)), security(("bearerAuth"=[])))]
+pub(super) async fn change_review(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<ReviewChange>,
+) -> Result<Json<SectionReview>, ApiError> {
+    Ok(Json(
+        repo.section_review(id(path)?, Some(body(payload)?)).await?,
+    ))
 }
 
 /// Branch metadata for an owned draft. 草稿版本树。草稿版本樹。

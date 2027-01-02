@@ -2603,6 +2603,41 @@ async fn generation_selection_is_song_scoped_and_settles_only_confirmed_holds() 
 }
 
 #[tokio::test]
+async fn provider_comparison_authentication_contract_and_conflict() {
+    let path = "/api/drafts/00000000-0000-4000-8000-000000000001/provider-comparison";
+    let app = app_with_state(AppState::unconfigured());
+    request(&app, "", path, None, S::UNAUTHORIZED).await;
+    request(
+        &app,
+        "",
+        path,
+        Some(json!({"version":0,"revision":1,"action":"start"})),
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
+    let endpoint = &doc["paths"]["/api/drafts/{id}/provider-comparison"];
+    for method in ["get", "post"] {
+        assert_eq!(endpoint[method]["security"], json!([{"bearerAuth": []}]));
+        assert_eq!(
+            endpoint[method]["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/ProviderComparison"
+        );
+    }
+    assert!(endpoint["post"]["responses"]["409"].is_object());
+    let schemas = &doc["components"]["schemas"];
+    assert!(schemas["ComparisonPair"]["properties"]["reversed"].is_null());
+    assert!(schemas["ComparisonPair"]["properties"]["reveal"].is_object());
+    assert!(schemas["MockRoute"].is_object());
+    let error =
+        crate::ApiError::from(quya_server::generations::GenerationError::ComparisonConflict);
+    assert_eq!(
+        (error.status, error.code),
+        (S::CONFLICT, "provider_comparison_conflict")
+    );
+}
+
+#[tokio::test]
 async fn provider_drill_requires_a_session_and_documents_conflicts() {
     const PATH: &str = "/api/providers/drill";
     let app = app_with_state(AppState::unconfigured());

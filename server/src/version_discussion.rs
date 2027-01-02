@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::repository::Workspace;
 
-const MAX_MESSAGES: usize = 500;
+pub(crate) const MAX_MESSAGES: usize = 500;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DiscussionError {
@@ -71,7 +71,7 @@ pub struct CommentAnchor {
 
 #[derive(Deserialize, Serialize, ToSchema)]
 pub struct VersionComment {
-    id: Uuid,
+    pub(crate) id: Uuid,
     body: String,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
@@ -104,23 +104,23 @@ fn text(body: &str) -> Result<String, DiscussionError> {
     Ok(body.to_owned())
 }
 
-impl VersionDiscussion {
-    fn message(&self, body: &str) -> Result<VersionComment, DiscussionError> {
-        if self
-            .threads
-            .iter()
-            .map(|t| 1 + t.replies.len())
-            .sum::<usize>()
-            >= MAX_MESSAGES
-        {
+impl VersionComment {
+    pub(crate) fn new(body: &str, count: usize) -> Result<Self, DiscussionError> {
+        if count >= MAX_MESSAGES {
             return Err(DiscussionError::Full);
         }
-        Ok(VersionComment {
+        Ok(Self {
             id: Uuid::new_v4(),
             body: text(body)?,
             created_at: OffsetDateTime::now_utc(),
             edited: false,
         })
+    }
+}
+
+impl VersionDiscussion {
+    fn message(&self, body: &str) -> Result<VersionComment, DiscussionError> {
+        VersionComment::new(body, self.threads.iter().map(|t| 1 + t.replies.len()).sum())
     }
 
     fn anchor(&self, position: LyricLine) -> Result<CommentAnchor, DiscussionError> {

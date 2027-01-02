@@ -2711,3 +2711,49 @@ cargo test --locked --offline -j 1 -p quya-server --lib --bin quya-server -- pro
 cd web
 node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec --test-name-pattern='^(provider drill|project backup|backup integrity|project export and backup)' tests/ui/providerSettings.test.mjs tests/providerDrillSql.test.mjs tests/projectExport.test.mjs tests/ui/backupIntegrity.test.mjs tests/ui/projectExport.test.mjs
 ~~~
+
+<a id="s145"></a>
+
+### S145 · Blind provider comparison / 供应商盲评对比台 / 供應商盲評對比台
+
+**English** · In a saved draft choose **Open comparison → Generate pair**. Listen to **Option 1** and **Option 2**. Choose **Vote for option 1**, **Vote for option 2** or **Tie**. The result shows Mock A and Mock B, **Wins**, **Losses**, **Ties**, **Samples** and **Win rate**. Each provider gets one sample per vote. A tie adds no wins. One win and one tie give a 50% win rate. **Undo vote** subtracts this round and restores the same anonymous pair. **Next round** or a new saved revision closes the undo window.
+
+**简体中文** · 在已保存草稿点「打开盲评 → 生成两份方案」，试听「方案甲」和「方案乙」。选「投给方案甲」「投给方案乙」或「平局」后，查看 Mock A 和 Mock B 的胜场、负场、平局数、样本数与胜率。每票给双方各计一个样本，平局不计胜场。一胜一平的胜率为 50%。「撤销投票」扣回本轮统计，恢复原匿名音频。「下一轮」或保存新修订后无法撤销上一票。
+
+**繁體中文** · 在已儲存草稿點選「開啟盲評 → 產生兩份方案」，試聽「方案甲」和「方案乙」。選「投給方案甲」「投給方案乙」或「平手」後，查看 Mock A 和 Mock B 的勝場、敗場、平手次數、樣本數和勝率。每票給雙方各計一個樣本，平手不計勝場。一勝一平的勝率為 50%。「撤銷投票」扣回本輪統計，復原原本的匿名音訊。「下一輪」或儲存新修訂後無法撤銷上一票。
+
+**English** · Apply `0040_provider_comparisons.sql`. Authenticated `GET /api/drafts/{id}/provider-comparison` resumes the current revision. POST to the same path with `revision`, `version` and `action` (`start`, `first`, `second`, `tie` or `undo`). Both local adapters receive one MusicRequest. The server varies pitch and shuffles playback order independently. The unvoted pair carries two base64 WAV files and no provider mapping. The transaction retains only the latest pair per draft and totals votes across the account. Purging a draft removes its contribution. On HTTP 409 use **Refresh comparison** or reopen the draft.
+
+**简体中文** · 应用 `0040_provider_comparisons.sql`。登录后用 `GET /api/drafts/{id}/provider-comparison` 读取当前修订，同路径 POST 提交草稿修订、盲评版本和操作。两路本地模拟器共用一份生成请求，音高变化与播放顺序独立随机。未投票时只提供匿名 WAV，不返回来源映射。每份草稿保留最近一对音频，战绩按账户汇总。永久删除草稿会移除对应战绩。遇到 HTTP 409，点「刷新盲评」或重开草稿。
+
+**繁體中文** · 套用 `0040_provider_comparisons.sql`。登入後以 `GET /api/drafts/{id}/provider-comparison` 讀取目前修訂，同路徑 POST 提交草稿修訂、盲評版本和操作。兩路本機模擬器共用一份產生請求，音高變化與播放順序獨立隨機。投票前只提供匿名 WAV，來源對應保留在伺服器。每份草稿保留最近一對音訊，戰績按帳號彙總。永久刪除草稿會移除對應戰績。遇到 HTTP 409，點選「重新整理盲評」或重新開啟草稿。
+
+<a id="s146"></a>
+
+### S146 · Section comments / 段落批注 / 段落批註
+
+**English** · In a saved draft, open **Section comments** beside a verse or chorus. Enter a **New section comment** and choose **Add comment**. Use **Reply → Post reply**, then **Resolve** or **Reopen**. Filter with **All**, **Unresolved** or **Resolved**. The badge counts threads, including resolved ones. Replies share the thread status. **Refresh comments** retrieves the saved conversation.
+
+**简体中文** · 在已保存草稿的主歌或副歌旁打开「段落批注」。输入「新段落批注」，点「添加批注」。用「回复 → 发送回复」跟进，再点「标记已解决」或「重开」。可按「全部」「未解决」「已解决」筛选。徽标统计全部主帖，含已解决主帖。回复沿用主帖状态。点「刷新批注」可读取已保存的讨论。
+
+**繁體中文** · 在已儲存草稿的主歌或副歌旁開啟「段落批註」。輸入「新段落批註」，點選「新增批註」。用「回覆 → 送出回覆」跟進，再點選「標記為已解決」或「重新開啟」。可依「全部」「未解決」「已解決」篩選。徽章統計全部主題，包含已解決主題。回覆沿用主題狀態。「重新整理批註」可讀取已儲存的討論。
+
+**English** · Apply `0041_draft_section_reviews.sql`. Authenticated `GET /api/drafts/{id}/section-review` returns the draft revision, review version and private threads. POST to the same path with `revision`, `version` and `change`. Use `add` with a one-based section and body, `reply` with a thread ID and body, or `resolve` with a thread ID and a boolean. Set `resolved` to false to reopen. The server quotes the saved section. A stale write returns 409. Each message allows 1–2,000 characters and each draft allows 500 messages including replies.
+
+**简体中文** · 应用 `0041_draft_section_reviews.sql`。登录后用 `GET /api/drafts/{id}/section-review` 获取草稿修订、评审版本和私有讨论。同路径 POST 提交 `revision`、`version`、`change`。新增传从 1 开始的段号和正文，回复传主帖 ID 和正文，解决或重开传主帖 ID 和布尔值。服务器从已保存段落提取原文。版本过期返回 409。每条 1 至 2000 字符，每份草稿最多 500 条，含回复。
+
+**繁體中文** · 套用 `0041_draft_section_reviews.sql`。登入後以 `GET /api/drafts/{id}/section-review` 取得草稿修訂、評審版本與私人討論。同路徑 POST 提交 `revision`、`version`、`change`。新增時提供從 1 開始的段號和正文，回覆時提供主題 ID 和正文，解決或重新開啟時提供主題 ID 和布林值。伺服器從已儲存段落取得原文。版本過期傳回 409。每則 1 至 2000 個字元，每份草稿最多 500 則，包含回覆。
+
+**English** · For structural changes, PUT the draft with `section_origins` in new display order. For example, `[2, null]` moves the former second section to the top, adds a fresh section and detaches the former first section. Copies also use null. Detached threads have `section: null` and remain under **Removed sections** with the original quote, revision and replies. Matching words never reattach them. Purging the draft cascades to the review.
+
+**简体中文** · 调整结构时，草稿 PUT 请求按新顺序传 `section_origins`。例如 `[2, null]` 把原第二段移到开头，再新增一段，原第一段的批注移至「已移除段落」。复制段落也用 null。已移除批注保留原文、修订和回复，日后出现同文段落也不会重新挂接。永久删除草稿会级联清理批注。
+
+**繁體中文** · 調整結構時，草稿 PUT 請求依新順序傳入 `section_origins`。例如 `[2, null]` 將原第二段移到開頭，再新增一段，原第一段的批註移至「已移除段落」。複製段落也用 null。已移除批註保留原文、修訂和回覆，日後出現相同文字也不會重新掛接。永久刪除草稿會一併清除批註。
+
+**Targeted checks / 定向验证 / 定向驗證**
+
+~~~sh
+TMPDIR="$PWD/target" QUYA_WRITE_COMPARISON_FIXTURE=1 QUYA_WRITE_REVIEW_FIXTURE=1 cargo test --locked --offline -j 1 -p quya-server --lib --bin quya-server -- provider_comparison section_review --test-threads=1
+cd web
+QUYA_USE_COMPARISON_FIXTURE=1 QUYA_USE_REVIEW_FIXTURE=1 node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec --test-name-pattern='^(provider comparison|section review|draft SQL|lyric structure previews|chord editor rejects)' tests/providerComparisonSql.test.mjs tests/ui/providerComparison.test.mjs tests/ui/sectionReview.test.mjs tests/draftTracksSql.test.mjs tests/ui/lyricStructure.test.mjs
+~~~

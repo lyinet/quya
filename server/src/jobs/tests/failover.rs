@@ -184,6 +184,7 @@ async fn provider_drill_switch_after_claim_preserves_running_preview_and_single_
         let request = preview_request(id, &input).unwrap().0;
         let local = crate::providers::LocalMusicProvider {
             route: expected,
+            variation: None,
             scenario: None,
             attempt: 1,
         };

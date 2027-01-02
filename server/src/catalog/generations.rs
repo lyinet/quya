@@ -11,12 +11,12 @@ use quya_server::{
     credits::CreditError,
     domain::JobStatus,
     generations::{
-        CancelQueuedGenerations, DefaultProviderProfile, DeleteProviderProfile,
+        CancelQueuedGenerations, ComparisonCommand, DefaultProviderProfile, DeleteProviderProfile,
         DeletedProviderProfile, DuplicateProviderProfile, Generation, GenerationAttachment,
         GenerationBatch, GenerationError, GenerationHistory, GenerationQueue, GenerationReceipt,
-        ProviderDrill, ProviderProfileCopy, ProviderProfiles, QueueCancellation, QueueRetry,
-        RenameProviderProfile, ReorderGeneration, RetryFailedGenerations, RunDrill, SetQueuePause,
-        SubmitGeneration,
+        ProviderComparison, ProviderDrill, ProviderProfileCopy, ProviderProfiles,
+        QueueCancellation, QueueRetry, RenameProviderProfile, ReorderGeneration,
+        RetryFailedGenerations, RunDrill, SetQueuePause, SubmitGeneration,
     },
 };
 
@@ -26,6 +26,10 @@ use crate::{ApiError, AppState, ErrorResponse};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route(
+            "/drafts/{id}/provider-comparison",
+            get(comparison).post(change_comparison),
+        )
         .route("/providers/drill", get(drill).post(run_drill))
         .route("/provider-profiles", get(profiles))
         .route("/provider-profiles/default", post(set_default_profile))
@@ -94,6 +98,11 @@ impl From<GenerationError> for ApiError {
                 StatusCode::CONFLICT,
                 "generation_not_reorderable",
                 "Only queued jobs can be reprioritized / 仅可调整排队任务 / 僅可調整排隊任務",
+            ),
+            GenerationError::ComparisonConflict => Self::new(
+                StatusCode::CONFLICT,
+                "provider_comparison_conflict",
+                "Refresh this comparison or reopen the latest draft. / 请刷新盲评或重新打开最新草稿。 / 請重新整理盲評或重新開啟最新草稿。",
             ),
             GenerationError::DrillConflict => Self::new(
                 StatusCode::CONFLICT,
@@ -379,6 +388,33 @@ pub(super) async fn audio(
         bytes,
     )
         .into_response())
+}
+
+/// Resume the current draft revision's anonymous pair or its confirmed result.
+#[utoipa::path(get, path="/drafts/{id}/provider-comparison", params(("id" = Uuid, Path)),
+    responses((status=200, body=ProviderComparison), (status=401, body=ErrorResponse),
+        (status=404, body=ErrorResponse)), security(("bearerAuth"=[])))]
+pub(super) async fn comparison(
+    Session(repo): Session,
+    path: Id,
+) -> Result<Json<ProviderComparison>, ApiError> {
+    Ok(Json(repo.provider_comparison(id(path)?, None).await?))
+}
+
+/// Start a local round, vote by position, tie or undo the latest vote.
+#[utoipa::path(post, path="/drafts/{id}/provider-comparison", params(("id" = Uuid, Path)),
+    request_body=ComparisonCommand, responses((status=200, body=ProviderComparison),
+        (status=400, body=ErrorResponse), (status=401, body=ErrorResponse),
+        (status=404, body=ErrorResponse), (status=409, body=ErrorResponse)), security(("bearerAuth"=[])))]
+pub(super) async fn change_comparison(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<ComparisonCommand>,
+) -> Result<Json<ProviderComparison>, ApiError> {
+    Ok(Json(
+        repo.provider_comparison(id(path)?, Some(body(payload)?))
+            .await?,
+    ))
 }
 
 /// Read the current account's recent mock checks and previews.

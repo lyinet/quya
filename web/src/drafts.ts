@@ -159,6 +159,7 @@ export interface Draft extends DraftSummary, Source {
   generation_id: string | null
   reuse: DraftReuse | null
   sections: Section[]
+  review_counts?: { sections: number[], orphaned: number }
   melody?: MelodyNote[]
   alignment?: LyricAlignment | null
 }

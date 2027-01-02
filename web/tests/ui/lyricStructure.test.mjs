@@ -62,7 +62,7 @@ test('lyric structure previews, duplicates, reorders, analyzes the new positions
   await save()
   assert.equal(calls[2].method, 'PUT')
   assert.equal(calls[2].path, '/api/drafts/draft')
-  assert.deepEqual(calls[2].data, { revision: 7, sections: expected })
+  assert.deepEqual(calls[2].data, { revision: 7, sections: expected, section_origins: [null, 1, 2, null] })
   assert.match(container.textContent, /Saved · Revision 8/)
   assert.notEqual(button('Save draft').getAttribute('disabled'), null)
   await click('Duplicate section 4')
@@ -70,7 +70,8 @@ test('lyric structure previews, duplicates, reorders, analyzes the new positions
   await edit(4, 'After')
   await choose('Section type 5', 'outro')
   await save()
-  assert.deepEqual(calls[3].data, { revision: 8, sections: [...expected, { kind: 'outro', text: 'After' }] })
+  assert.deepEqual(calls[3].data, { revision: 8, sections: [...expected, { kind: 'outro', text: 'After' }],
+    section_origins: [1, 2, 3, 4, null] })
   assert.match(container.textContent, /Saved · Revision 9/)
   assert.equal(chorus.text, 'Echo')
 })
@@ -247,7 +248,7 @@ test('chord editor rejects invalid input, reorders, transposes and reopens saved
   const sections = [{ ...chorus, chords: ['A#m'] }, { ...verse, chords: ['Gm', 'Bmaj7/D#'] }]
   state.saveResponse = old => ({ ...old, revision: 8, sections: [chorus, verse] })
   await save()
-  assert.deepEqual(calls[0].data, { revision: 7, sections })
+  assert.deepEqual(calls[0].data, { revision: 7, sections, section_origins: [2, 1] })
   assert.match(container.textContent, /Could not confirm the saved lyrics/)
   state.saveResponse = undefined
   await save()

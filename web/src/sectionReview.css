@@ -1,0 +1,53 @@
+.section-comments { margin-top: .7rem; }
+.section-comment-toggle, .review-actions {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  flex-wrap: wrap;
+}
+.section-comment-toggle, .review-actions button {
+  color: var(--focus-ink);
+  font-weight: 650;
+  font-size: .88rem;
+  padding: .35rem .6rem;
+  border-radius: 10px;
+}
+.section-comment-badge {
+  min-width: 1.6rem;
+  padding: .12rem .4rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 999px;
+}
+.section-comment-toggle:hover:enabled, .section-comment-toggle[aria-expanded=true],
+.review-actions button:hover:enabled, .review-actions button[aria-pressed=true] { background: var(--tint); }
+.review-actions button[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--focus-ink); }
+.section-review, .section-review article, .section-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .6rem;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.section-review {
+  margin-top: .5rem;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--bg);
+}
+.section-review .review-actions strong { margin-inline-end: auto; }
+.section-review article { padding-top: .85rem; border-top: 1px solid var(--line); }
+.section-review article[data-resolved=false] b { color: var(--focus-ink); }
+.section-review blockquote, .section-reply {
+  margin: 0;
+  padding-inline-start: .8rem;
+  border-inline-start: 3px solid var(--line);
+}
+.section-review time, .section-review blockquote { font-size: .82rem; color: var(--muted); }
+.section-review p { text-align: start; margin: 0; line-height: 1.55; }
+.section-review .review-text, .section-review blockquote p { white-space: pre-wrap; }
+.section-review .review-text { color: var(--ink); font-size: .96rem; }
+.section-review p[role=alert] { color: var(--focus-ink); }

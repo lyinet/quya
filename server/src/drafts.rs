@@ -6,6 +6,7 @@ mod energy;
 mod history;
 mod melody;
 mod reuse;
+mod review;
 pub use alignment::{AlignmentSettings, LyricAlignment};
 pub use comparison::{ComparedVersion, ComparisonError, VersionComparison};
 pub use energy::{EnergyPlan, SectionArrangement};
@@ -13,6 +14,7 @@ pub use history::{ChangeHead, DraftNode, DraftSnapshot};
 pub use melody::MelodyNote;
 pub(crate) use reuse::Genes;
 pub use reuse::{DraftReuse, VersionReuse};
+pub use review::{ReviewAction, ReviewChange, ReviewCounts, SectionReview, SectionThread};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,7 +28,7 @@ use crate::{
     repository::{Page, Workspace},
 };
 
-#[derive(Deserialize, Serialize, ToSchema, PartialEq)]
+#[derive(Clone, Copy, Deserialize, Serialize, ToSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum SectionKind {
     Intro,
@@ -147,6 +149,10 @@ pub struct SaveDraft {
     start: Option<DraftStart>,
     #[schema(min_items = 1, max_items = 32)]
     sections: Vec<LyricSection>,
+    /// Previous one-based positions after a structural edit. New sections have no origin.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(max_items = 32, required = false)]
+    section_origins: Option<Vec<Option<usize>>>,
     /// Ordered monophonic track. Omit to preserve, send [] to clear. 单声部旋律轨道。
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Vec<MelodyNote>, required = false, max_items = 512)]
@@ -193,6 +199,9 @@ pub struct Draft {
     reuse: Option<DraftReuse>,
     #[sqlx(json)]
     sections: Vec<LyricSection>,
+    #[sqlx(json(nullable))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_counts: Option<ReviewCounts>,
     #[sqlx(json)]
     #[schema(max_items = 512)]
     melody: Vec<MelodyNote>,
@@ -254,6 +263,13 @@ impl SaveDraft {
             && self.start.as_ref().is_none_or(DraftStart::valid)
             && (1..=32).contains(&self.sections.len())
             && self.sections.iter().all(LyricSection::valid)
+            && self.section_origins.as_ref().is_none_or(|origins| {
+                self.revision > 0
+                    && origins.len() == self.sections.len()
+                    && origins.iter().enumerate().all(|(i, n)| {
+                        n.is_none_or(|v| (1..=32).contains(&v) && !origins[..i].contains(&Some(v)))
+                    })
+            })
             && self.melody.as_deref().is_none_or(melody::valid)
             && self
                 .alignment
@@ -269,7 +285,8 @@ const DETAIL: &str =
              AND j.user_id = s.user_id AND j.source_revision = l.revision
              ORDER BY j.created_at DESC, j.id DESC LIMIT 1) AS generation_id,
             (v.params->>'session_id')::uuid AS session_id, v.params->'direction' AS direction,
-            v.params->'reuse' AS reuse, l.sections, l.melody, l.alignment
+            v.params->'reuse' AS reuse, l.sections, l.melody, l.alignment,
+            (SELECT counts FROM draft_section_reviews WHERE draft_id = l.draft_id) AS review_counts
      FROM lyrics l JOIN song_versions v ON v.id = l.version_id
      JOIN active_songs s ON s.id = v.song_id JOIN projects p ON p.id = s.project_id
      WHERE s.user_id = $1 AND l.draft_id = $2";
@@ -455,9 +472,16 @@ impl Workspace {
                 return Err(DraftError::Changed);
             }
             let melody = input.melody.as_ref().unwrap_or(&draft.melody);
+            // Reordering identical choruses or replacing one with a copy can
+            // change review ownership even if the serialized lyrics are equal.
+            let structural = input
+                .section_origins
+                .as_ref()
+                .is_some_and(|origins| origins.iter().enumerate().any(|(i, n)| *n != Some(i + 1)));
             if draft.sections == input.sections
                 && draft.melody == *melody
                 && draft.alignment == alignment
+                && (!structural || input.revision < draft.revision)
             {
                 tx.commit().await?;
                 return Ok(draft);
@@ -465,6 +489,14 @@ impl Workspace {
             if input.revision != draft.revision {
                 return Err(DraftError::Changed);
             }
+            review::remap(
+                &mut tx,
+                &draft,
+                &input.sections,
+                input.section_origins.as_deref(),
+                false,
+            )
+            .await?;
             sqlx::query(
                 "UPDATE lyrics SET sections = $2, melody = $3, alignment = $4, revision = revision + 1,
                          head_revision = revision + 1, updated_at = clock_timestamp() WHERE version_id = $1",

@@ -42,6 +42,7 @@ pub struct DrillRecord {
 async fn probe(route: MockRoute, fault: ProbeStatus) -> DrillProbe {
     let local = LocalMusicProvider {
         route,
+        variation: None,
         scenario: None,
         attempt: 1,
     };
