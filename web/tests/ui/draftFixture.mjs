@@ -2,14 +2,14 @@ import assert from 'node:assert/strict'
 import { act, DraftEditor, h, Locale, mount } from './render.mjs'
 import { alignSections } from '../../src/alignment.ts'
 
-export function editor(t, sections, lang = 'en') {
+export function editor(t, sections, lang = 'en', tracks = {}) {
   const view = mount(t)
   const calls = []
   const routes = []
   const source = { session_id: 'session', direction: { title: 'Fixture', genre: 'folk' } }
   let draft = {
     ...source, id: 'draft', project_id: 'project', song_id: 'song', version_id: 'version', version_number: 1,
-    revision: 7, song_title: 'Synthetic', project_name: 'Test', generation_id: null, reuse: null, sections,
+    revision: 7, song_title: 'Synthetic', project_name: 'Test', generation_id: null, reuse: null, sections, ...tracks,
   }
   const state = { analyze: assert.fail, failSave: false }
   async function api(path, { signal, method, body } = {}) {

@@ -18,6 +18,8 @@ import { LyricStructureEditor } from './LyricStructureEditor'
 import type { GenerationHistoryLanguage } from './generations'
 import './drafts.css'
 import { VersionTree } from './VersionTree'
+import { DraftHistory } from './DraftHistory'
+import { historyUrl, validSnapshot, type HeadAction } from './draftHistory'
 import { DraftSources } from './VersionReuse'
 import { draftNavigationLabels, seedDraft } from './reuse'
 import type { DraftSeed, ReuseChoice } from './reuse'
@@ -137,7 +139,10 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
   const [alignment, setAlignment] = useState<AlignmentSettings | null>(() => saved?.alignment?.settings ?? null)
   const [editNumber, setEditNumber] = useState(0)
   const [dirty, setDirty] = useState(false)
-  const { run, busy, error, errorCode } = useAction()
+  const { run, busy: saving, error, errorCode, clearError } = useAction()
+  const history = useAction()
+  const busy = saving || history.busy
+  const [editorKey, setEditorKey] = useState(0)
   const guardRef = useContext(DraftLeaveGuard)
   const mayLeave = useCallback(() => !busy && (!dirty ||
     window.confirm(t('Discard your unsaved changes?', '放弃未保存的修改？'))), [busy, dirty, t])
@@ -180,6 +185,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
 
   function persist(nextSections: Section[]) {
     if (busy || deleting || draftRemoved || !validSections(nextSections)) return
+    history.clearError()
     const start = source && { ...source, ...destination(project?.id ?? '', name, song?.id ?? '', title) }
     const payload = {
       ...draftPayload(nextSections, saved?.revision ?? 0, start),
@@ -200,6 +206,32 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
       setDirty(false)
       if (!saved) navigate(`/drafts/${next.id}`)
       else onSave(next)
+    })
+  }
+
+  function changeHead(action: HeadAction, source: number) {
+    if (!saved || busy || dirty || deleting || draftRemoved) return
+    const url = historyUrl(saved.id)
+    void history.run(async signal => {
+      const expected = await api<unknown>(url + '/' + source, { signal })
+      if (!validSnapshot(expected, saved.id, source)) throw new TypeError('Invalid draft snapshot')
+      const revision = saved.revision
+      const result = await api<Draft>(url, {
+        method: 'POST', signal, body: JSON.stringify({ action, source, revision }),
+      })
+      if (result?.revision !== revision + 1 || result.head_revision !== (action === 'fork' ? revision + 1 : source) ||
+          result.melody === undefined || result.alignment === undefined ||
+          !confirmsSave(saved.id, saved, expected, result)) throw new TypeError('Invalid draft history response')
+      return result
+    }, next => {
+      clearError()
+      setSections(next.sections)
+      setMelody(next.melody ?? [])
+      setAlignment(next.alignment?.settings ?? null)
+      setEditNumber(n => n + 1)
+      // Invalidate selections, chord undo history and in-progress drags from the previous snapshot.
+      setEditorKey(n => n + 1)
+      onSave(next)
     })
   }
 
@@ -240,7 +272,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
           {saved && <GenerationPanel key={saved.revision} api={api} draft={saved} dirty={dirty}
             deletedVersions={deletedVersions} language={generationLanguage} onVersion={setLatest} />}
         </aside>
-        <LyricStructureEditor api={api} sections={sections} update={update} lockedSection={seed?.section}
+        <LyricStructureEditor key={editorKey} api={api} sections={sections} update={update} lockedSection={seed?.section}
           melody={melody} editMelody={next => { setMelody(next); setDirty(true) }}
           alignment={alignment} editAlignment={next => { setAlignment(next); setDirty(true) }}
           saveReplacement={saved && validSections(sections) ? persist : undefined}
@@ -248,6 +280,9 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
           dirty={dirty} busy={busy} canSave={Boolean(canSave)} error={error}
           unconfirmed={errorCode === 'draft_unconfirmed'} />
       </fieldset>}
+      {saved && !draftRemoved && <DraftHistory api={api} draft={saved} dirty={dirty} busy={busy || deleting}
+        error={history.error ? history.errorStatus === 409 ? 'stale' : 'unconfirmed' : undefined}
+        change={changeHead} />}
       {saved && <VersionTree key={saved.id} api={api} songId={saved.song_id} revision={saved.revision}
         currentId={saved.version_id} base={saved.direction} latest={latest}
         generationLanguage={generationLanguage[0]} allowReuse={!busy && !dirty && !draftRemoved} onReuse={onReuse}

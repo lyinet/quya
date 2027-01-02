@@ -21,11 +21,12 @@ function fixture(t) {
     INSERT INTO projects VALUES ('project','Fixture');
     INSERT INTO active_songs VALUES ('song','project','owner','Fixture');
     INSERT INTO song_versions VALUES ('version','song',1,'{}'),('old','song',2,'{}');
-    INSERT INTO lyrics(version_id,draft_id,sections) VALUES ('old','legacy','[]');
+    INSERT INTO lyrics(version_id,draft_id,sections,revision) VALUES ('old','legacy','[]',6);
   `)
   db.exec(read('migrations/0034_draft_melody.sql').replaceAll('::jsonb', '')
     .replaceAll('jsonb_typeof', 'json_type').replaceAll('jsonb_array_length', 'json_array_length'))
   db.exec(read('migrations/0035_draft_alignment.sql').replaceAll('jsonb_typeof', 'json_type'))
+  db.exec(read('migrations/0036_draft_history.sql'))
   const statement = prefix => {
     const start = sql.indexOf('"' + prefix)
     assert.notEqual(start, -1)
@@ -36,6 +37,7 @@ function fixture(t) {
   const update = statement('UPDATE lyrics SET sections')
   const sections = JSON.stringify([{ kind: 'verse', text: 'Fixture' }])
   return {
+    db,
     readDraft: (id = 'draft', owner = 'owner') => detail.get({ $1: owner, $2: id }),
     create: (melody, alignment = null) => insert.get({
       $1: 'version', $2: 'draft', $3: sections, $4: JSON.stringify(melody), $5: alignment,
@@ -62,6 +64,57 @@ test('draft SQL migrates legacy rows, writes a melody, reopens by owner and clea
   edit([])
   assert.deepEqual(JSON.parse(readDraft().melody), [])
   assert.equal(readDraft().revision, 3)
+})
+
+test('draft history SQL backfills once, isolates owners, forks, checks out and keeps both paths', t => {
+  const { db, readDraft, create, edit } = fixture(t)
+  const history = read('src/drafts/history.rs')
+  const query = prefix => {
+    const from = history.indexOf('"' + prefix)
+    assert.notEqual(from, -1)
+    return db.prepare(history.slice(from + 1, history.indexOf('"', from + 1)))
+  }
+  const lookup = query('SELECT h.draft_id')
+  const list = query('SELECT h.revision')
+  const record = query('INSERT INTO draft_snapshots')
+  const update = query('UPDATE lyrics SET head_revision')
+  const byOwner = { $1: 'owner', $2: 'draft' }
+  const snapshot = n => lookup.get({ ...byOwner, $3: n })
+  const save = (parent, fork = 0) => record.get({ $1: 'draft', $2: parent, $3: fork })
+  const apply = (revision, target, row) => update.get({
+    $1: 'draft', $2: target, $3: row.sections, $4: row.melody, $5: row.alignment, $6: revision,
+  })
+  assert.equal(readDraft('legacy').head_revision, 6)
+  assert.deepEqual(list.all({ ...byOwner, $2: 'legacy' }).map(n => n.revision), [6])
+  const melody = [{ pitch: 63, start: 1, end: 12 }]
+  create(melody, JSON.stringify({ settings: { meter: '4/4', bars_per_line: 1 }, lines: [] }))
+  save(null)
+  const origin = snapshot(1)
+  edit([])
+  save(1)
+  const second = snapshot(2)
+  assert.equal(lookup.get({ ...byOwner, $1: 'other', $3: 1 }), undefined)
+  assert.deepEqual(list.all({ ...byOwner, $1: 'other' }), [])
+  assert.equal(apply(1, 1, origin), undefined)
+  assert.equal(apply(2, 3, origin).revision, 3)
+  save(1, 1)
+  assert.equal(readDraft().head_revision, 3)
+  assert.deepEqual({ ...snapshot(3), revision: 1 }, { ...origin })
+  assert.throws(() => save(1, 1), /UNIQUE/)
+  assert.equal(apply(3, 2, second).revision, 4)
+  assert.equal(readDraft().head_revision, 2)
+  assert.equal(readDraft().alignment, null)
+  assert.equal(snapshot(4), undefined)
+  edit(melody)
+  save(2)
+  assert.equal(readDraft().head_revision, 5)
+  assert.deepEqual(list.all(byOwner).map(n => [n.revision, n.parent_revision, n.fork]),
+    [[1, null, 0], [2, 1, 0], [3, 1, 1], [5, 2, 0]])
+  assert.deepEqual(snapshot(1), origin)
+  assert.deepEqual(snapshot(2), second)
+  assert.throws(() => db.exec("UPDATE draft_snapshots SET parent_revision=6 WHERE revision=5"), /CHECK/)
+  db.exec("DELETE FROM lyrics WHERE draft_id='draft'")
+  assert.equal(db.prepare('SELECT COUNT(*) AS total FROM draft_snapshots').get().total, 1)
 })
 
 test('draft SQL stores the alignment alongside the melody and clears it independently', t => {

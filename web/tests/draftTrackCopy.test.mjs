@@ -3,6 +3,8 @@ import { createReadStream } from 'node:fs'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { alignmentCopy } from '../src/alignmentCopy.ts'
+import { chordFitCopy } from '../src/chordFitCopy.ts'
+import { draftHistoryCopy } from '../src/draftHistoryCopy.ts'
 import { generationHistoryLanguages, generationLanguage } from '../src/generations.ts'
 import { language } from '../src/language.ts'
 import { pianoRollCopy } from '../src/pianoRollCopy.ts'
@@ -17,8 +19,10 @@ test('draft track controls default to English and all three locales keep their k
     const lang = generationLanguage(language(preference))
     assert.equal(pianoRollCopy[lang].title, 'Melody · Piano roll')
     assert.equal(alignmentCopy[lang].add, 'Add bar & syllable alignment')
+    assert.equal(chordFitCopy[lang].title, 'Chord & melody fit')
+    assert.equal(draftHistoryCopy[lang].title, 'Draft branches')
   }
-  for (const copy of [pianoRollCopy, alignmentCopy]) {
+  for (const copy of [pianoRollCopy, alignmentCopy, chordFitCopy, draftHistoryCopy]) {
     assert.deepEqual(Object.keys(copy).sort(), locales)
     for (const lang of locales) {
       assert.deepEqual(Object.keys(copy[lang]).sort(), Object.keys(copy.en).sort())
@@ -35,33 +39,47 @@ test('draft track controls default to English and all three locales keep their k
   }
 })
 
-// Restrict the documentation check to the draft section and the two development anchors.
+// Stop before the next README section. Keep each language and guide separate
+// so a matching label in another guide cannot hide an omission.
 async function draftDocs(path) {
   const lines = createInterface({ input: createReadStream(new URL('../../' + path, import.meta.url)) })
-  const found = []
+  const found = new Map()
   for await (const line of lines) {
     if (line.startsWith('### 4.')) break
-    if (line.includes('#s115)') || line.includes('#s116)')) found.push(line)
+    const id = line.match(/\(docs\/development\.md#(s11[56]|s12[01])\)/)?.[1]
+    if (!id) continue
+    const lang = path === 'README.en.md' ? 'en' : line.startsWith('**繁體中文**') ? 'zh-Hant' : 'zh'
+    const key = lang + '.' + id
+    found.set(key, (found.get(key) ?? '') + line + '\n')
   }
-  return found.join('\n')
+  return found
 }
 
-test('the README links reach both draft guides and use the actual labels in all three languages', async () => {
+test('the README links reach all four draft guides and use the actual labels in each language', async () => {
   const english = await draftDocs('README.en.md')
   const chinese = await draftDocs('README.md')
   for (const lang of locales) {
     const guide = lang === 'en' ? english : chinese
-    for (const name of [pianoRollCopy[lang].title, pianoRollCopy[lang].snap, alignmentCopy[lang].add,
-      alignmentCopy[lang].meter, alignmentCopy[lang].length, alignmentCopy[lang].flagged]) {
-      assert.ok(guide.includes(name), name)
+    const fit = chordFitCopy[lang]
+    const history = draftHistoryCopy[lang]
+    const entries = {
+      s115: [pianoRollCopy[lang].title, pianoRollCopy[lang].snap],
+      s116: [alignmentCopy[lang].add, alignmentCopy[lang].meter, alignmentCopy[lang].length, alignmentCopy[lang].flagged],
+      s120: [fit.title, fit.outside, fit.offGrid, fit.held, fit.replace, fit.shift, fit.undo],
+      s121: [history.title, history.fork, history.switch, history.pickA, history.pickB, history.compare,
+        history.lyrics, history.chords, history.melody, history.alignment, history.language],
     }
-    for (const id of ['s115', 's116']) assert.ok(guide.includes('docs/development.md#' + id + ')'))
+    for (const [id, labels] of Object.entries(entries)) {
+      const section = guide.get(lang + '.' + id)
+      assert.ok(section, lang + '.' + id)
+      for (const name of labels) assert.ok(section.includes(name), lang + '.' + id + ' ' + name)
+    }
   }
   const anchors = []
   const lines = createInterface({ input: createReadStream(new URL('../../docs/development.md', import.meta.url)) })
   for await (const line of lines) {
-    if (/^<a id="s11[56]"><\/a>$/.test(line)) anchors.push(line)
-    if (anchors.length === 2) break
+    if (/^<a id="(?:s11[56]|s12[01])"><\/a>$/.test(line)) anchors.push(line)
+    if (anchors.length === 4) break
   }
-  assert.deepEqual(anchors, ['<a id="s115"></a>', '<a id="s116"></a>'])
+  assert.deepEqual(anchors, ['s115', 's116', 's120', 's121'].map(id => '<a id="' + id + '"></a>'))
 })

@@ -68,6 +68,93 @@ async fn invalid_melody_is_rejected_before_any_database_access() {
 }
 
 #[tokio::test]
+async fn draft_history_rejects_invalid_sources_before_database_access() {
+    use quya_server::drafts::{ChangeHead, DraftError};
+    let state = AppState::unconfigured();
+    state.db.close().await;
+    let repo = Workspace::new(state.db, Uuid::new_v4());
+    for (revision, source) in [(0, 1), (1, 2), (2, 0)] {
+        let change = serde_json::from_value(json!({
+            "action":"fork", "revision":revision, "source":source
+        }))
+        .unwrap();
+        assert!(matches!(
+            repo.change_head(Uuid::new_v4(), change).await,
+            Err(DraftError::Invalid)
+        ));
+    }
+    for bad in [
+        json!({"revision":1,"source":1,"action":"delete"}),
+        json!({"revision":1,"source":1,"action":"switch","sections":[]}),
+    ] {
+        assert!(serde_json::from_value::<ChangeHead>(bad).is_err());
+    }
+}
+
+#[tokio::test]
+async fn draft_history_fork_switch_and_save_keep_all_snapshots() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        let state = AppState::new(db, Uuid::new_v4().to_string());
+        let auth = issue_token(&state, owner, "access", 60).unwrap();
+        let guest = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let path = format!("{LIST}/{}", Uuid::new_v4());
+        let history = format!("{path}/history");
+        let mut body = start(&app, &auth).await;
+        body["sections"][0]["chords"] = json!(["C"]);
+        body["melody"] = json!([{"pitch":60,"start":0,"end":4}]);
+        body["alignment"] = json!({"meter":"3/4","bars_per_line":1});
+        let first = save(&app, &auth, &path, &body, S::OK).await;
+        assert_eq!(first["head_revision"], 1);
+        let edit = json!({"revision":1,"sections":[{"kind":"verse","text":"New"}],
+            "melody":[],"alignment":null});
+        let second = save(&app, &auth, &path, &edit, S::OK).await;
+        assert_eq!(save(&app, &auth, &path, &edit, S::OK).await, second);
+        let fork = json!({"action":"fork","revision":2,"source":1});
+        request(&app, &guest, &history, None, S::NOT_FOUND).await;
+        request(&app, &guest, &format!("{history}/1"), None, S::NOT_FOUND).await;
+        request(&app, &guest, &history, Some(fork.clone()), S::NOT_FOUND).await;
+        let third = request(&app, &auth, &history, Some(fork.clone()), S::OK).await;
+        assert_eq!(third["head_revision"], 3);
+        for key in ["sections", "melody", "alignment"] {
+            assert_eq!(third[key], first[key]);
+        }
+        request(&app, &auth, &history, Some(fork), S::CONFLICT).await;
+        let switch = json!({"action":"switch","revision":3,"source":1});
+        let fourth = request(&app, &auth, &history, Some(switch), S::OK).await;
+        assert_eq!(fourth["head_revision"], 1);
+        assert_eq!(fourth["revision"], 4);
+        let fifth = save(
+            &app,
+            &auth,
+            &path,
+            &json!({"revision":4,"sections":edit["sections"]}),
+            S::OK,
+        )
+        .await;
+        assert_eq!(fifth["head_revision"], 5);
+        assert_eq!(
+            request(&app, &auth, &history, None, S::OK).await,
+            json!([
+                {"revision":1,"parent_revision":null,"fork":false},
+                {"revision":2,"parent_revision":1,"fork":false},
+                {"revision":3,"parent_revision":1,"fork":true},
+                {"revision":5,"parent_revision":1,"fork":false}
+            ])
+        );
+        for (n, expected) in [(1, first), (2, second), (3, third), (5, fifth)] {
+            let item = request(&app, &auth, &format!("{history}/{n}"), None, S::OK).await;
+            for key in ["sections", "melody", "alignment"] {
+                assert_eq!(item[key], expected[key]);
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn draft_alignment_roundtrip_recounts_changed_lyrics_and_keeps_melody() {
     with_database(|db| async move {
         let owner = user(&db).await;
@@ -377,6 +464,9 @@ fn draft_routes_require_auth_and_expose_structured_sections() {
         ("/api/versions/{version_id}/restore-lyrics", "post"),
         ("/api/drafts/{id}", "get"),
         ("/api/drafts/{id}", "put"),
+        ("/api/drafts/{id}/history", "get"),
+        ("/api/drafts/{id}/history", "post"),
+        ("/api/drafts/{id}/history/{revision}", "get"),
     ] {
         assert_eq!(
             doc["paths"][path][method]["security"],
@@ -398,6 +488,8 @@ fn draft_routes_require_auth_and_expose_structured_sections() {
         "#/components/schemas/RestoreLyrics"
     );
     let schemas = &doc["components"]["schemas"];
+    assert_eq!(schemas["HistoryAction"]["enum"], json!(["fork", "switch"]));
+    assert!(schemas["Draft"]["properties"]["head_revision"].is_object());
     assert_eq!(
         schemas["AlignmentSettings"]["properties"]["bars_per_line"]["maximum"],
         4

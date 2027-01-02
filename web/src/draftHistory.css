@@ -1,0 +1,30 @@
+.draft-history { margin-top: 1.25rem; font-variant-numeric: tabular-nums; }
+.history-tools, .draft-history li, .draft-history li > div, .history-tools label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem .85rem;
+}
+.history-tools select { padding: .5rem; width: auto; max-width: 100%; }
+.draft-history ol { margin: 0; padding: 0; max-height: 24rem; overflow: auto; list-style: none; }
+.draft-history li {
+  border-inline-start: 2px solid var(--line);
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  padding: .55rem .85rem;
+  font-size: .9rem;
+}
+.draft-history li[aria-current=true] { background: var(--tint); border-inline-start-color: var(--focus-ink); }
+.draft-history li b { color: var(--focus-ink); }
+.draft-differences { max-height: 34rem; overflow: auto; }
+.draft-differences table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: .88rem; }
+.draft-differences th, .draft-differences td {
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding: .5rem;
+  border-bottom: 1px solid var(--line);
+}
+.draft-differences th:first-child { width: 24%; }
+.draft-differences td:last-child { background: var(--tint); }

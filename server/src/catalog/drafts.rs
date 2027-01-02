@@ -8,8 +8,8 @@ use axum::{
 use quya_server::{
     domain::SongVersion,
     drafts::{
-        ComparisonError, Draft, DraftError, DraftSummary, LyricPair, ReleaseSheet, RestoreLyrics,
-        SaveDraft, VersionComparison, VersionReuse,
+        ChangeHead, ComparisonError, Draft, DraftError, DraftNode, DraftSnapshot, DraftSummary,
+        LyricPair, ReleaseSheet, RestoreLyrics, SaveDraft, VersionComparison, VersionReuse,
     },
     lyric_analysis::{AnalyzeLyrics, LyricAnalysis},
 };
@@ -38,6 +38,8 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/drafts", get(list))
         .route("/drafts/analyze", post(analyze))
         .route("/drafts/{id}", get(detail).put(save))
+        .route("/drafts/{id}/history", get(history).post(change_head))
+        .route("/drafts/{id}/history/{revision}", get(snapshot))
 }
 
 impl From<DraftError> for ApiError {
@@ -106,6 +108,44 @@ pub(super) async fn save(
     payload: Payload<SaveDraft>,
 ) -> Result<Json<Draft>, ApiError> {
     Ok(Json(repo.save_draft(id(path)?, body(payload)?).await?))
+}
+
+/// Branch metadata for an owned draft. 草稿版本树。草稿版本樹。
+#[utoipa::path(get, path = "/drafts/{id}/history", params(("id" = Uuid, Path)),
+    responses((status = 200, body = [DraftNode]), (status = 401, body = ErrorResponse),
+        (status = 404, body = ErrorResponse)), security(("bearerAuth" = [])))]
+pub(super) async fn history(
+    Session(repo): Session,
+    path: Id,
+) -> Result<Json<Vec<DraftNode>>, ApiError> {
+    Ok(Json(repo.draft_history(id(path)?).await?))
+}
+
+/// One immutable revision. 单个历史快照。單一歷史快照。
+#[utoipa::path(get, path = "/drafts/{id}/history/{revision}",
+    params(("id" = Uuid, Path), ("revision" = i32, Path)),
+    responses((status = 200, body = DraftSnapshot), (status = 401, body = ErrorResponse),
+        (status = 404, body = ErrorResponse)), security(("bearerAuth" = [])))]
+pub(super) async fn snapshot(
+    Session(repo): Session,
+    path: Id<(Uuid, i32)>,
+) -> Result<Json<DraftSnapshot>, ApiError> {
+    let (draft, revision) = id(path)?;
+    Ok(Json(repo.draft_snapshot(draft, revision).await?))
+}
+
+/// Fork a snapshot or select it as current. 分叉或切换当前版。分支或切換目前版本。
+#[utoipa::path(post, path = "/drafts/{id}/history", params(("id" = Uuid, Path)),
+    request_body = ChangeHead, responses((status = 200, body = Draft),
+        (status = 400, body = ErrorResponse), (status = 401, body = ErrorResponse),
+        (status = 404, body = ErrorResponse), (status = 409, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn change_head(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<ChangeHead>,
+) -> Result<Json<Draft>, ApiError> {
+    Ok(Json(repo.change_head(id(path)?, body(payload)?).await?))
 }
 
 /// Read the current release for export. 读取本账号歌曲的正式版发布单数据。

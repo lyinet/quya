@@ -1,0 +1,32 @@
+export const chordFitCopy = {
+  en: {
+    title: 'Chord & melody fit', bar: 'Bar', section: 'Section', rest: 'Rest', missing: 'No chord',
+    help: 'One chord per bar in section order. The alignment meter sets the grid (4/4 by default). Off-grid attacks and notes held into a conflicting chord may be intentional.',
+    scope: 'Suggestions change only chords to reduce the duration of non-chord tones. Undo before manually editing the affected chord list. Save the draft to keep edits.',
+    empty: 'Add chords and melody notes to compare them.', invalid: 'Check the chord symbols first.',
+    outside: 'Non-chord tone', offGrid: 'Rhythm · off grid', held: 'Rhythm · held over change',
+    fit: 'Fits', note: 'Note', beat: 'Beat', clashes: 'Non-chord ticks', rhythm: 'Rhythm flags',
+    replace: 'Replace', shift: 'Transpose all chords', semitones: 'semitones', undo: 'Undo suggestion',
+    previous: 'Previous bars', next: 'Next bars',
+  },
+  zh: {
+    title: '和弦与旋律适配', bar: '小节', section: '段落', rest: '休止', missing: '无和弦',
+    help: '按段落顺序每个和弦占一小节，网格采用对齐拍号（默认 4/4）。偏离拍位的起音和跨和弦延续的不协和音可能是有意安排。',
+    scope: '建议只改和弦，缩短和弦外音的总时长。如需撤销，请在手动编辑相关段落的和弦前操作。保存草稿即可保留修改。',
+    empty: '加入和弦与旋律音符后即可比较。', invalid: '请先检查和弦符号。',
+    outside: '不协和音（和弦外音）', offGrid: '节奏冲突 · 起音偏离拍位', held: '节奏冲突 · 跨和弦延音',
+    fit: '适配', note: '音符', beat: '拍位', clashes: '和弦外音格数', rhythm: '节奏冲突数',
+    replace: '替换', shift: '全部和弦移调', semitones: '半音', undo: '撤销建议',
+    previous: '上一组小节', next: '下一组小节',
+  },
+  'zh-Hant': {
+    title: '和弦與旋律適配', bar: '小節', section: '段落', rest: '休止', missing: '無和弦',
+    help: '按段落順序每個和弦佔一小節，格線採用對齊拍號（預設 4/4）。偏離拍位的起音和跨和弦延續的不協和音可能是刻意安排。',
+    scope: '建議只改和弦，縮短和弦外音的總時長。如需復原，請在手動編輯相關段落的和弦前操作。儲存草稿即可保留修改。',
+    empty: '加入和弦與旋律音符後即可比較。', invalid: '請先檢查和弦符號。',
+    outside: '不協和音（和弦外音）', offGrid: '節奏衝突 · 起音偏離拍位', held: '節奏衝突 · 跨和弦延音',
+    fit: '適配', note: '音符', beat: '拍位', clashes: '和弦外音格數', rhythm: '節奏衝突數',
+    replace: '替換', shift: '全部和弦移調', semitones: '半音', undo: '復原建議',
+    previous: '上一組小節', next: '下一組小節',
+  },
+}

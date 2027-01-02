@@ -8,6 +8,7 @@ import type { GenerationHistoryLanguage } from './generations'
 import { Locale } from './locale'
 import { ChordEditor, Transpose } from './ChordEditor'
 import { PianoRoll } from './PianoRoll'
+import { ChordFitPanel } from './ChordFitPanel'
 import type { MelodyNote } from './melody'
 import { AlignmentPanel } from './AlignmentPanel'
 import type { AlignmentSettings } from './alignment'
@@ -174,6 +175,7 @@ export function LyricStructureEditor({
     <TemplatePicker lang={lang} sections={sections} update={arrange} />
     <Transpose lang={lang} sections={sections} update={update} />
     <PianoRoll lang={lang} notes={melody} change={editMelody} disabled={busy} />
+    <ChordFitPanel lang={lang} sections={sections} melody={melody} meter={alignment?.meter ?? '4/4'} update={update} />
     <AlignmentPanel lang={lang} sections={sections} settings={alignment} change={editAlignment} onJump={jump} />
     <p className="structure-note">{words.help}</p>
     {full && <p className="structure-note" role="status">{copy.full}</p>}

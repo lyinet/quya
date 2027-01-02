@@ -32,11 +32,19 @@ export interface Section {
 }
 
 export const chordLimit = 64
-const qualities = new Set([
-  '', 'm', 'maj', 'min', 'M', '5', '6', 'm6', '7', 'm7', 'maj7', 'M7', 'min7', 'mMaj7',
-  '9', 'm9', 'maj9', '11', 'm11', '13', 'm13', 'maj13', 'dim', 'dim7', 'aug', 'aug7',
-  'sus2', 'sus4', '7sus4', 'add9', 'madd9', 'm7b5', '7b5', '7#5', '7b9', '7#9',
-])
+// Pitch classes above the root. Validation and fit analysis share the same vocabulary.
+const qualities: Record<string, number[]> = {
+  '': [0, 4, 7], maj: [0, 4, 7], M: [0, 4, 7], m: [0, 3, 7], min: [0, 3, 7],
+  '5': [0, 7], '6': [0, 4, 7, 9], m6: [0, 3, 7, 9], '7': [0, 4, 7, 10],
+  m7: [0, 3, 7, 10], min7: [0, 3, 7, 10], maj7: [0, 4, 7, 11], M7: [0, 4, 7, 11],
+  mMaj7: [0, 3, 7, 11], '9': [0, 4, 7, 10, 2], m9: [0, 3, 7, 10, 2], maj9: [0, 4, 7, 11, 2],
+  '11': [0, 4, 7, 10, 2, 5], m11: [0, 3, 7, 10, 2, 5],
+  '13': [0, 4, 7, 10, 2, 5, 9], m13: [0, 3, 7, 10, 2, 5, 9], maj13: [0, 4, 7, 11, 2, 5, 9],
+  dim: [0, 3, 6], dim7: [0, 3, 6, 9], aug: [0, 4, 8], aug7: [0, 4, 8, 10],
+  sus2: [0, 2, 7], sus4: [0, 5, 7], '7sus4': [0, 5, 7, 10],
+  add9: [0, 4, 7, 2], madd9: [0, 3, 7, 2], m7b5: [0, 3, 6, 10],
+  '7b5': [0, 4, 6, 10], '7#5': [0, 4, 8, 10], '7b9': [0, 4, 7, 10, 1], '7#9': [0, 4, 7, 10, 3],
+}
 const sharps = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
 const flats = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B']
 
@@ -44,7 +52,35 @@ const flats = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B']
 function parseChord(value: unknown) {
   if (typeof value !== 'string') return null
   const match = /^([A-G][#b♯♭]?)([^/]*)(?:\/([A-G][#b♯♭]?))?$/.exec(value)
-  return match && qualities.has(match[2]) ? match : null
+  return match && Object.hasOwn(qualities, match[2]) ? match : null
+}
+
+function pitchClass(note: string) {
+  const offset = !note[1] ? 0 : '#♯'.includes(note[1]) ? 1 : -1
+  return (sharps.indexOf(note[0]) + offset + 12) % 12
+}
+
+export function chordTones(chord: string) {
+  const parts = parseChord(chord)
+  if (!parts) throw new RangeError('Invalid chord')
+  const [, root, quality, bass] = parts
+  const tones = new Set(qualities[quality].map(n => (n + pitchClass(root)) % 12))
+  if (bass) tones.add(pitchClass(bass))
+  return tones
+}
+
+// Enharmonic spelling and quality aliases do not change the accompaniment.
+// Keep root and bass distinct even when two chords share the same pitch set.
+export function sameHarmony(a: string, b: string) {
+  const left = parseChord(a)
+  const right = parseChord(b)
+  if (!left || !right) return false
+  const [, rootA, qualityA, bassA = rootA] = left
+  const [, rootB, qualityB, bassB = rootB] = right
+  const x = qualities[qualityA]
+  const y = qualities[qualityB]
+  return pitchClass(rootA) === pitchClass(rootB) && pitchClass(bassA) === pitchClass(bassB) &&
+    x.length === y.length && x.every(interval => y.includes(interval))
 }
 
 export function validChords(chords: unknown) {
@@ -57,15 +93,14 @@ export function transposeChord(chord: string, semitones: number) {
   const step = semitones % 12
   if (!step) return chord
   const shift = (note: string) => {
-    const offset = !note[1] ? 0 : '#♯'.includes(note[1]) ? 1 : -1
-    const pitch = (sharps.indexOf(note[0]) + offset + step + 12) % 12
+    const pitch = (pitchClass(note) + step + 12) % 12
     return (step > 0 ? sharps : flats)[pitch]
   }
   const [, root, quality, bass] = parts
   return shift(root) + quality + (bass ? '/' + shift(bass) : '')
 }
 
-export function transposeSections(sections: Section[], step: -1 | 1) {
+export function transposeSections(sections: Section[], step: number) {
   return sections.map(s => s.chords?.length
     ? { ...s, chords: s.chords.map(chord => transposeChord(chord, step)) } : s)
 }
@@ -85,6 +120,7 @@ export interface DraftSummary {
 
 export interface Draft extends DraftSummary, Source {
   revision: number
+  head_revision?: number
   project_id: string
   song_id: string
   version_id: string

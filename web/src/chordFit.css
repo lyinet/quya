@@ -1,0 +1,8 @@
+.chord-fit { display: grid; min-width: 0; gap: .65rem; font-variant-numeric: tabular-nums; }
+.chord-fit div { display: flex; gap: .35rem .75rem; align-items: center; flex-wrap: wrap; }
+.chord-fit ol { list-style: none; margin: 0; padding: 0; max-height: 27rem; overflow: auto; }
+.chord-fit li { padding: .65rem; font-size: .9rem; border-bottom: 1px solid var(--line); }
+.chord-fit li[data-flagged=true] { border-left: 3px solid var(--focus-ink); }
+.chord-fit li div + div { margin-top: .4rem; }
+.chord-fit mark { background: var(--tint); color: var(--focus-ink); padding: .2rem .45rem; }
+.chord-fit button { white-space: normal; }

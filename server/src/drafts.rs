@@ -2,10 +2,12 @@
 mod alignment;
 mod chords;
 mod comparison;
+mod history;
 mod melody;
 mod reuse;
 pub use alignment::{AlignmentSettings, LyricAlignment};
 pub use comparison::{ComparedVersion, ComparisonError, VersionComparison};
+pub use history::{ChangeHead, DraftNode, DraftSnapshot};
 pub use melody::MelodyNote;
 pub(crate) use reuse::Genes;
 pub use reuse::{DraftReuse, VersionReuse};
@@ -150,6 +152,7 @@ pub struct RestoreLyrics {
 pub struct Draft {
     id: Uuid,
     revision: i32,
+    head_revision: i32,
     project_id: Uuid,
     project_name: String,
     song_id: Uuid,
@@ -234,7 +237,7 @@ impl SaveDraft {
 }
 
 const DETAIL: &str =
-    "SELECT l.draft_id AS id, l.revision, p.id AS project_id, p.name AS project_name,
+    "SELECT l.draft_id AS id, l.revision, l.head_revision, p.id AS project_id, p.name AS project_name,
             s.id AS song_id, s.title AS song_title, v.id AS version_id, v.version_number,
             (SELECT j.id FROM generation_jobs j WHERE j.source_draft_id = l.draft_id
              AND j.user_id = s.user_id AND j.source_revision = l.revision
@@ -391,22 +394,27 @@ impl Workspace {
             .await
     }
 
+    async fn lock_draft(&self, db: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<Draft>> {
+        // A first PUT has no lyric row to lock yet. Serialize by draft ID before
+        // checking for a retry, including when the project and song are both new.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(id.to_string())
+            .execute(&mut *db)
+            .await?;
+        sqlx::query_as(&format!("{DETAIL} FOR UPDATE OF l"))
+            .bind(self.user_id)
+            .bind(id)
+            .fetch_optional(db)
+            .await
+    }
+
     pub async fn save_draft(&self, id: Uuid, input: SaveDraft) -> Result<Draft, DraftError> {
         if !input.valid() {
             return Err(DraftError::Invalid);
         }
         let mut tx = self.db.begin().await?;
-        // A first PUT has no lyric row to lock yet. Serialize by draft ID before
-        // checking for a retry, including when the project and song are both new.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(id.to_string())
-            .execute(&mut *tx)
-            .await?;
-        let current = sqlx::query_as::<_, Draft>(DETAIL)
-            .bind(self.user_id)
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
+        let current = self.lock_draft(&mut tx, id).await?;
+        let parent = current.as_ref().map(|draft| draft.head_revision);
         let alignment = input
             .alignment
             .unwrap_or_else(|| {
@@ -433,7 +441,7 @@ impl Workspace {
             }
             sqlx::query(
                 "UPDATE lyrics SET sections = $2, melody = $3, alignment = $4, revision = revision + 1,
-                         updated_at = clock_timestamp() WHERE version_id = $1",
+                         head_revision = revision + 1, updated_at = clock_timestamp() WHERE version_id = $1",
             )
             .bind(draft.version_id)
             .bind(Json(&input.sections))
@@ -459,6 +467,7 @@ impl Workspace {
             .fetch_one(&mut *tx)
             .await?;
         }
+        history::record(&mut tx, id, parent, false).await?;
         let result = sqlx::query_as(DETAIL)
             .bind(self.user_id)
             .bind(id)

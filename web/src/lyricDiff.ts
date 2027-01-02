@@ -73,8 +73,10 @@ function commonLines(a: string[], b: string[]): string[] {
 }
 
 export function lyricDiff(pair: LyricPair): LyricLine[] {
-  const a = lines(pair.a)
-  const b = lines(pair.b)
+  return diffItems(lines(pair.a), lines(pair.b))
+}
+
+export function diffItems(a: string[], b: string[]): LyricLine[] {
   const result: LyricLine[] = []
   let i = 0
   let j = 0

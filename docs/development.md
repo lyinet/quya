@@ -2467,3 +2467,46 @@ cargo test --locked --offline -j 1 -p quya-server --lib --bin quya-server -- dra
 cd web
 node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec tests/draftTrackCopy.test.mjs tests/melody.test.mjs tests/alignment.test.mjs tests/draftTracksSql.test.mjs tests/ui/pianoRoll.test.mjs tests/ui/alignment.test.mjs
 ~~~
+
+<a id="s120"></a>
+
+### S120 · Chord & melody fit / 和弦与旋律适配 / 和弦與旋律適配
+
+**English** · `chordFit` reads unsaved sections and piano roll notes locally. Flatten the chord lists in section order, one chord per bar. The alignment meter defaults to 4/4. Bars per line only affects syllables. A bar spans 8, 12, 16 or 12 ticks in 2/4, 3/4, 4/4 or 6/8 respectively. An off-grid attack falls between multiples of four ticks, or two ticks in 6/8.
+
+**简体中文** · `chordFit` 在本地读取当前段落和卷帘音符，包含未保存的修改。按段落顺序串联和弦，每个和弦一小节。沿用对齐拍号，默认 4/4。每行小节数只影响音节对齐。2/4、3/4、4/4、6/8 每小节分别占 8、12、16、12 格。起音不在 4 格的整数倍时标记偏拍，6/8 改为每 2 格检查。
+
+**繁體中文** · `chordFit` 在本機讀取目前段落和捲簾音符，包含未儲存的修改。按段落順序串聯和弦，每個和弦一小節。沿用對齊拍號，預設 4/4。每行小節數只影響音節對齊。2/4、3/4、4/4、6/8 每小節分別佔 8、12、16、12 格。起音不在 4 格的整數倍時標示偏拍，6/8 改為每 2 格檢查。
+
+| Rule / 规则 / 規則 | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `chordTones` | Compare pitch classes including the slash bass. Count only overlap with a known chord. Rest bars and missing chords contribute zero. | 按音级检查，含斜线低音。只计算与已知和弦重叠的部分。休止或缺和弦不计分。 | 依音級檢查，含斜線低音。只計算與已知和弦重疊的部分。休止或缺和弦不計分。 |
+| `sameHarmony` | Compare root, intervals and bass. Equivalent spellings such as C and Cmaj keep the original labels and add no held-note flag. | 比较根音、音程和低音。C 与 Cmaj 等价，保留原写法，不额外标记跨和弦延音。 | 比較根音、音程和低音。C 與 Cmaj 等價，保留原寫法，不額外標示跨和弦延音。 |
+| `4/4 · C → D · G4 [12, 20)` | Split at tick 16. The first four ticks fit C. The last four clash with D and get one held-note flag. | 第 16 格切分。前四格符合 C，后四格与 D 冲突，标记一次跨和弦延音。 | 第 16 格切分。前四格符合 C，後四格與 D 衝突，標記一次跨和弦延音。 |
+| `clashTicks` | Try major and minor triads per bar and all 11 nonzero pitch shifts across the progression. Offer only a strict reduction in non-chord ticks. | 每小节试大、小三和弦，全曲试 11 种非零移调。仅当和弦外音总格数减少时提供建议。 | 每小節試大、小三和弦，全曲試 11 種非零移調。僅當和弦外音總格數減少時提供建議。 |
+| `inverseChords` | Undo restores only the affected chord lists while their references still match. Later lyric edits survive. Switching snapshots resets the stack. | 撤销只恢复引用未变的相关和弦列表，保留后续歌词修改。切换快照会清空撤销栈。 | 復原只還原參照未變的相關和弦清單，保留後續歌詞修改。切換快照會清空復原堆疊。 |
+
+<a id="s121"></a>
+
+### S121 · Draft branches and comparison / 草稿分支与对比 / 草稿分支與比較
+
+**English** · Apply `0036_draft_history.sql` after 0035. Migration seeds one snapshot per existing draft from its last saved content. Earlier overwritten edits cannot be recovered. R identifies a snapshot in this draft. V identifies a song version. Saves and history changes share a per-draft lock and transaction. An identical PUT retry adds no snapshot.
+
+**简体中文** · 在 0035 后应用 `0036_draft_history.sql`。迁移以每份旧草稿最后保存的内容建立一份快照，无法恢复此前已覆盖的修改。R 表示草稿快照，V 表示歌曲版本。保存与历史操作共用草稿锁，各自在事务内完成。内容相同的 PUT 重试不会新增快照。
+
+**繁體中文** · 在 0035 後套用 `0036_draft_history.sql`。遷移以每份舊草稿最後儲存的內容建立一份快照，無法還原先前已覆寫的修改。R 代表草稿快照，V 代表歌曲版本。儲存與歷史操作共用草稿鎖，各自在交易內完成。內容相同的 PUT 重試不會新增快照。
+
+| API / 接口 / 介面 | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `GET /api/drafts/{id}/history` | Owner only. Nodes are ordered by revision. Each has a nullable `parent_revision` and a `fork` flag. | 仅所有者可读。按修订号排序，节点含可空父修订号和分叉标记。 | 限擁有者讀取。按修訂號排序，節點含可為空值的父修訂號和分支標記。 |
+| `GET /api/drafts/{id}/history/{revision}` | Fetch one immutable snapshot. Compare section types and lines, ordered chords, note pitch and tick ranges, meter and per-line alignment statistics. | 读取不可变快照。比较段落类型及逐行歌词、和弦顺序、音高与起止格位、拍号和逐行对齐统计。 | 讀取不可變快照。比較段落類型與逐行歌詞、和弦順序、音高和起訖格位、拍號及逐行對齊統計。 |
+| `POST /api/drafts/{id}/history` | Send `action` (`fork` or `switch`), latest write `revision` and snapshot number `source`. Fork creates a child. Switch selects an existing snapshot. Save pending edits first. | 先保存修改。提交操作、最新写入修订号与来源快照编号。分叉创建子版本，切换选中已有快照。 | 先儲存修改。送出操作、最新寫入修訂號與來源快照編號。建立分支會產生子版本，切換會選取已有快照。 |
+| `revision` / `head_revision` | Switching R2 to R1 advances the write revision to 3 and selects head 1. A changed save produces R4 under R1. For a stale write (409), reopen before retrying. | 从 R2 切回 R1 后，写入修订号为 3，当前快照为 1。保存修改会在 R1 下生成 R4。遇到 409 修订冲突时，重新打开再试。 | 從 R2 切回 R1 後，寫入修訂號為 3，目前快照為 1。儲存修改會在 R1 下產生 R4。遇到 409 修訂衝突時，重新開啟再試。 |
+
+**Synthetic checks from the repository root / 从根目录运行合成验证 / 從根目錄執行合成驗證**
+
+~~~sh
+cargo test --locked --offline -j 1 -p quya-server --lib --bin quya-server -- drafts::chords::tests drafts::history::tests draft_history_rejects_invalid_sources draft_routes_require_auth_and_expose_structured_sections --test-threads=1
+cd web
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec tests/draftTrackCopy.test.mjs tests/chords.test.mjs tests/ui/chordFit.test.mjs tests/draftTracksSql.test.mjs tests/ui/draftHistory.test.mjs
+~~~
