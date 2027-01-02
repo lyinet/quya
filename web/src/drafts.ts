@@ -26,6 +26,46 @@ export const kinds = {
 export interface Section {
   kind: keyof typeof kinds
   text: string
+  chords?: string[]
+}
+
+export const chordLimit = 64
+const qualities = new Set([
+  '', 'm', 'maj', 'min', 'M', '5', '6', 'm6', '7', 'm7', 'maj7', 'M7', 'min7', 'mMaj7',
+  '9', 'm9', 'maj9', '11', 'm11', '13', 'm13', 'maj13', 'dim', 'dim7', 'aug', 'aug7',
+  'sus2', 'sus4', '7sus4', 'add9', 'madd9', 'm7b5', '7b5', '7#5', '7b9', '7#9',
+])
+const sharps = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+const flats = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B']
+
+// The root and optional slash bass move together. Accidentals in a quality stay put.
+function parseChord(value: unknown) {
+  if (typeof value !== 'string') return null
+  const match = /^([A-G][#b♯♭]?)([^/]*)(?:\/([A-G][#b♯♭]?))?$/.exec(value)
+  return match && qualities.has(match[2]) ? match : null
+}
+
+export function validChords(chords: unknown) {
+  return Array.isArray(chords) && chords.length <= chordLimit && chords.every(c => parseChord(c))
+}
+
+export function transposeChord(chord: string, semitones: number) {
+  const parts = parseChord(chord)
+  if (!parts || !Number.isSafeInteger(semitones)) throw new RangeError('Invalid chord or interval')
+  const step = semitones % 12
+  if (!step) return chord
+  const shift = (note: string) => {
+    const offset = !note[1] ? 0 : '#♯'.includes(note[1]) ? 1 : -1
+    const pitch = (sharps.indexOf(note[0]) + offset + step + 12) % 12
+    return (step > 0 ? sharps : flats)[pitch]
+  }
+  const [, root, quality, bass] = parts
+  return shift(root) + quality + (bass ? '/' + shift(bass) : '')
+}
+
+export function transposeSections(sections: Section[], step: -1 | 1) {
+  return sections.map(s => s.chords?.length
+    ? { ...s, chords: s.chords.map(chord => transposeChord(chord, step)) } : s)
 }
 
 export interface Source {
@@ -54,8 +94,9 @@ export interface Draft extends DraftSummary, Source {
 export const sectionLimit = 32
 
 export function validSections(sections: Section[]) {
-  return sections.length > 0 && sections.length <= sectionLimit && sections.every(({ kind, text }) =>
-    Object.hasOwn(kinds, kind) && !!text.trim() && !text.includes('\0') && [...text].length <= 4000)
+  return sections.length > 0 && sections.length <= sectionLimit && sections.every(({ kind, text, chords }) =>
+    Object.hasOwn(kinds, kind) && !!text.trim() && !text.includes('\0') && [...text].length <= 4000 &&
+    (chords === undefined || validChords(chords)))
 }
 
 export function nextSection(sections: Section[]): Section {
@@ -72,10 +113,14 @@ export function moveSection<T>(items: T[], index: number, step: -1 | 1): T[] {
   return result
 }
 
+function copySection(section: Section): Section {
+  return section.chords ? { ...section, chords: section.chords.slice() } : { ...section }
+}
+
 export function duplicateSection(sections: Section[], index: number): Section[] {
   if (sections.length >= sectionLimit || !Number.isInteger(index) || !sections[index]) return sections
   const result = sections.slice()
-  result.splice(index + 1, 0, { ...sections[index] })
+  result.splice(index + 1, 0, copySection(sections[index]))
   return result
 }
 
@@ -90,18 +135,18 @@ export type StructureTemplate = keyof typeof structureTemplates
 // Never overwrite an authored slot, even if the author left it blank.
 export function planStructure(sections: Section[], template: StructureTemplate) {
   const remaining = sections.slice()
-  let chorus = ''
+  let chorus: Section | undefined
   let repeats = 0
   const arranged = structureTemplates[template].map(kind => {
     const index = remaining.findIndex(section => section.kind === kind)
     if (index !== -1) {
       const [match] = remaining.splice(index, 1)
-      if (kind === 'chorus' && match.text.trim()) chorus = match.text
+      if (kind === 'chorus' && match.text.trim()) chorus = match
       return match
     }
     if (kind === 'chorus' && chorus) {
       repeats++
-      return { kind, text: chorus }
+      return copySection(chorus)
     }
     return { kind, text: '' }
   })

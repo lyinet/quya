@@ -20,6 +20,8 @@ The **Inspiration inbox** stores text, voice, humming, photo, video, ambient, st
 
 ### 3. Edit a lyric draft
 
+Under **Chord progression**, choose **Add a common chord** or enter a symbol such as `F#m7` or `Bb/D` and press Enter. Use ← and → to reorder chords and × to remove one. **Transpose all sections** moves every root and slash bass by one semitone. Choose **Save draft** to keep the changes with this revision. Reopen the draft to continue. [S110 · Chord progressions](docs/development.md#s110)
+
 Use **Add section**, **Duplicate** and ↑/↓ to arrange verses, choruses and bridges. Under **Structure template**, preview **Verse & chorus**, **Pop with bridge** or **AABA**, then choose **Apply template**. Extra sections stay at the end. Select a starred section to fix it. After analysis, select a line number to edit the original line. **Save draft** records the revision. [S100 · Lyric structure](docs/development.md#s100)
 
 Select a word anywhere in a lyric section, or place the cursor on a line to use its ending. Choose **Find rhymes** below the text. The local dictionary groups **Same rhyme** and **Near rhyme** suggestions and labels each word’s part of speech. Choosing a word in a complete, saved draft **saves all pending lyric edits** in the new revision. For a new or incomplete draft, finish the sections and choose **Save draft**. [S106 · Rhyme suggestions](docs/development.md#s106)
@@ -97,6 +99,8 @@ Select **Copy CSV rows without header** to copy the data rows for the same visib
 Select **Download CSV** to save the filtered jobs in display order as `quya-generation-history.csv`. The file uses the **Copy CSV** header, escaping and formula protection, with a UTF-8 byte order mark (BOM) so Excel recognizes the encoding. **CSV download started** shows the job count, excluding the header. A job with line breaks still counts once. If the download fails to start, check browser permissions and try again. An empty history and no matches have separate messages. Neither starts a download. Downloading leaves the clipboard unchanged. See [S53 · Download visible generation history as CSV](docs/development.md#s53).
 
 ### 5. Compare, refine, and choose a release
+
+Choose **Share project** in Projects for all saved versions, including future additions, or **Share version** in the version tree for one version. Both links reflect later saves. Pick a lifetime, choose **Create read-only link**, then **Copy link** before closing the panel. Anyone with the link can read the saved lyrics, chords and version information without signing in. To stop access, reopen the same panel and choose **Revoke**. [S111 · Read-only sharing](docs/development.md#s111)
 
 In a saved draft, open **Version tree → Discussion** on a draft or generated version. Under **Comment on**, choose **Whole version** or a saved lyric line. Add a comment, reply, edit or delete a message. Deleting a thread removes its replies. **Resolve** and **Reopen** update the open thread count shown on versions and in **Projects**. A line comment keeps its original text and lyric revision even after a rewrite. [S105 · Version discussion](docs/development.md#s105)
 

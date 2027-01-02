@@ -22,6 +22,7 @@ import type { Direction } from './producers'
 import { VersionComparison } from './VersionComparison'
 import { useVersionDiscussion } from './useVersionDiscussion'
 import { VersionDiscussion } from './VersionDiscussion'
+import { ShareLinks } from './ShareLinks'
 import { discussionCopy } from './versionDiscussion'
 import { VersionDiff } from './VersionDiff'
 import { useVersionSearch, VersionSearch, VersionTags } from './VersionSearch'
@@ -454,6 +455,7 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
                     {expanded ? reuse.close : reuse.open}
                   </button>
                 </div>
+                <ShareLinks api={api} scope="version" id={node.id} name={name} lang={lang} />
                 {discussing && <VersionDiscussion discussion={discussion} id={node.id} name={name} lang={lang}
                   count={node.unresolved_count ?? 0} draftRevision={node.id === currentId ? revision : undefined} />}
                 {expanded && <ReusePanel key={snapshotKey} api={api} id={node.id} nodes={nodes}

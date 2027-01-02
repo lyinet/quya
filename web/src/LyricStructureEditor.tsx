@@ -6,6 +6,7 @@ import type { Section, StructureTemplate } from './drafts'
 import { generationHistoryCopy, generationHistoryLanguages, generationLanguage } from './generations'
 import type { GenerationHistoryLanguage } from './generations'
 import { Locale } from './locale'
+import { ChordEditor, Transpose } from './ChordEditor'
 import { LyricAnalysisPanel } from './LyricAnalysisPanel'
 import { RhymePicker } from './RhymePicker'
 import { rhymeCopy } from './rhymeCopy'
@@ -77,6 +78,8 @@ export function LyricStructureEditor({
   const copy = structureCopy[lang]
   const paper = useRef<HTMLElement>(null)
   const [keys, setKeys] = useState(() => sections.map((_, i) => i))
+  // A reused chorus locks its text until first save. Its accompaniment is editable.
+  const [lockedKey] = useState(() => lockedSection && keys[sections.indexOf(lockedSection)])
   const [picker, setPicker] = useState<{ index: number, edit: number, target?: RhymeTarget }>()
   const selection = useRef<{ index: number, start: number, end: number } | null>(null)
   const words = rhymeCopy[lang]
@@ -94,19 +97,19 @@ export function LyricStructureEditor({
   }
 
   function patch(index: number, change: Partial<Section>) {
-    if (sections[index] === lockedSection) return
+    if (keys[index] === lockedKey) return
     update(sections.map((section, i) => i === index ? { ...section, ...change } : section))
   }
 
   function findRhymes(index: number) {
     const field = paper.current?.querySelectorAll('textarea')[index]
-    if (!field || busy || sections[index] === lockedSection) return
+    if (!field || busy || keys[index] === lockedKey) return
     const target = rhymeTarget(sections[index], field.selectionStart ?? 0, field.selectionEnd ?? 0)
     setPicker({ index, edit: editNumber, target })
   }
 
   function replace(target: RhymeTarget, word: string) {
-    if (busy || !picker || picker.edit !== editNumber || target.section === lockedSection) return
+    if (busy || !picker || picker.edit !== editNumber || keys[picker.index] === lockedKey) return
     const { index } = picker
     const next = replaceRhyme(sections, index, target, word)
     if (!next) return
@@ -160,11 +163,12 @@ export function LyricStructureEditor({
     </div>
     {invalid.includes(true) && <p className="structure-note">* {copy.fill}</p>}
     <TemplatePicker lang={lang} sections={sections} update={arrange} />
+    <Transpose lang={lang} sections={sections} update={update} />
     <p className="structure-note">{words.help}</p>
     {full && <p className="structure-note" role="status">{copy.full}</p>}
     {sections.map((section, i) => {
       const { kind, text } = section
-      const locked = section === lockedSection
+      const locked = keys[i] === lockedKey
       const open = !locked && picker?.index === i && picker.edit === editNumber
       return <div className="draft-section" key={keys[i]}>
         <div className="draft-line">
@@ -195,6 +199,8 @@ export function LyricStructureEditor({
         </div>
         {open && <RhymePicker lang={lang} index={i} target={picker.target} dirty={dirty}
           autoSave={!!saveReplacement} choose={replace} close={() => setPicker(undefined)} />}
+        <ChordEditor lang={lang} index={i} chords={section.chords}
+          change={chords => update(sections.map((s, j) => j === i ? { ...s, chords } : s))} />
       </div>
     })}
     <button type="button" className="secondary-button" disabled={full}

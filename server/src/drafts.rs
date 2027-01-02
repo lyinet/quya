@@ -1,4 +1,5 @@
 //! A stable draft ID names one editable lyric version across request retries.
+mod chords;
 mod comparison;
 mod reuse;
 pub use comparison::{ComparedVersion, ComparisonError, VersionComparison};
@@ -34,6 +35,16 @@ pub struct LyricSection {
     pub kind: SectionKind,
     #[schema(min_length = 1, max_length = 4000)]
     pub text: String,
+    /// Ordered chord symbols, omitted for a section without accompaniment. 段落和弦进行。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(max_items = 64)]
+    pub chords: Vec<String>,
+}
+
+impl LyricSection {
+    pub(crate) fn valid(&self) -> bool {
+        valid_text(&self.text, 4000) && chords::valid(&self.chords)
+    }
 }
 
 /// Ordered section texts for A → B. 按原顺序返回两个版本的歌词正文。
@@ -76,6 +87,7 @@ fn release_section(section: Value) -> Option<LyricSection> {
     Some(LyricSection {
         kind: serde_json::from_value(section["kind"].clone()).ok()?,
         text: text.to_owned(),
+        chords: Vec::new(),
     })
 }
 
@@ -188,7 +200,7 @@ impl SaveDraft {
             && (self.revision == 0) == self.start.is_some()
             && self.start.as_ref().is_none_or(DraftStart::valid)
             && (1..=32).contains(&self.sections.len())
-            && self.sections.iter().all(|s| valid_text(&s.text, 4000))
+            && self.sections.iter().all(LyricSection::valid)
     }
 }
 

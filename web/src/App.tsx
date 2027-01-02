@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { DraftLeaveGuard, DraftSpace } from './DraftSpace'
+import { SharedPage } from './SharedPage'
 import { draftHistoryCorrection, isDraftRoute } from './drafts'
 import type { DraftRoute } from './drafts'
 import { language } from './language'
@@ -315,6 +316,12 @@ function MyPage({ session, setSession, navigate }: {
 }
 
 export function App() {
+  // A public link must never initialize the signed-in workspace or read storage.
+  if (/^\/share(?:\/|$)/.test(window.location.pathname)) return <SharedPage />
+  return <WorkspaceApp />
+}
+
+function WorkspaceApp() {
   const [locale, setLocale] = useState(() => language(localStorage.getItem('quya.language')))
   useEffect(() => {
     document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en'

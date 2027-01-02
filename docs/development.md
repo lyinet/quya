@@ -2382,3 +2382,45 @@ cargo test --locked --offline -j 1 -p quya-server --lib --bin quya-server -- ver
 cd web
 node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec --test-name-pattern='discussion|^generated version|^a pending line|^local Mandarin|^all local words|^line endings|^a selection|^English ranges|^invalid ranges' tests/projectTrashSql.test.mjs tests/ui/versionDiscussion.test.mjs tests/ui/rhymeWords.test.mjs
 ~~~
+
+<a id="s110"></a>
+
+### S110 · Chord progressions / 和弦进行 / 和弦進行
+
+**English** · Each section accepts up to 64 chord symbols. Use uppercase A–G, an optional sharp or flat, a supported quality and an optional slash bass. Raising uses sharps and lowering uses flats. For example, raising `Bbmaj7/D` gives `Bmaj7/D#`. Chord quality stays intact. Moving or copying a section includes its progression.
+
+**简体中文** · 每段最多 64 个和弦。根音用大写 A–G，可加升降号、支持的和弦类型和斜线低音。上移用升号，下移用降号。例如 `Bbmaj7/D` 升半音后为 `Bmaj7/D#`，和弦性质不变。移动或复制段落时会带上和弦。
+
+**繁體中文** · 每段最多 64 個和弦。根音用大寫 A–G，可加升降號、支援的和弦類型和斜線低音。上移用升號，下移用降號。例如 `Bbmaj7/D` 升半音後為 `Bmaj7/D#`，和弦性質不變。移動或複製段落時會帶上和弦。
+
+| Draft API / 草稿接口 / 草稿介面 | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `PUT /api/drafts/{id}` | Send ordered `sections[].chords` with the current revision. Chord-only edits advance the revision. An identical retry keeps it. | 按顺序提交和弦与当前修订号。只改和弦也会增加修订号，重试相同内容不增加。 | 依序送出和弦與目前修訂號。只改和弦也會增加修訂號，重試相同內容不增加。 |
+| `GET /api/drafts/{id}` | Missing chords mean an empty list. Saving an empty list clears the progression. | 未返回和弦字段代表空列表，保存空列表可清除和弦。 | 未傳回和弦欄位代表空清單，儲存空清單可清除和弦。 |
+| `400` / `409` | Correct invalid symbols or reload a conflicting revision after copying your edits. | 修正非法和弦。修订冲突时先复制修改，再重新加载。 | 修正無效和弦。修訂衝突時先複製修改，再重新載入。 |
+
+<a id="s111"></a>
+
+### S111 · Read-only sharing / 只读分享 / 唯讀分享
+
+**English** · Apply migration `0033_share_links.sql` after 0032. Each grant stores the SHA-256 digest of a random 32-byte secret. A project link covers existing and future versions. A version link follows saves to that version alone. Remove personal details from titles and lyrics before sharing. The public page defaults to English and offers both Chinese scripts.
+
+**简体中文** · 在 0032 后应用迁移 `0033_share_links.sql`。每条授权只保存 32 字节随机令牌的 SHA-256 摘要。项目链接覆盖当前和未来版本，版本链接只跟随该版本的保存内容。分享前请移除标题和歌词中不想公开的个人信息。公开页默认英文，可切换简繁中文。
+
+**繁體中文** · 在 0032 後套用遷移 `0033_share_links.sql`。每筆授權只儲存 32 位元組隨機權杖的 SHA-256 摘要。專案連結涵蓋目前及未來的版本，版本連結只跟隨該版本的儲存內容。分享前請移除標題和歌詞中不想公開的個人資訊。公開頁預設英文，可切換簡繁中文。
+
+| Interface / 接口 / 介面 | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `POST /api/shares/{scope}/{id}` | Owner only. Choose `project` or `version`. Set `expires_in_seconds` from 1 to 2,592,000. The UI defaults to one day. Copy the link on creation. | 仅所有者可创建。范围为项目或版本，有效期 1 秒至 30 天。界面默认 1 天，创建时复制链接。 | 僅擁有者可建立。範圍為專案或版本，有效期 1 秒至 30 天。介面預設 1 天，建立時複製連結。 |
+| `GET /api/shares/{scope}/{id}` | Owner only. Active IDs and dates only. | 仅所有者可查，只返回有效链接的编号和时间。 | 僅擁有者可查，只傳回有效連結的編號與時間。 |
+| `DELETE /api/shares/{id}` | The owner revokes one grant. Trashing the project revokes all its links permanently. | 所有者可撤销单条授权。项目移入回收站时永久撤销全部相关链接。 | 擁有者可撤銷單筆授權。專案移入資源回收筒時永久撤銷全部相關連結。 |
+| `/share` → `GET /api/shared` | Read the URL fragment and send it in `X-Quya-Share` without account credentials. Return titles, version and release information, revision, lyrics, chords and remaining lifetime. Never log the header. | 从网址片段读取令牌，用独立请求头发送，不带账号凭据。只返回标题、版本与发布信息、修订号、歌词、和弦及剩余时间。请勿记录该请求头。 | 從網址片段讀取權杖，以獨立請求標頭傳送，不帶帳號憑證。只傳回標題、版本與發行資訊、修訂號、歌詞、和弦及剩餘時間。請勿記錄該標頭。 |
+| `HEAD /api/shared` | Expiry and revocation block new reads immediately. Open pages check every five seconds and clear at expiry. Recipients may retain copies they already made. | 过期或撤销后立即拒绝新请求。已打开的页面每 5 秒检查一次，到期清空。接收者已经复制的内容无法收回。 | 到期或撤銷後立即拒絕新請求。已開啟的頁面每 5 秒檢查一次，到期清空。接收者已複製的內容無法收回。 |
+
+**Targeted synthetic checks / 定向合成验证 / 定向合成驗證**
+
+~~~sh
+cargo test --locked --offline -j 1 -p quya-server --lib --bin quya-server -- drafts::chords::tests shares::tests share_management_requires_auth draft_routes_require_auth_and_expose_structured_sections --test-threads=1
+cd web
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec --test-name-pattern='chord|share|public app|owner can revoke|deleted version' tests/chords.test.mjs tests/ui/lyricStructure.test.mjs tests/shareLinksSql.test.mjs tests/ui/shareLinks.test.mjs
+~~~

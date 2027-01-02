@@ -1,0 +1,33 @@
+.share-tools { width: 100%; min-width: 0; }
+.share-manager, .share-result { display: grid; gap: .75rem; min-width: 0; }
+.share-manager {
+  background: var(--surface);
+  padding: 1rem;
+  margin-block: .6rem;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  overflow-wrap: anywhere;
+}
+.share-manager .share-options { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
+.share-options label { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.share-options span, .share-manager p { color: var(--muted); font-size: .9rem; }
+.share-record { border-top: 1px solid var(--line); padding-top: .65rem; }
+.share-options select, .share-result input, .shared-page select {
+  padding: .5rem;
+  border-radius: .6rem;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+}
+.share-result input { width: 100%; min-width: 0; font-family: monospace; }
+.share-result button { justify-self: start; }
+.shared-page { min-height: 100vh; padding: clamp(1rem, 4vw, 3rem); overflow-wrap: anywhere; }
+.shared-page > div { margin: auto; max-width: 48rem; }
+.shared-page header { display: flex; flex-wrap: wrap; gap: 1rem; justify-content: space-between; align-items: center; padding-bottom: 1rem; }
+.shared-page h1 { font-size: clamp(2rem, 5vw, 3.5rem); font-weight: 700; margin-block: 1.5rem; }
+.shared-page article { background: var(--surface); border: 1px solid var(--line); border-radius: 1rem; padding: clamp(1rem, 4vw, 2rem); margin-bottom: 1rem; }
+.shared-page h2 { font-size: 1.35rem; font-weight: 650; }
+.shared-page h3, .shared-page small { font-weight: 600; font-size: .9rem; color: var(--muted); }
+.shared-page section { margin-top: 1.35rem; }
+.shared-page b { display: block; font-family: monospace; margin-top: .5rem; }
+.shared-page p { margin-top: .6rem; white-space: pre-wrap; line-height: 1.8; }

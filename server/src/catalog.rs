@@ -4,6 +4,7 @@ mod drafts;
 mod generations;
 mod inspirations;
 mod producers;
+mod shares;
 mod trash;
 
 use std::time::Duration;
@@ -40,6 +41,7 @@ use quya_server::{
     },
     project_trash::{PurgeProject, RestoreProject, TrashedProject},
     repository::{TemplateError, Workspace},
+    shares::{CreatedShare, ShareDuration, ShareLink, ShareScope, SharedLyrics, SharedVersion},
     version_batch::{BatchAction, BatchStatus, VersionBatch, VersionOutcome},
     version_discussion::{
         CommentAction, CommentAnchor, CommentThread, DiscussionChange, LyricLine, VersionComment,
@@ -62,6 +64,7 @@ pub(super) fn routes() -> Router<AppState> {
         .merge(generations::routes())
         .merge(inspirations::routes())
         .merge(producers::routes())
+        .merge(shares::routes())
         .route("/projects", get(projects).post(create_project))
         .route("/project-templates", get(project_templates))
         .route(
@@ -1085,6 +1088,7 @@ impl Modify for BearerAuth {
         project, project_stats, project_budget, set_project_budget, project_takes, start_project_comparison,
         vote_project_comparison, project_comparison_history, export_project, songs, create_song, song, versions, create_version, version,
         discussion::get, discussion::change,
+        shares::create, shares::list, shares::revoke, shares::read, shares::check,
         version_tree, batch_versions, search_versions, set_tags, set_milestone, set_favorite, set_release, set_rating,
         blind_results, record_blind_result, clear_blind_results,
         drafts::list, drafts::analyze, drafts::detail, drafts::save, drafts::reuse, drafts::release_sheet, drafts::lyric_pair, drafts::compare_versions, drafts::restore_lyrics,
@@ -1100,6 +1104,7 @@ impl Modify for BearerAuth {
     components(schemas(CreateProject, SetProjectBudget, StartProjectComparison, VoteProjectComparison, CreateSong, CopyProject, SaveProjectTemplate, NewVersion, Project, ProjectBudget, ProjectTake, ProjectTakeComparison, ProjectTakeHistory, ProjectTemplate, Song, SongVersion, RestoreLyrics,
         ProjectStats, TrashedProject, RestoreProject, PurgeProject, TemplateDetail, TemplateSong, TemplateVersion,
         VersionDiscussion, DiscussionChange, CommentAction, CommentThread, VersionComment, CommentAnchor, LyricLine,
+        ShareScope, ShareDuration, ShareLink, CreatedShare, SharedLyrics, SharedVersion,
         VersionBatch, BatchAction, VersionOutcome, BatchStatus,
         GenerationAction, GenerationBatch, GenerationReceipt, GenerationItem, GenerationOutcome,
         VersionNode, VersionComparison, ComparedVersion, VersionSearch, SetVersionTags, SetMilestone, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,

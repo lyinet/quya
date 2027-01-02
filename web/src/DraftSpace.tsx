@@ -3,7 +3,7 @@ import type { FormEvent, RefObject } from 'react'
 import type { AuthSession } from './auth'
 import { Load, RequestError, useAction, useWorkspaceApi } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
-import { destination, draftPayload, validSections } from './drafts'
+import { destination, draftPayload, validChords, validSections } from './drafts'
 import type { Draft, DraftRoute, DraftSummary, Section, Source } from './drafts'
 import type { ProducerRoute } from './producers'
 import { DirectionDetails } from './DirectionDetails'
@@ -87,12 +87,19 @@ export function DraftEditor(props: EditorProps) {
     onReuse={choice => saved && setSeed(seedDraft(saved, choice))} />
 }
 
-function confirmsSave(saved: Draft, submitted: Section[], result: Draft) {
+function confirmsSave(draftId: string, saved: Draft | undefined, submitted: Section[], result: Draft) {
   const matches = (sections: Section[]) => Array.isArray(sections) && sections.length === submitted.length &&
-    submitted.every(({ kind, text }, i) => sections[i]?.kind === kind && sections[i].text === text)
+    submitted.every(({ kind, text, chords = [] }, i) => {
+      const actual = sections[i]
+      const received = actual?.chords === undefined ? [] : actual.chords
+      return actual?.kind === kind && actual.text === text && validChords(received) &&
+        received.length === chords.length && chords.every((chord, j) => chord === received[j])
+    })
+  if (result?.id !== draftId || !matches(result.sections) || !Number.isSafeInteger(result.revision)) return false
+  if (!saved) return result.revision > 0
   // save_draft returns the existing revision for an identical snapshot.
-  return result?.id === saved.id && result.project_id === saved.project_id && result.song_id === saved.song_id &&
-    result.version_id === saved.version_id && matches(result.sections) && Number.isSafeInteger(result.revision) &&
+  return result.id === saved.id && result.project_id === saved.project_id && result.song_id === saved.song_id &&
+    result.version_id === saved.version_id &&
     (result.revision > saved.revision || (result.revision === saved.revision && matches(saved.sections)))
 }
 
@@ -167,7 +174,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
       const result = await api<Draft>(`/api/drafts/${id}`, {
         method: 'PUT', signal, body: JSON.stringify(payload),
       })
-      if (saved && !confirmsSave(saved, nextSections, result)) {
+      if (!confirmsSave(id, saved, nextSections, result)) {
         throw new RequestError(structureCopy.en.unconfirmed, structureCopy.zh.unconfirmed, undefined, 'draft_unconfirmed')
       }
       return result

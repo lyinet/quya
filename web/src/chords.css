@@ -1,0 +1,22 @@
+.chord-editor { display: grid; min-width: 0; gap: .5rem; margin-top: .65rem; }
+.chord-heading, .chord-transpose { font-size: .86rem; color: var(--muted); }
+.chord-heading strong, .chord-transpose strong { margin-right: auto; color: var(--ink); }
+.chord-heading, .chord-entry, .chord-transpose, .chord-sequence, .chord-sequence li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .45rem;
+}
+.chord-sequence { list-style: none; margin: 0; padding: 0; }
+.chord-sequence li { border-radius: .65rem; padding: .18rem .25rem .18rem .6rem; gap: 0; }
+.chord-sequence li, .chord-transpose button, .chord-entry button {
+  background: var(--tint);
+  color: var(--focus-ink);
+}
+.chord-sequence b { margin-right: .22rem; font: bold 1rem monospace; }
+.chord-editor button, .chord-transpose button { padding: .45rem .65rem; border-radius: .55rem; font-weight: 650; }
+.chord-sequence button { min-width: 2rem; min-height: 2rem; padding: .25rem; }
+.chord-editor button:enabled:hover, .chord-transpose button:enabled:hover { text-decoration: underline; }
+.chord-entry select, .chord-entry input { flex: 1 1 9rem; font-size: .9rem; padding: .5rem; }
+.chord-entry button { font-size: .9rem; }
+.chord-editor p { text-align: left; }

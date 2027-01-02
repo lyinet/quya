@@ -25,8 +25,10 @@ function editor(t, sections, lang = 'en') {
     calls.push({ path, method, signal, data })
     if (path === '/api/drafts/analyze') return state.analyze()
     if (state.failSave) throw new TypeError('offline')
-    if (state.saveResponse) return state.saveResponse(draft, data)
-    draft = { ...draft, sections: data.sections, revision: data.revision + 1 }
+    // The server echoes the stable draft ID from the PUT path, including on creation.
+    const target = { ...draft, id: path.slice('/api/drafts/'.length) }
+    if (state.saveResponse) return state.saveResponse(target, data)
+    draft = { ...target, sections: data.sections, revision: data.revision + 1 }
     return draft
   }
   const render = () => view.render(h(Locale.Provider, { value: lang }, h(DraftEditor, {
@@ -53,7 +55,7 @@ function editor(t, sections, lang = 'en') {
     assert.equal(button.getAttribute('disabled'), null)
     assert.ok(button.closest('FORM').emit('submit').defaultPrevented)
   })
-  return { ...view, calls, state, routes, render, fields, select, choose, edit, save }
+  return { ...view, calls, state, routes, render, fields, select, choose, edit, save, close: () => view.render(null) }
 }
 
 test('lyric structure previews, duplicates, reorders, analyzes the new positions and saves successive revisions', async t => {
@@ -170,7 +172,7 @@ test('lyric structure supports both Chinese scripts, blank slots and the first s
       { kind: 'verse', text: '雪' }, { kind: 'outro', text: '山' },
     ],
   })
-  assert.deepEqual(routes, ['/drafts/draft'])
+  assert.deepEqual(routes, [calls[0].path.slice('/api'.length)])
 })
 
 test('lyric structure blocks overflow without dirtying the draft and keeps all edits after a failed save', async t => {
@@ -255,4 +257,97 @@ test('rhyme replacement back to the saved text accepts an unchanged revision fro
   assert.notEqual(button('Save draft').getAttribute('disabled'), null)
   const paper = container.findAll('SECTION').find(el => el.getAttribute('class') === 'draft-paper')
   assert.equal(paper.findAll('P').some(el => el.getAttribute('role') === 'alert'), false)
+})
+
+test('chord editor rejects invalid input, reorders, transposes and reopens saved section progressions', async t => {
+  const verse = { kind: 'verse', text: 'One' }
+  const chorus = { kind: 'chorus', text: 'Two' }
+  const { render, close, calls, container, click, choose, save, button, state } = editor(t, [verse, chorus])
+  const type = value => act(async () => {
+    const field = container.findAll('INPUT').find(el => el.getAttribute('aria-label') === 'Custom chord 1')
+    field.type = 'text'
+    field.value = value
+    field.emit('input')
+  })
+  await render()
+  await type('H#')
+  assert.match(container.textContent, /Enter one chord at a time/)
+  assert.match(container.textContent, /Enter one chord/)
+  for (const action of ['Save draft', 'Add chord 1', '＋ Up one semitone']) {
+    assert.notEqual(button(action).getAttribute('disabled'), null)
+  }
+  await choose('Lyric editor language', 'zh')
+  assert.match(container.textContent, /请输入一个和弦/)
+  assert.match(container.textContent, /保存草稿以保留修改/)
+  await choose('歌词编辑器语言', 'zh-TW')
+  assert.match(container.textContent, /請輸入一個和弦/)
+  assert.match(container.textContent, /儲存草稿以保留修改/)
+  await choose('加入常用和弦 2', 'Am')
+  await choose('歌詞編輯器語言', 'en')
+  await type('  Bbmaj7/D ')
+  await click('Add chord 1')
+  await choose('Add a common chord 1', 'F#m')
+  await choose('Add a common chord 1', 'G')
+  await click('Move chord earlier 1.2 · F#m')
+  await click('Remove chord 1.3 · G')
+  await click('＋ Up one semitone')
+  assert.ok(button('Move chord later 1.1 · Gm'))
+  assert.ok(button('Remove chord 1.2 · Bmaj7/D#'))
+  assert.ok(button('Remove chord 2.1 · A#m'))
+  await click('Move down 1')
+  assert.equal(calls.length, 0)
+  const sections = [{ ...chorus, chords: ['A#m'] }, { ...verse, chords: ['Gm', 'Bmaj7/D#'] }]
+  state.saveResponse = old => ({ ...old, revision: 8, sections: [chorus, verse] })
+  await save()
+  assert.deepEqual(calls[0].data, { revision: 7, sections })
+  assert.match(container.textContent, /Could not confirm the saved lyrics/)
+  state.saveResponse = undefined
+  await save()
+  await close()
+  await render()
+  assert.match(container.textContent, /Saved · Revision 8/)
+  assert.ok(button('Remove chord 2.2 · Bmaj7/D#'))
+  await click('− Down one semitone')
+  await click('Remove chord 1.1 · Am')
+  state.saveResponse = (old, data) => ({ ...old, revision: 9, sections: [chorus, data.sections[1]] })
+  await save()
+  assert.deepEqual(calls.at(-1).data, {
+    revision: 8, sections: [{ ...chorus, chords: [] }, { ...verse, chords: ['Gbm', 'Bbmaj7/D'] }],
+  })
+  assert.match(container.textContent, /Saved · Revision 9/)
+})
+
+test('chord editor confirms the first save before leaving a new draft', async t => {
+  const { render, edit, choose, save, state, container, routes, calls } = editor(t, null)
+  await render()
+  await edit(0, 'Synthetic first line')
+  await act(async () => {
+    const field = container.findAll('INPUT').find(el => el.getAttribute('placeholder') === 'Name this project')
+    field.type = 'text'
+    field.value = 'Synthetic'
+    field.emit('input')
+  })
+  await choose('Add a common chord 1', 'Dm')
+  state.saveResponse = old => ({ ...old, revision: 1, sections: [{ kind: 'verse', text: 'Synthetic first line' }] })
+  await save()
+  assert.deepEqual(routes, [])
+  assert.match(container.textContent, /Could not confirm/)
+  // An unrelated draft can have exactly the same lyrics, chords and revision.
+  state.saveResponse = (target, data) => ({
+    ...target, id: '00000000-0000-4000-8000-000000000002', revision: 1, sections: data.sections,
+  })
+  await save()
+  assert.deepEqual(routes, [], 'A matching chord snapshot from another draft must not navigate away')
+  assert.match(container.textContent, /Could not confirm/)
+  assert.ok(container.findAll('BUTTON').some(b => b.getAttribute('aria-label') === 'Remove chord 1.1 · Dm'))
+  state.saveResponse = undefined
+  await save()
+  assert.equal(calls[0].data.revision, 0)
+  assert.deepEqual(calls[0].data.sections[0].chords, ['Dm'])
+  assert.equal(calls.length, 3)
+  for (const retry of calls.slice(1)) {
+    assert.equal(retry.path, calls[0].path)
+    assert.deepEqual(retry.data, calls[0].data)
+  }
+  assert.deepEqual(routes, [calls[0].path.slice('/api'.length)])
 })

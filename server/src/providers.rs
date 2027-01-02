@@ -159,10 +159,7 @@ pub(crate) fn preview_request(
     if data.provider != "mock"
         || data.source_revision < 1
         || !(1..=32).contains(&data.sections.len())
-        || data
-            .sections
-            .iter()
-            .any(|s| s.text.trim().is_empty() || s.text.chars().count() > 4000)
+        || data.sections.iter().any(|s| !s.valid())
     {
         return Err(ProviderError::InvalidInput);
     }

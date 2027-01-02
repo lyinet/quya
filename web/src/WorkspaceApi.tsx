@@ -112,6 +112,10 @@ export function useWorkspaceApi({ session, setSession }: {
       }
       throw new RequestError('Request failed. Check your input and try again.', await apiError(response), response.status)
     }
+    if (url.startsWith('/api/shares/') &&
+      response.status !== (options.method === 'POST' ? 201 : options.method === 'DELETE' ? 204 : 200)) {
+      throw new TypeError('Unconfirmed sharing change')
+    }
     if (url.endsWith('/discussion') && response.status !== 200) throw new TypeError('Incomplete discussion')
     if (url.startsWith('/api/credits/audit?') && response.status !== 200) {
       throw new TypeError('Incomplete credit audit')

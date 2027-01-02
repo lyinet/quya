@@ -46,6 +46,38 @@ pub(super) async fn save(app: &Router, auth: &str, path: &str, body: &Value, sta
 }
 
 #[tokio::test]
+async fn chord_edits_persist_with_lyric_revisions() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let state = AppState::new(db, Uuid::new_v4().to_string());
+        let auth = issue_token(&state, owner, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let path = format!("{LIST}/{}", Uuid::new_v4());
+        let mut body = start(&app, &auth).await;
+        body["sections"][0]["chords"] = json!(["F#m7", "C/E"]);
+        let first = save(&app, &auth, &path, &body, S::OK).await;
+        assert_eq!(first["sections"], body["sections"]);
+        let mut edit = json!({"revision":1, "sections":first["sections"]});
+        edit["sections"][0]["chords"] = json!(["Gm7", "Db/F"]);
+        let next = save(&app, &auth, &path, &edit, S::OK).await;
+        assert_eq!(next["revision"], 2);
+        assert_eq!(next["sections"], edit["sections"]);
+        assert_eq!(save(&app, &auth, &path, &edit, S::OK).await, next);
+        edit["sections"][0]["chords"] = json!([]);
+        save(&app, &auth, &path, &edit, S::CONFLICT).await;
+        edit["revision"] = json!(2);
+        edit["sections"][0]["chords"] = json!(["Z7"]);
+        save(&app, &auth, &path, &edit, S::BAD_REQUEST).await;
+        assert_eq!(request(&app, &auth, &path, None, S::OK).await, next);
+        edit["sections"][0]["chords"] = json!([]);
+        let cleared = save(&app, &auth, &path, &edit, S::OK).await;
+        assert_eq!(cleared["revision"], 3);
+        assert!(cleared["sections"][0].get("chords").is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn drafts_isolate_source_destination_reads_and_writes() {
     with_database(|db| async move {
         let owner = user(&db).await;
@@ -270,6 +302,10 @@ fn draft_routes_require_auth_and_expose_structured_sections() {
         "#/components/schemas/RestoreLyrics"
     );
     let schemas = &doc["components"]["schemas"];
+    assert_eq!(
+        schemas["LyricSection"]["properties"]["chords"]["maxItems"],
+        64
+    );
     let analyze = &doc["paths"]["/api/drafts/analyze"]["post"];
     assert_eq!(
         analyze["requestBody"]["content"]["application/json"]["schema"]["$ref"],

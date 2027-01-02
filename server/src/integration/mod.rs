@@ -16,6 +16,7 @@ mod inspirations;
 mod jobs;
 mod producers;
 mod repository;
+mod shares;
 
 pub(super) async fn with_database<F, Fut>(test: F)
 where

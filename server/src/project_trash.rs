@@ -112,6 +112,11 @@ impl Workspace {
                 .bind(id)
                 .fetch_one(&mut *tx)
                 .await?;
+                // Restoring a private project must not revive external access.
+                sqlx::query("DELETE FROM share_links WHERE project_id = $1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
             }
             ProjectChange::Restore(at) => {
                 sqlx::query(

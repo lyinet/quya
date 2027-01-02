@@ -370,6 +370,7 @@ mod tests {
         let mut sections = [LyricSection {
             kind: SectionKind::Chorus,
             text: "  乙\n\nA  ".into(),
+            chords: Vec::new(),
         }];
         assert!(matches!(
             reference.validate(song, &version, &sections),

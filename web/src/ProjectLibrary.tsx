@@ -3,6 +3,7 @@ import { Load, useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import { Locale } from './locale'
 import { ProjectDetails, ProjectStatsPanel } from './ProjectStatsPanel'
+import { ShareLinks } from './ShareLinks'
 import { ProjectExportPanel } from './ProjectExportPanel'
 import { ProjectBudgetPanel } from './ProjectBudgetPanel'
 import { ProjectTakeComparisonPanel } from './ProjectTakeComparisonPanel'
@@ -264,6 +265,8 @@ export function ProjectLibrary({ api, onProjectsChanged }: { api: RequestApi, on
           <button type="button" className="text-button" disabled={busy}
             onClick={() => choose({ kind: 'move', item: project })}>{trash.move}</button>
         </div>
+        <ShareLinks api={api} scope="project" id={project.id} name={project.name}
+          lang={lang === 'zh-CN' ? 'zh' : lang === 'zh-TW' ? 'zh-Hant' : 'en'} />
         {confirmation(project.id)}
         {operation?.id === project.id && (kind === 'template' || kind === 'clone') && form}
         {operation?.id === project.id && kind === 'stats' && <ProjectStatsPanel api={api} project={project} lang={lang} close={close} />}
