@@ -386,3 +386,16 @@ test('S23 combines matches with tags across pages, keeping the original parent a
   assert.deepEqual(result.map(({ node, parent }) => [node.version_number, parent]), [[101, 1], [2, undefined]])
   assert.equal(rows.length, 102)
 })
+
+test('milestones span pages, retain hidden parents, reject malformed flags and support old nodes', async () => {
+  const signal = new AbortController().signal
+  const pages = [Array.from({ length: 100 }, (_, i) => version(i + 1)),
+    [{ ...version(101, 1), milestone: true, tags: ['night'] }]]
+  pages[0][1].milestone = true
+  const rows = versionRows(await loadVersions(async () => pages.shift(), 'song', signal))
+  assert.deepEqual(numbers(visibleVersionRows(rows, 'milestones', 'tree')), [101, 2])
+  const visible = visibleVersionRows(rows, 'milestones', 'tree', ['night'])
+  assert.deepEqual(numbers(visible), [101])
+  assert.equal(visible[0].parent, 1)
+  await assert.rejects(loadVersions(async () => [{ ...version(1), milestone: 'false' }], 'song', signal), TypeError)
+})

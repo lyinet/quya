@@ -45,6 +45,8 @@ struct VersionSnapshot {
     parent_source_id: Option<Uuid>,
     version_number: i32,
     favorite: bool,
+    #[serde(default)]
+    milestone: bool,
     is_release: bool,
     tags: Vec<String>,
     change_summary: String,
@@ -336,7 +338,7 @@ impl Workspace {
             let song_id: Uuid = song.try_get("id")?;
             let versions = sqlx::query(
                 "SELECT v.id AS source_id, v.parent_version_id AS parent_source_id,
-                        v.version_number, v.favorite, v.is_release, v.tags,
+                        v.version_number, v.favorite, v.is_release, v.tags, v.milestone,
                         v.change_summary, v.params, v.genes, v.model, v.satisfaction,
                         l.sections, l.forbidden_words
                  FROM song_versions v
@@ -353,6 +355,7 @@ impl Workspace {
                     parent_source_id: version.try_get("parent_source_id")?,
                     version_number: version.try_get("version_number")?,
                     favorite: version.try_get("favorite")?,
+                    milestone: version.try_get("milestone")?,
                     is_release: version.try_get("is_release")?,
                     tags: version.try_get("tags")?,
                     change_summary: version.try_get("change_summary")?,
@@ -410,8 +413,8 @@ impl Workspace {
                 let id: Uuid = sqlx::query_scalar(
                     "INSERT INTO song_versions
                         (song_id, version_number, change_summary, params, genes, model,
-                         satisfaction, favorite, is_release, tags)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
+                         satisfaction, favorite, is_release, tags, milestone)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id",
                 )
                 .bind(song_id)
                 .bind(version.version_number)
@@ -423,6 +426,7 @@ impl Workspace {
                 .bind(version.favorite)
                 .bind(version.is_release)
                 .bind(&version.tags)
+                .bind(version.milestone)
                 .fetch_one(&mut *conn)
                 .await?;
                 versions.insert(version.source_id, id);
@@ -559,7 +563,7 @@ impl Workspace {
         sqlx::query_as(
             "SELECT v.id, v.version_number, v.parent_version_id, v.created_at,
                     EXISTS (SELECT 1 FROM lyrics l WHERE l.version_id = v.id) AS has_lyrics,
-                    v.favorite,
+                    v.favorite, v.milestone,
                     v.change_summary, v.tags, v.is_release, v.satisfaction AS rating,
                     COALESCE(b.blind_wins, 0) AS blind_wins,
                     COALESCE(b.blind_total, 0) AS blind_total,
@@ -684,6 +688,20 @@ impl Workspace {
         .bind(self.user_id)
         .bind(id)
         .bind(favorite)
+        .fetch_one(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn set_version_milestone(&self, id: Uuid, milestone: bool) -> Result<()> {
+        sqlx::query_scalar::<_, Uuid>(
+            "UPDATE song_versions SET milestone = $3 WHERE id = $2 AND EXISTS
+                (SELECT 1 FROM active_songs s WHERE s.id = song_versions.song_id AND s.user_id = $1)
+             RETURNING id",
+        )
+        .bind(self.user_id)
+        .bind(id)
+        .bind(milestone)
         .fetch_one(&self.db)
         .await?;
         Ok(())
@@ -1017,6 +1035,7 @@ fn template_preview_only_exposes_ordered_structure() {
                     {"kind":"chorus","text":"hook"},{"kind":"verse","text":"repeat"}]
     });
     let first = version.clone();
+    version["milestone"] = json!(true);
     version["version_number"] = json!(3);
     version["sections"] = Value::Null;
     let snapshot: ProjectSnapshot = serde_json::from_value(json!({
@@ -1025,6 +1044,8 @@ fn template_preview_only_exposes_ordered_structure() {
         ]
     }))
     .unwrap();
+    assert!(!snapshot.songs[0].versions[0].milestone);
+    assert!(snapshot.songs[0].versions[1].milestone);
     assert_eq!(
         json!(snapshot.preview()),
         json!([

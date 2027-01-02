@@ -130,3 +130,26 @@ test('version batch SQL checks the whole song, referenced drafts and mixed owner
   assert.equal(remove.get({ $1: 'song', $2: 'leaf' }).id, 'leaf')
   assert.deepEqual(inspect(), [['draft', 0, 1], ['root', 1, 0]])
 })
+
+test('milestone SQL defaults off, isolates active songs and leaves tags and releases intact', t => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec(`
+    CREATE TABLE active_songs(id TEXT, user_id TEXT);
+    CREATE TABLE song_versions(id TEXT, song_id TEXT, tags TEXT, is_release INTEGER);
+    INSERT INTO active_songs VALUES ('mine','a'),('other','b');
+    INSERT INTO song_versions VALUES ('first','mine','night',1), ('second','mine','demo',0),
+      ('foreign','other','demo',0), ('trashed','inactive','demo',0);
+  `)
+  db.exec(readFileSync(new URL('../../server/migrations/0027_version_milestones.sql', import.meta.url), 'utf8'))
+  const set = statement(db, 'UPDATE song_versions SET milestone')
+  const mark = (id, value) => set.get({ $1: 'a', $2: id, $3: value })?.id
+  for (const id of ['foreign', 'trashed', 'missing']) assert.equal(mark(id, 1), undefined)
+  for (const id of ['first', 'first', 'second']) assert.equal(mark(id, 1), id)
+  const pins = () => db.prepare('SELECT id FROM song_versions WHERE milestone ORDER BY id').all().map(v => v.id)
+  assert.deepEqual(pins(), ['first', 'second'])
+  assert.equal(mark('first', 0), 'first')
+  assert.deepEqual(pins(), ['second'])
+  assert.deepEqual({ ...db.prepare("SELECT tags, is_release FROM song_versions WHERE id='first'").get() },
+    { tags: 'night', is_release: 1 })
+})

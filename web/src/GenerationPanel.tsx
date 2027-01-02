@@ -5,6 +5,9 @@ import { Load, useAction } from './WorkspaceApi'
 import type { RequestApi, ServerTimeSample } from './WorkspaceApi'
 import { downloadBlob } from './download'
 import type { Draft } from './drafts'
+import { jobBatchCopy, selectionAction, sendJobSelection } from './generationBatch'
+import { useJobSelection } from './useJobSelection'
+import type { SelectionControls } from './useJobSelection'
 import {
   applyProgress, cancelAllQueuedPath, cancelGenerationPath, createQueueClock, followGeneration, fusionGenerationLabel,
   generationHistoryCopy, generationHistoryLanguages, generationHistoryStatus, generationLanguage, generationPayload,
@@ -314,10 +317,12 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
   const notice = previewNotice(job, lang)
   const [disconnected, setDisconnected] = useState<string>()
   const [connection, setConnection] = useState(0)
-  const [command, setCommand] = useState<Command | 'cancelAll' | 'retryAll' | 'pause'>()
+  const [command, setCommand] = useState<Command | 'cancelAll' | 'retryAll' | 'pause' | 'quote' | 'confirm'>()
   const [summary, setSummary] = useState<QueueCancellation>()
+  const [selectedRefund, setSelectedRefund] = useState<{ id: string, credits: number }>()
   const [retrySummary, setRetrySummary] = useState<QueueRetry>()
-  const { busy, error, errorStatus, errorCode, run } = useAction()
+  const { busy, error, errorStatus, errorCode, run, clearError } = useAction()
+  const selectionCommand = command === 'quote' || command === 'confirm' ? command : undefined
   const batch = typeof command === 'string'
   const single = batch ? undefined : command
   const pending = busy ? single : undefined
@@ -330,7 +335,8 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
     notifiedVersion.current = version
     onVersion(version)
   }, [onVersion])
-  const queue = useSongQueue(api, draft.song_id, job, retrySummary, retryingAll || changingPause, (item, replacing) => {
+  const awaitingReceipt = retryingAll || changingPause || (busy && command === 'confirm')
+  const queue = useSongQueue(api, draft.song_id, job, retrySummary, awaitingReceipt, (item, replacing) => {
     setJob(prev => {
       if (replacing) return item
       if (!prev) return prev
@@ -543,6 +549,55 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
     })
   }
 
+  const selection: SelectionControls = {
+    ready: queue.historyReady,
+    pending: busy ? selectionCommand : undefined,
+    error: !selectionCommand || !error ? undefined : errorStatus === 409 ? 'stale'
+      : selectionCommand === 'confirm' ? 'unknown' : 'error',
+    clearError: () => { if (selectionCommand) clearError() },
+    submit(input, done) {
+      if (busy || !queue.historyReady) return
+      if (!queue.isCurrentVersion(input.queue_version)) return queue.refresh()
+      const existing = new Set(history?.map(item => item.id))
+      if (job) existing.add(job.id)
+      if (input.confirmed_credits) queue.interruptPoll()
+      setCommand(input.confirmed_credits ? 'confirm' : 'quote')
+      void run(async signal => {
+        try {
+          return await sendJobSelection(api, draft.song_id, input, existing, signal)
+        } catch (reason) {
+          if (!signal.aborted) queue.refresh()
+          throw reason
+        }
+      }, result => {
+        done(result)
+        if (result.preview) return
+        queue.observeVersion(result.queue_version)
+        if (result.action === 'retry') {
+          const retries = Object.fromEntries(result.items.flatMap(item =>
+            item.replacement_id ? [[item.job_id, item.replacement_id]] : []))
+          const retried = Object.keys(retries).length
+          const failures = result.items.filter(item => item.status === 'failed').length
+          if (retried) setRetrySummary({
+            queue_version: result.queue_version, retries, retried_count: retried, failed_count: failures,
+            skipped_count: result.items.length - retried - failures,
+          })
+          queue.refresh()
+        } else {
+          const cancelled = new Set(result.items.filter(item => item.status === 'cancelled').map(item => item.job_id))
+          const current = result.items.find(item => item.job_id === job?.id && item.status === 'cancelled')
+          if (current) setSelectedRefund({ id: current.job_id, credits: current.credits })
+          function apply<T extends Generation>(item: T) {
+            if (!cancelled.has(item.id) || !isActive(item) || item.queue_version > result.queue_version) return item
+            return { ...item, status: 'cancelled' as const, error_code: null, queue_position: null,
+              estimated_wait_seconds: null, queue_version: result.queue_version }
+          }
+          setJob(previous => previous && apply(previous))
+          queue.refresh(apply)
+        }
+      })
+    },
+  }
   const { account, pauseSnapshot } = queue
   const paused = pauseSnapshot?.paused === true
   // Retries use a job snapshot, so only fresh previews depend on the live copy.
@@ -593,7 +648,9 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
         {job?.status === 'running' && <span lang={lang}>{copy.running}</span>}
         {job?.status === 'failed' && <span lang={lang}>{queue.replacement ? copy.awaitingRetry : copy.failureRefund}</span>}
         {job?.status === 'cancelled' && <span lang={lang}>
-          {summary?.queue_version === job.queue_version ? copy.cancelled : copy.refunded}
+          {selectedRefund?.id === job.id
+            ? `${copy.cancelled} · ${jobBatchCopy[lang].refunded} · ${selectedRefund.credits}`
+            : summary?.queue_version === job.queue_version ? copy.cancelled : copy.refunded}
         </span>}
         {job?.status === 'succeeded' && (outputDeleted ? copy.deletedVersion : completed === null ? copy.missingVersion : copy.saved
           .replace('{version}', String(completed)).replace('{credits}', String(job.cost_credits)))}
@@ -682,7 +739,8 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
           <button type="button" className="secondary-button" onClick={() => queue.refresh()}>{copy.retry}</button>
         </div>}
         {!queue.failed && !queue.history && <p role="status">{copy.loading}</p>}
-        {history && <HistoryItems history={history} current={outputDeleted ? undefined : job} lang={lang} receipt={retrySummary}
+        {history && <HistoryItems history={history} selection={selection}
+          current={outputDeleted ? undefined : job} lang={lang} receipt={retrySummary}
           queueVersion={queue.queueVersion} paused={paused} busy={busy} pending={pending} execute={execute} />}
       </section>
     </section>
@@ -1228,7 +1286,8 @@ function DownloadHistory({ rows, hasHistory, lang, resultsId, format }: HistoryE
   )
 }
 
-function HistoryItems({ history, current, lang, receipt, queueVersion, paused, busy, pending, execute }: {
+function HistoryItems({ history, current, lang, receipt, queueVersion, paused, busy, pending, execute, selection }: {
+  selection: SelectionControls
   history: GenerationHistory[], current?: Generation, lang: GenerationHistoryLanguage, receipt?: QueueRetry,
   queueVersion: number, paused: boolean, busy: boolean, pending?: Command, execute: (action: Command) => void
 }) {
@@ -1248,16 +1307,17 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
   const providers: (string | undefined)[] = []
   const models: (string | undefined)[] = []
   const visible: HistoryRow[] = []
-  for (const row of history) {
-    const match = keyword ? historyMatch(row.params, keyword) : undefined
+  // Live progress can be ahead of the song snapshot. Count and select the same status we display.
+  const rows = history.map(row => current?.id === row.id
+    ? { ...row, ...current, params: row.params, created_at: row.created_at } : row)
+  for (const item of rows) {
+    const match = keyword ? historyMatch(item.params, keyword) : undefined
     if (keyword && !match) continue
-    // Live progress can be ahead of the song snapshot. Count the same status we display.
-    const item = current?.id === row.id ? { ...row, ...current, params: row.params, created_at: row.created_at } : row
     const source = historySource(item)
     const matchesStatus = filter === 'all' || filter === item.status
     const matchesProvider = !provider || provider === source.provider
     const matchesModel = !model || model === source.model
-    const created = Date.parse(row.created_at)
+    const created = Date.parse(item.created_at)
     const matchesDate = {
       allDates: true,
       today: created >= bounds.today && created < bounds.tomorrow,
@@ -1275,8 +1335,10 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
     if (!matchesProvider || !matchesModel) continue
     counts.all++
     counts[item.status]++
-    if (matchesStatus) visible.push({ item, match, title: historyTitle(row.params), ...source })
+    if (matchesStatus) visible.push({ item, match, title: historyTitle(item.params), ...source })
   }
+  const jobs = useJobSelection(selection, rows, visible.some(({ item }) => !!selectionAction(item.status)),
+    lang, queueVersion, busy)
   // The API already returns newest first. Sort only this render's rows, keeping ties in API order.
   if (order === 'oldestFirst') {
     visible.sort((a, b) => compareHistoryTime(a.item.created_at, b.item.created_at))
@@ -1372,6 +1434,7 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
           <DownloadHistory key={exportKey + format.label} {...exportProps} format={format} />
         ))}
       </div>
+      {jobs.panel}
       {visible.map(({ item, match }) => {
         const ready = positionReady(item, queueVersion)
         const kind = item.status === 'queued' || item.status === 'running' ? 'cancel'
@@ -1389,6 +1452,7 @@ function HistoryItems({ history, current, lang, receipt, queueVersion, paused, b
               <strong>{copy.revision} {item.revision}</strong>
               <span>{paused && item.status === 'queued' ? copy.pausedJob : generationHistoryStatus(item.status, lang)}</span>
             </div>
+            {jobs.toggle(item, awaitingHistory)}
             {match && <p>{match}</p>}
             <QueueHint job={item} lang={lang} paused={paused} ready={ready} />
             <p>{copy[item.mock ? 'simulation' : 'unavailable']}

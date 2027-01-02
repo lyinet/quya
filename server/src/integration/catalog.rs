@@ -80,6 +80,9 @@ pub(super) async fn request_with_method(
             StatusCode::NOT_FOUND => "not_found",
             StatusCode::PAYMENT_REQUIRED => "insufficient_credits",
             StatusCode::CONFLICT if path == "/api/generations" => "generation_changed",
+            StatusCode::CONFLICT if path.ends_with("/generations/batch") => {
+                "generation_queue_conflict"
+            }
             StatusCode::CONFLICT
                 if path.ends_with("/template") || path.starts_with("/api/project-templates/") =>
             {
@@ -153,6 +156,7 @@ fn openapi_declares_catalog_security_and_payloads() {
         ("/api/songs/{song_id}/versions/batch", "post", "200"),
         ("/api/songs/{song_id}/version-search", "post", "200"),
         ("/api/versions/{version_id}/tags", "put", "204"),
+        ("/api/versions/{version_id}/milestone", "put", "204"),
         ("/api/songs/{song_id}/release-sheet", "get", "200"),
         (
             "/api/versions/{version_id}/compare/{other_id}",
@@ -227,6 +231,10 @@ fn openapi_declares_catalog_security_and_payloads() {
         );
     }
     assert_eq!(schemas["SetVersionTags"]["required"], json!(["tags"]));
+    assert_eq!(schemas["SetMilestone"]["required"], json!(["milestone"]));
+    for name in ["VersionNode", "SongVersion", "SetMilestone"] {
+        assert_eq!(schemas[name]["properties"]["milestone"]["type"], "boolean");
+    }
     assert_eq!(
         schemas["PurgeProject"]["required"],
         json!(["deleted_at", "confirm"])
@@ -458,6 +466,7 @@ async fn catalog_create_read_list_validate_and_isolate_users() {
 
         let tree = format!("{song}/version-tree");
         let favorite = format!("{version}/favorite");
+        let milestone = format!("{version}/milestone");
         let rating = format!("{version}/rating");
         request(&app, "", &tree, None, S::UNAUTHORIZED).await;
         let nodes = request(&app, &access, &tree, None, S::OK).await;
@@ -466,6 +475,7 @@ async fn catalog_create_read_list_validate_and_isolate_users() {
         assert_eq!(nodes[1]["created_at"], v["created_at"]);
         assert_eq!(nodes[1]["is_draft"], false);
         assert_eq!(nodes[1]["favorite"], false);
+        assert_eq!(nodes[1]["milestone"], false);
         assert_eq!(nodes[1].get("rating"), Some(&Value::Null));
         assert!(nodes[1]["status"].is_null() && nodes[1]["mock"].is_null());
         assert!(nodes[1].get("params").is_none() && nodes[1].get("genes").is_none());
@@ -474,6 +484,32 @@ async fn catalog_create_read_list_validate_and_isolate_users() {
             request(&app, &access, &page, None, S::OK).await,
             json!([nodes[1]])
         );
+        for (auth, body, status) in [
+            ("", json!({"milestone":true}), S::UNAUTHORIZED),
+            (second.as_str(), json!({"milestone":true}), S::NOT_FOUND),
+            (access.as_str(), json!({"milestone":1}), S::BAD_REQUEST),
+            (
+                access.as_str(),
+                json!({"milestone":true,"user_id":owner}),
+                S::BAD_REQUEST,
+            ),
+        ] {
+            request_with_method(&app, auth, "PUT", &milestone, Some(body), status).await;
+        }
+        for marked in [true, true, false] {
+            request_with_method(
+                &app,
+                &access,
+                "PUT",
+                &milestone,
+                Some(json!({"milestone":marked})),
+                S::NO_CONTENT,
+            )
+            .await;
+            let saved = request(&app, &access, &tree, None, S::OK).await;
+            assert_eq!(saved[1]["milestone"], marked);
+            assert_eq!(saved[0]["milestone"], false);
+        }
         for (auth, body, status) in [
             ("", json!({"favorite":true}), S::UNAUTHORIZED),
             (second.as_str(), json!({"favorite":true}), S::NOT_FOUND),
@@ -608,6 +644,7 @@ async fn project_templates_and_clones_preserve_version_trees_without_jobs_or_cre
         .await
         .unwrap();
         repo.set_version_favorite(child.id, true).await.unwrap();
+        repo.set_version_milestone(child.id, true).await.unwrap();
         repo.set_version_tags(child.id, &["hook".into()])
             .await
             .unwrap();
@@ -701,6 +738,8 @@ async fn project_templates_and_clones_preserve_version_trees_without_jobs_or_cre
             assert_eq!(versions.len(), 2);
             assert_eq!(versions[1].parent_version_id, Some(versions[0].id));
             assert_eq!(versions[1].generation_job_id, None);
+            assert!(versions[1].milestone);
+            assert!(!versions[0].milestone);
             assert_eq!(
                 repo.lyrics(versions[0].id).await.unwrap().sections,
                 json!([{"kind":"verse","text":"Root line"}])
@@ -1430,6 +1469,92 @@ async fn blind_results_are_idempotent_and_private() {
         assert_eq!(reset[1]["blind_total"], 0);
         let untouched = request(&app, &second, history, None, S::OK).await;
         assert_eq!(untouched[0]["winner_id"], json!(x));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn project_export_requires_a_session_and_documents_binary_output() {
+    let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
+    let endpoint = &doc["paths"]["/api/projects/{project_id}/export"]["get"];
+    assert_eq!(endpoint["security"], json!([{"bearerAuth": []}]));
+    assert!(endpoint["responses"]["200"]["content"]["application/x-tar"].is_object());
+    for status in ["400", "401", "404", "500"] {
+        assert!(endpoint["responses"][status].is_object());
+    }
+    let app = app_with_state(AppState::unconfigured());
+    let path = format!("/api/projects/{}/export", Uuid::nil());
+    request(&app, "", &path, None, StatusCode::UNAUTHORIZED).await;
+}
+
+#[tokio::test]
+async fn project_archive_is_private_read_only_and_excludes_trashed_projects() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        let repo = Workspace::new(db.clone(), owner);
+        let project = repo.create_project("Synthetic", "Fixture").await.unwrap();
+        let song = repo.create_song(project.id, "Tide").await.unwrap();
+        let version = repo
+            .create_version(
+                song.id,
+                &NewVersion {
+                    parent_version_id: None,
+                    change_summary: "One".into(),
+                    params: json!({}),
+                    genes: json!({}),
+                },
+            )
+            .await
+            .unwrap();
+        repo.create_lyrics(
+            version.id,
+            &json!([{"kind":"verse","text":"Synthetic tide"}]),
+            &[],
+        )
+        .await
+        .unwrap();
+        repo.create_job(
+            Some(song.id),
+            "music",
+            &json!({"test_field":"unlisted-data"}),
+        )
+        .await
+        .unwrap();
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let a = issue_token(&state, owner, "access", 60).unwrap();
+        let b = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let path = format!("/api/projects/{}/export", project.id);
+        request(&app, &b, &path, None, StatusCode::NOT_FOUND).await;
+        let before = repo.project_stats(project.id).await.unwrap();
+        let req = Request::builder()
+            .uri(&path)
+            .header(AUTHORIZATION, format!("Bearer {a}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "private, no-store");
+        assert_eq!(response.headers()[CONTENT_TYPE], "application/x-tar");
+        assert_eq!(
+            response.headers()["content-disposition"],
+            format!("attachment; filename=\"quya-project-{}.tar\"", project.id)
+        );
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(body.contains("Synthetic tide") && body.contains("generations.json"));
+        assert!(!body.contains("unlisted-data"));
+        assert_eq!(
+            json!(before),
+            json!(repo.project_stats(project.id).await.unwrap())
+        );
+        sqlx::query("UPDATE projects SET deleted_at=now() WHERE id=$1")
+            .bind(project.id)
+            .execute(&db)
+            .await
+            .unwrap();
+        request(&app, &a, &path, None, StatusCode::NOT_FOUND).await;
     })
     .await;
 }

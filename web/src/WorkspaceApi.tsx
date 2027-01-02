@@ -59,6 +59,10 @@ export function useWorkspaceApi({ session, setSession }: {
       const next = await refreshSession(session, options.signal)
       if (next) {
         setSession(next)
+        if (url.endsWith('/generations/batch') && typeof options.body === 'string' &&
+          JSON.parse(options.body).confirmed_credits) {
+          throw new RequestError('Preview the selected jobs again.', '请重新预览所选任务。', 401)
+        }
         // A deletion always needs fresh user confirmation, even after session renewal.
         if (url === deleteProfilePath) {
           throw new RequestError('Reload copies to check the list.', '请重新加载副本以核对列表。', 401)
@@ -104,7 +108,7 @@ export function useWorkspaceApi({ session, setSession }: {
     // Only a full song snapshot can establish the history counts, including zero.
     if (url.startsWith('/api/projects/') && (options.method === 'DELETE' || url.endsWith('/restore')) &&
       response.status !== 204) throw new TypeError('Unconfirmed project change')
-    if (response.status !== 200 && /^\/api\/songs\/[^/]+\/generations$/.test(url)) {
+    if (response.status !== 200 && /^\/api\/songs\/[^/]+\/generations(\/batch)?$/.test(url)) {
       throw new TypeError('Incomplete generation history')
     }
     // Only confirmed writes and complete lists can change the displayed copies and their counts.
@@ -119,6 +123,10 @@ export function useWorkspaceApi({ session, setSession }: {
       if (date && new Date(date).toUTCString() === date) onServerTime({ utc: Date.parse(date), receivedAt })
     }
     if (responseType === 'stream') return response.body as T
+    if (url.startsWith('/api/projects/') && url.endsWith('/export') &&
+      (response.status !== 200 || response.headers.get('content-type')?.split(';')[0] !== 'application/x-tar')) {
+      throw new TypeError('Incomplete project archive')
+    }
     if (responseType === 'blob') return await response.blob() as T
     return (response.status === 204 ? undefined : await response.json()) as T
   }, [session, setSession])

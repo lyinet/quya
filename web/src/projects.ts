@@ -21,6 +21,7 @@ export interface ProjectTemplate {
 }
 
 export const projectsPath = '/api/projects'
+export const projectArchivePath = (id: string) => `${projectsPath}/${encodeURIComponent(id)}/export`
 export const projectTemplatesPath = '/api/project-templates'
 
 export interface TemplateDetail {

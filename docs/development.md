@@ -2042,3 +2042,41 @@ The queue lock serializes changes with dispatch and advances the queue version. 
 操作与调度共用队列锁，队列版本随之更新。回收站中的歌曲不参与草稿、版本、项目统计、任务历史、估时及批量操作。排队任务保留顺序和预扣，恢复后遵守账号暂停设置。彻底删除时退回待处理预扣，级联清理歌曲、版本、歌词、任务、事件、歌曲基因和盲听记录。事务提交后由 worker 根据持久清单删除音频。账号流水、模板和独立副本保留。
 
 操作與排程共用佇列鎖，佇列版本隨之更新。資源回收筒中的歌曲不列入草稿、版本、專案統計、任務歷史、估時及批次操作。排隊任務保留順序和預扣，還原後遵守帳號暫停設定。永久刪除時退回待處理預扣，連帶清理歌曲、版本、歌詞、任務、事件、歌曲基因和盲聽紀錄。交易提交後由 worker 根據持久清單刪除音訊。帳號明細、範本和獨立副本保留。
+
+<a id="s80"></a>
+
+### S80 · Version milestones / 版本里程碑 / 版本里程碑
+
+- **Version tree** → **Add tag** → **Match all selected tags**. Choose **Mark milestone**. **Pinned milestones** links to the visible nodes in the current order. Use **Milestones** to narrow the tree and **Remove milestone** to unpin one version.
+- **版本树** → **添加标签** → **匹配全部所选标签**。点击**标记里程碑**，从**置顶里程碑**跳到筛选结果中的节点。可选**只看里程碑**或逐个**取消里程碑**。
+- **版本樹** → **新增標籤** → **符合所有已選標籤**。點選**標記里程碑**，從**置頂里程碑**跳到篩選結果中的節點。可選**只看里程碑**或逐一**取消里程碑**。
+
+Migration `0027_version_milestones.sql` defaults existing rows to false. Authenticated `PUT /api/versions/{version_id}/milestone` accepts only `{"milestone":true}` or `{"milestone":false}`. It returns 204 for repeated choices and 404 for missing, trashed or foreign versions. Clones and new templates preserve the flag. Older templates default to false. The change never touches releases, tags, credits or parent links.
+
+<a id="s81"></a>
+
+### S81 · Selected jobs / 所选任务批量处理 / 所選任務批次處理
+
+- **Generation history → Select job**. For failures choose **Preview selected retries → Confirm selected retries**. For queued or running jobs choose **Preview selected cancellations → Confirm selected cancellations**. Check the individual results, including hidden rows, then choose **Clear job selection**.
+- **生成历史 → 选择任务**。失败项用**预览所选重试 → 确认重试所选任务**。排队中和生成中用**预览所选取消 → 确认取消所选任务**。核对逐项回执，包括筛选隐藏的项，再点**清空任务选择**。
+- **生成歷史 → 選取任務**。失敗項目用**預覽所選重試 → 確認重試所選任務**。排隊中和生成中用**預覽所選取消 → 確認取消所選任務**。核對逐項回執，包含篩選隱藏的項目，再點**清空任務選取**。
+
+Authenticated `POST /api/songs/{song_id}/generations/batch` takes `action` (retry or cancel), `queue_version` and 1–50 unique `job_ids`. Omit `confirmed_credits` for a read-only preview. Confirm by echoing the per-item amounts in order. Zero cannot authorize a write. Each latest, fully refunded failure can reserve 5 credits from the available balance in selection order. Cancellation returns the actual open hold. Rows outside the active song and account are unavailable. The server locks and rechecks each job and uses savepoints. A stale queue returns 409. Review a new preview after conflicts or uncertain receipts. If any job has insufficient credits, use **Preview selected retries** again after a top-up. This preserves selection order and requires confirmation of the new amounts.
+
+重试仅限已全额退款的最新失败任务，按选择顺序每项冻结 5 积分。取消退回实际冻结额。仅限本人当前歌曲，预览不记账，金额为零的项不会执行。冲突或无法确认回执时请重新预览。若有任务积分不足，补充积分后可再次点击**预览所选重试**，保留选择顺序，核对新金额后再确认。
+
+重試僅限已全額退款的最新失敗任務，依選取順序每項凍結 5 積分。取消退回實際凍結額。僅限本人目前歌曲，預覽不記帳，金額為零的項目不會執行。衝突或無法確認回執時請重新預覽。若有任務積分不足，補充積分後可再次點選**預覽所選重試**，保留選取順序，核對新金額後再確認。
+
+<a id="s82"></a>
+
+### S82 · Project export / 项目整包导出 / 專案整包匯出
+
+- **Projects → Export project → View manifest → Download verified archive**. Use **Prepare a new archive** to include later changes. An empty project exports its details and four empty lists.
+- **项目 → 导出项目 → 查看清单 → 下载已校验的项目包**。修改后可**重新打包**。空项目保留项目信息及四个空列表。
+- **專案 → 匯出專案 → 檢視清單 → 下載已校驗的專案封存檔**。變更後可**重新封裝**。空專案保留專案資訊與四個空清單。
+
+Authenticated `GET /api/projects/{project_id}/export` returns a private, uncached POSIX TAR snapshot from a read-only repeatable-read transaction. A missing, foreign or trashed project returns 404. Apply migration 0027 before deploying. `project.json` contains project metadata. Arrays in `songs.json`, `versions.json`, `lyrics.json` and `generations.json` link by IDs. `manifest.json` identifies the project and format version and records each document’s path, row count, byte length and SHA-256 digest. The browser verifies the layout, digests, counts and references before enabling download. Use HTTPS or localhost for Web Crypto. These checks detect corruption. They do not authenticate the publisher of a modified archive.
+
+仅导出本人未移入回收站的项目。浏览器通过 HTTPS 或 localhost 校验全部文件的字节数、记录数、SHA-256 和关联关系。校验失败会阻止下载。导出不消耗积分，不含音频、供应商原始响应和账务流水。
+
+僅匯出本人未移至資源回收筒的專案。瀏覽器透過 HTTPS 或 localhost 校驗所有檔案的位元組數、記錄數、SHA-256 與關聯。校驗失敗會阻止下載。匯出不消耗積分，不含音訊、供應商原始回應與帳務明細。

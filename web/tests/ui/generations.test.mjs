@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { act, DraftEditor, GenerationPanel, h, mount, ProfileAccount, useWorkspaceApi } from './render.mjs'
+import { act, DraftEditor, GenerationPanel, h, mount, ProfileAccount, RequestError, useWorkspaceApi } from './render.mjs'
 
 const base = '/api/generations'
 const queuePath = base + '/queue'
@@ -7777,3 +7777,183 @@ test('deleting the displayed preview hides its player but preserves the successf
   assert.match(container.textContent, /此試聽版本已刪除/)
   assert.equal(state.posts.length, 3)
 })
+
+const selectedPath = historyPath + '/batch'
+const selectionPanel = container => container.findAll('SECTION').find(el => el.getAttribute('class') === 'job-selection')
+const selectionQuote = (action, items, queue_version = 1) => ({ action, preview: true, queue_version, items })
+const selectedItem = (job_id, status, credits) => ({ job_id, status, credits })
+
+test('selected jobs preview exact failures including hidden choices and follow only the confirmed replacement', async t => {
+  const { render, state, click, button, container, language } = setup(t, [
+    job('current', 'failed'), job('older', 'failed', 1), job('other', 'queued'), job('similar', 'failed'),
+  ], { dirty: true })
+  await render()
+  await click('Select job · Revision 2 · current')
+  await click('Select job · Revision 1 · older')
+  assert.notEqual(button('Select job · Revision 2 · other').getAttribute('disabled'), null)
+  await click('Queued (1)')
+  assert.equal(state.posts.length, 0)
+  state.respond = () => selectionQuote('retry', [selectedItem('current', 'ready', 5), selectedItem('older', 'insufficient', 0)])
+  await click('Preview selected retries')
+  const input = { action: 'retry', job_ids: ['current', 'older'], queue_version: 1 }
+  assert.deepEqual(state.posts, [[selectedPath, input]])
+  assert.match(selectionPanel(container).textContent, /Credits to reserve · 5.*current · Ready · 5.*older · Insufficient credits · 0/)
+  await language('zh')
+  assert.match(selectionPanel(container).textContent, /预计冻结积分 · 5/)
+  await language('zh-TW')
+  assert.match(selectionPanel(container).textContent, /預計凍結積分 · 5/)
+  const pending = Promise.withResolvers()
+  state.respond = () => pending.promise
+  await act(async () => {
+    const confirm = button('確認重試所選任務')
+    confirm.emit('click')
+    confirm.emit('click')
+  })
+  assert.deepEqual(state.posts, [[selectedPath, input], [selectedPath, { ...input, confirmed_credits: [5, 0] }]])
+  state.rows = [job('replacement', 'queued'), ...state.rows].map(row => ({ ...row, queue_version: 2 }))
+  await act(async () => pending.resolve({ action: 'retry', queue_version: 2, preview: false, items: [
+    { ...selectedItem('current', 'retried', 5), replacement_id: 'replacement' }, selectedItem('older', 'insufficient', 0),
+  ] }))
+  await language('en')
+  assert.match(selectionPanel(container).textContent, /Credits reserved · 5.*Retry queued · 5 → replacement.*Insufficient credits · 0/)
+  assert.deepEqual(state.streams.map(item => item.path), ['/api/jobs/replacement/events'])
+  assert.equal(state.posts.length, 2)
+})
+
+test('selected jobs cancel running and queued holds with actual amounts and retain failed and unselected jobs', async t => {
+  const { render, state, click, button, container, language } = setup(t, [
+    job('current', 'running'), job('one', 'queued', 1), job('keep', 'queued', 3),
+  ])
+  await render()
+  const stream = state.streams.at(-1)
+  await click('Select job · Revision 2 · current')
+  await click('Select job · Revision 1 · one')
+  state.respond = () => selectionQuote('cancel', [selectedItem('current', 'ready', 7), selectedItem('one', 'ready', 3)])
+  await click('Preview selected cancellations')
+  assert.match(selectionPanel(container).textContent, /Credits to refund · 10/)
+  assert.ok(!stream.signal.aborted)
+  state.respond = () => {
+    state.rows = [job('current', 'cancelled'), ...state.rows.slice(1)].map(row => ({ ...row, queue_version: 2 }))
+    return { action: 'cancel', preview: false, queue_version: 2,
+      items: [selectedItem('current', 'cancelled', 7), selectedItem('one', 'failed', 0)] }
+  }
+  await click('Confirm selected cancellations')
+  assert.deepEqual(state.posts.at(-1), [selectedPath, {
+    action: 'cancel', job_ids: ['current', 'one'], queue_version: 1, confirmed_credits: [7, 3],
+  }])
+  assert.match(selectionPanel(container).textContent, /Credits refunded · 7.*current · Cancelled · 7.*one · Operation failed · 0/)
+  assert.ok(stream.signal.aborted)
+  assert.ok(button('Queued (2)'))
+  assert.doesNotMatch(container.textContent, /Your 5 credits were returned/)
+  assert.match(container.textContent, /Cancelled · Credits refunded · 7/)
+  await language('zh')
+  assert.match(container.textContent, /已取消 · 已退还积分 · 7/)
+  await language('zh-TW')
+  assert.match(container.textContent, /已取消 · 已退還積分 · 7/)
+})
+
+test('selected jobs conflict and lost confirmation require new quotes without automatic retries', async t => {
+  const { render, state, click, container, button } = setup(t, [job('old', 'failed', 1)], { noPreview: true })
+  await render()
+  await click('Select job · Revision 1 · old')
+  const quote = () => selectionQuote('retry', [selectedItem('old', 'ready', 5)], state.rows[0].queue_version)
+  state.respond = quote
+  await click('Preview selected retries')
+  state.respond = () => {
+    state.rows[0].queue_version = 2
+    throw new RequestError('Changed', '已变化', 409)
+  }
+  await click('Confirm selected retries')
+  assert.match(selectionPanel(container).textContent, /Jobs or queue changed/)
+  assert.equal(state.posts.length, 2)
+  state.respond = quote
+  await click('Preview selected retries')
+  assert.equal(state.posts.at(-1)[1].queue_version, 2)
+  state.respond = () => { throw new TypeError() }
+  await click('Confirm selected retries')
+  assert.match(selectionPanel(container).textContent, /Could not verify the result/)
+  assert.ok(button('Preview selected retries'))
+  assert.equal(state.posts.length, 4)
+})
+
+test('selected jobs legacy failure, empty views and changing a selection never authorize a skipped job', async t => {
+  const { render, state, click, container, button, language } = setup(t, [
+    job('legacy', 'failed'), job('done', 'cancelled'),
+  ], { noPreview: true })
+  await render()
+  await click('Cancelled (1)')
+  assert.match(selectionPanel(container).textContent, /No failed, queued or running jobs/)
+  await click('All (2)')
+  await click('Select job · Revision 2 · legacy')
+  state.respond = () => selectionQuote('retry', [selectedItem('legacy', 'unsettled', 0)])
+  await click('Preview selected retries')
+  assert.match(selectionPanel(container).textContent, /No selected jobs can proceed.*unverified/)
+  assert.notEqual(button('Confirm selected retries').getAttribute('disabled'), null)
+  await language('zh')
+  await click('清空任务选择')
+  await language('zh-TW')
+  assert.match(selectionPanel(container).textContent, /每批最多 50 項/)
+  assert.equal(state.posts.length, 1)
+})
+
+test('selected jobs discard a pending quote after an account change with the same IDs', async t => {
+  const options = { noPreview: true, accountId: 'first' }
+  const { render, state, click, container, button } = setup(t, [job('same', 'failed')], options)
+  const late = Promise.withResolvers()
+  state.respond = () => late.promise
+  await render()
+  await click('Select job · Revision 2 · same')
+  await click('Preview selected retries')
+  options.accountId = 'next'
+  await render()
+  await act(async () => late.resolve(selectionQuote('retry', [selectedItem('same', 'ready', 5)])))
+  assert.equal(button('Select job · Revision 2 · same').getAttribute('aria-pressed'), 'false')
+  assert.doesNotMatch(selectionPanel(container).textContent, /Credits to reserve|Confirm selected retries/)
+})
+
+for (const available of [0, 5]) {
+  test(`selected jobs recheck funding after a top-up with ${available} credits and no queue change`, async t => {
+    const { render, state, click, container, button, language } = setup(t, [
+      job('a', 'failed', 1), job('b', 'failed', 2), job('keep', 'queued', 3),
+    ], { noPreview: true })
+    await render()
+    await click('Select job · Revision 2 · b')
+    await click('Select job · Revision 1 · a')
+    await click('Queued (1)')
+    const input = { action: 'retry', queue_version: 1, job_ids: ['b', 'a'] }
+    state.respond = () => selectionQuote('retry', [
+      selectedItem('b', available ? 'ready' : 'insufficient', available),
+      selectedItem('a', 'insufficient', 0),
+    ])
+    await click('Preview selected retries')
+    assert.match(selectionPanel(container).textContent, /Insufficient credits/)
+    if (!available) assert.notEqual(button('Confirm selected retries').getAttribute('disabled'), null)
+    assert.deepEqual(state.posts, [[selectedPath, input]])
+
+    // A credit top-up does not change job IDs, statuses or the queue version.
+    const pending = Promise.withResolvers()
+    state.respond = () => pending.promise
+    await click('Preview selected retries')
+    assert.deepEqual(state.posts, [[selectedPath, input], [selectedPath, input]])
+    assert.doesNotMatch(selectionPanel(container).textContent, /Confirm selected retries/)
+    assert.notEqual(button('Preview selected retries').getAttribute('disabled'), null)
+    await act(async () => pending.resolve(selectionQuote('retry', [
+      selectedItem('b', 'ready', 5), selectedItem('a', 'ready', 5),
+    ])))
+    await language('zh')
+    assert.match(selectionPanel(container).textContent, /预计冻结积分 · 10/)
+    await language('zh-TW')
+    assert.match(selectionPanel(container).textContent, /預計凍結積分 · 10/)
+    assert.equal(state.posts.length, 2)
+    state.respond = () => {
+      state.rows = [job('new-b', 'queued', 2), job('new-a', 'queued', 1), ...state.rows]
+        .map(row => ({ ...row, queue_version: 2 }))
+      return { action: 'retry', preview: false, queue_version: 2, items: input.job_ids.map(id =>
+        ({ ...selectedItem(id, 'retried', 5), replacement_id: 'new-' + id })) }
+    }
+    await click('確認重試所選任務')
+    assert.equal(state.posts.length, 3)
+    assert.deepEqual(state.posts[2], [selectedPath, { ...input, confirmed_credits: [5, 5] }])
+    assert.match(selectionPanel(container).textContent, /已凍結積分 · 10/)
+  })
+}

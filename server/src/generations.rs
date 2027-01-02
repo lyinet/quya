@@ -1,6 +1,10 @@
 //! One active mock preview per saved revision. Submission and completion each have
 //! one database commit, with the existing leased queue between them.
+mod batch;
 mod profiles;
+pub use batch::{
+    GenerationAction, GenerationBatch, GenerationItem, GenerationOutcome, GenerationReceipt,
+};
 pub use profiles::{
     DefaultProviderProfile, DeleteProviderProfile, DeletedProviderProfile,
     DuplicateProviderProfile, ProviderProfileCopy, ProviderProfiles, RenameProviderProfile,
@@ -250,6 +254,8 @@ pub enum GenerationError {
     NotQueued,
     #[error("Invalid queue version")]
     InvalidQueueVersion,
+    #[error("Invalid selection or credit confirmation")]
+    InvalidBatch,
     #[error("Invalid queue resume time")]
     InvalidResumeTime,
     #[error("Only queued generations can be reprioritized")]

@@ -12,10 +12,11 @@ use quya_server::{
     domain::JobStatus,
     generations::{
         CancelQueuedGenerations, DefaultProviderProfile, DeleteProviderProfile,
-        DeletedProviderProfile, DuplicateProviderProfile, Generation, GenerationError,
-        GenerationHistory, GenerationQueue, ProviderProfileCopy, ProviderProfiles,
-        QueueCancellation, QueueRetry, RenameProviderProfile, ReorderGeneration,
-        RetryFailedGenerations, SetQueuePause, SubmitGeneration,
+        DeletedProviderProfile, DuplicateProviderProfile, Generation, GenerationBatch,
+        GenerationError, GenerationHistory, GenerationQueue, GenerationReceipt,
+        ProviderProfileCopy, ProviderProfiles, QueueCancellation, QueueRetry,
+        RenameProviderProfile, ReorderGeneration, RetryFailedGenerations, SetQueuePause,
+        SubmitGeneration,
     },
 };
 
@@ -42,6 +43,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/generations/{id}", get(detail))
         .route("/generations/{id}/audio", get(audio))
         .route("/songs/{song_id}/generations", get(history))
+        .route("/songs/{song_id}/generations/batch", post(batch))
 }
 
 impl From<GenerationError> for ApiError {
@@ -65,6 +67,9 @@ impl From<GenerationError> for ApiError {
                 "This name is already used or reserved. / 此名称已使用或为保留名称。 / 此名稱已使用或為保留名稱。",
             ),
             GenerationError::Invalid => Self::bad_request("Invalid revision / 修订号无效"),
+            GenerationError::InvalidBatch => Self::bad_request(
+                "Invalid selection or credit confirmation / 任务选择或积分确认无效 / 任務選擇或積分確認無效",
+            ),
             GenerationError::NotQueued => Self::new(
                 StatusCode::CONFLICT,
                 "generation_not_queued",
@@ -234,6 +239,23 @@ pub(super) async fn retry_failed(
     payload: Payload<RetryFailedGenerations>,
 ) -> Result<Json<QueueRetry>, ApiError> {
     Ok(Json(repo.retry_failed_generations(body(payload)?).await?))
+}
+
+/// Preview selected jobs or confirm the quoted credits for each job, in order.
+#[utoipa::path(post, path = "/songs/{song_id}/generations/batch",
+    params(("song_id" = Uuid, Path)), request_body = GenerationBatch,
+    responses((status = 200, body = GenerationReceipt), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 409, body = ErrorResponse),
+        (status = 500, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+pub(super) async fn batch(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<GenerationBatch>,
+) -> Result<Json<GenerationReceipt>, ApiError> {
+    Ok(Json(
+        repo.generation_batch(id(path)?, body(payload)?).await?,
+    ))
 }
 
 /// Cancel a queued or running preview and refund its hold. Repeating a cancellation is safe.

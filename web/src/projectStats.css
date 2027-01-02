@@ -21,3 +21,9 @@
 .project-totals dd { font-variant-numeric: tabular-nums; font-size: 1.4rem; font-weight: 650; }
 .job-states dd { font-size: 1.1rem; }
 .job-states > div { background: transparent; border: 1px solid var(--line); }
+.project-export { overflow-wrap: anywhere; }
+.project-export details { margin-block: .85rem; }
+.project-export summary { color: var(--focus-ink); cursor: pointer; font-weight: 600; }
+.project-export li { margin-block: .6rem; font-size: .85rem; }
+.project-export code { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.project-export [role="alert"] { color: var(--danger, var(--ink)); }

@@ -6,6 +6,7 @@ pub mod drafts;
 pub mod generations;
 pub mod jobs;
 pub mod producers;
+pub mod project_export;
 pub mod project_trash;
 pub mod providers;
 pub mod repository;

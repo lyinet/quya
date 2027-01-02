@@ -4,7 +4,7 @@ import type { Language } from './language'
 
 export const stars = [1, 2, 3, 4, 5] as const
 export type Rating = typeof stars[number]
-export const versionFilters = ['all', 'favorites', 'highRated'] as const
+export const versionFilters = ['all', 'favorites', 'highRated', 'milestones'] as const
 export const versionOrders = ['tree', 'highest', 'lowest', 'winRate'] as const
 export type VersionFilter = typeof versionFilters[number]
 export type VersionOrder = typeof versionOrders[number]
@@ -21,6 +21,7 @@ export interface VersionNode {
   status: Generation['status'] | null
   mock: boolean | null
   favorite: boolean
+  milestone?: boolean
   is_release: boolean
   rating: Rating | null
   blind_wins: number
@@ -84,6 +85,9 @@ export const versionCopy = {
     saving: 'Saving…', savedFavorite: 'In favorites', fiveStars: 'Give 5 stars', savedStars: 'Rated 5 stars',
     empty: 'No versions yet.', none: 'No favorites yet.', noHighRated: 'No versions rated 4 stars or higher.',
     filter: 'Filter versions', all: 'All', favorites: 'Favorites', highRated: 'Rating ≥ 4',
+    milestones: 'Milestones', pinned: 'Pinned milestones', noMilestones: 'No milestones yet.',
+    mark: 'Mark milestone', unmark: 'Remove milestone', marking: 'Saving milestone…',
+    markFailed: 'Could not confirm the milestone change. Try again or reload versions.',
     sort: 'Sort by', tree: 'Tree order', highest: 'Highest rating', lowest: 'Lowest rating',
     winRate: 'Blind win rate', recommended: 'Recommended winner',
     recommendationHint: 'Highest blind win rate among versions with at least 3 rounds.',
@@ -130,6 +134,9 @@ export const versionCopy = {
     saving: '正在保存…', savedFavorite: '已收藏', fiveStars: '给 5 星', savedStars: '已评 5 星',
     empty: '暂无版本。', none: '还没有收藏的版本。', noHighRated: '还没有评分达到 4 星的版本。',
     filter: '筛选版本', all: '全部', favorites: '已收藏', highRated: '评分 ≥ 4',
+    milestones: '只看里程碑', pinned: '置顶里程碑', noMilestones: '还没有里程碑。',
+    mark: '标记里程碑', unmark: '取消里程碑', marking: '正在保存里程碑…',
+    markFailed: '无法确认里程碑修改。请重试或重新加载版本。',
     sort: '排序', tree: '版本树顺序', highest: '评分从高到低', lowest: '评分从低到高',
     winRate: '盲听胜率', recommended: '推荐胜者',
     recommendationHint: '在至少参加 3 场盲听的版本中胜率最高。',
@@ -176,6 +183,9 @@ export const versionCopy = {
     saving: '正在儲存…', savedFavorite: '已收藏', fiveStars: '給 5 星', savedStars: '已評 5 星',
     empty: '尚無版本。', none: '尚未收藏任何版本。', noHighRated: '尚無評分達 4 星的版本。',
     filter: '篩選版本', all: '全部', favorites: '已收藏', highRated: '評分 ≥ 4',
+    milestones: '只看里程碑', pinned: '置頂里程碑', noMilestones: '尚無里程碑。',
+    mark: '標記里程碑', unmark: '取消里程碑', marking: '正在儲存里程碑…',
+    markFailed: '無法確認里程碑變更。請重試或重新載入版本。',
     sort: '排序', tree: '版本樹順序', highest: '評分由高至低', lowest: '評分由低至高',
     winRate: '盲聽勝率', recommended: '推薦勝者',
     recommendationHint: '在至少參加 3 場盲聽的版本中勝率最高。',
@@ -272,6 +282,7 @@ export function visibleVersionRows(
     if (matches && !matches.has(node.id)) return false
     if (!tags.every(tag => node.tags?.includes(tag))) return false
     if (filter === 'favorites') return node.favorite
+    if (filter === 'milestones') return node.milestone === true
     if (filter === 'highRated') return (node.rating ?? 0) >= 4
     return true
   })
@@ -367,6 +378,7 @@ export async function loadVersions(api: RequestApi, songId: string, signal: Abor
     )
     for (const node of page) {
       if ((node.tags !== undefined && !validTags(node.tags, validStoredTag))
+        || (node.milestone !== undefined && typeof node.milestone !== 'boolean')
         || (node.change_summary !== undefined && typeof node.change_summary !== 'string')) {
         throw new TypeError('Invalid version metadata')
       }
@@ -381,6 +393,12 @@ export async function loadVersions(api: RequestApi, songId: string, signal: Abor
       return nodes
     }
   }
+}
+
+export function saveMilestone(api: RequestApi, id: string, milestone: boolean, signal: AbortSignal) {
+  return api<void>(`/api/versions/${id}/milestone`, {
+    method: 'PUT', signal, body: JSON.stringify({ milestone }),
+  })
 }
 
 export function saveFavorite(api: RequestApi, id: string, favorite: boolean, signal: AbortSignal) {
@@ -434,4 +452,40 @@ export async function saveBlindResult(api: RequestApi, pick: BlindPick, signal: 
   })
   if (!matchesBlindPick(scores, pick)) throw new TypeError('Invalid blind result scores')
   return scores
+}
+
+export const versionSearchCopy = {
+  en: {
+    language: 'Search and tag language', name: 'English', search: 'Search versions',
+    hint: 'Version name, V number or saved lyrics', allTags: 'Match all selected tags',
+    clear: 'Clear filters', empty: 'No versions match these filters.', searching: 'Searching versions…',
+    invalidQuery: 'Use up to 200 characters without null characters.',
+    failed: 'Could not search versions.', retry: 'Retry search', tags: 'Tags', input: 'New tag',
+    add: 'Add tag', remove: 'Remove tag', duplicate: 'This tag already exists.',
+    invalid: 'Use 1–32 characters without commas or control characters.', full: 'Limit of 12 tags reached.',
+    saveFailed: 'Could not confirm the tag change. Retry it or reload versions before editing tags.',
+    retryTags: 'Retry tag change',
+  },
+  zh: {
+    language: '搜索与标签语言', name: '简体中文', search: '搜索版本',
+    hint: '版本名、版本号或已保存的歌词', allTags: '匹配全部所选标签',
+    clear: '清除筛选', empty: '没有符合筛选条件的版本。', searching: '正在搜索版本…',
+    invalidQuery: '搜索词最多 200 个字符，不能含空字符。',
+    failed: '无法搜索版本。', retry: '重试搜索', tags: '标签', input: '新标签',
+    add: '添加标签', remove: '删除标签', duplicate: '该标签已存在。',
+    invalid: '请输入 1 到 32 个字符，不能含逗号或控制字符。', full: '已达到 12 个标签的上限。',
+    saveFailed: '无法确认标签是否已保存。请重试本次修改或重新加载版本后再编辑标签。',
+    retryTags: '重试标签修改',
+  },
+  'zh-Hant': {
+    language: '搜尋與標籤語言', name: '繁體中文', search: '搜尋版本',
+    hint: '版本名稱、版本號或已儲存的歌詞', allTags: '符合所有已選標籤',
+    clear: '清除篩選', empty: '沒有符合篩選條件的版本。', searching: '正在搜尋版本…',
+    invalidQuery: '搜尋詞最多 200 個字元，不能含空字元。',
+    failed: '無法搜尋版本。', retry: '重試搜尋', tags: '標籤', input: '新標籤',
+    add: '新增標籤', remove: '刪除標籤', duplicate: '此標籤已存在。',
+    invalid: '請輸入 1 到 32 個字元，不能含逗號或控制字元。', full: '已達 12 個標籤的上限。',
+    saveFailed: '無法確認標籤是否已儲存。請重試本次修改或重新載入版本後再編輯標籤。',
+    retryTags: '重試標籤修改',
+  },
 }

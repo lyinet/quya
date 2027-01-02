@@ -336,3 +336,36 @@ test('0018 preserves S29 pauses and worker sweeps empty accounts without a Web r
   assert.equal(snapshot('b').paused, 0)
   assert.equal(snapshot('b').queue_version, 12)
 })
+
+test('selected jobs SQL restricts the song, account and ID list and requires real holds and full refunds', t => {
+  const { db } = fixture(t)
+  db.exec(`
+    ALTER TABLE generation_jobs ADD COLUMN params TEXT DEFAULT '{"sections":[]}';
+    CREATE TABLE credit_ledger(id TEXT, user_id TEXT, kind TEXT, held_amount INTEGER, freeze_id TEXT,
+      frozen_delta INTEGER, balance_delta INTEGER);
+    INSERT INTO generation_jobs (id,user_id,status,created_at,source_draft_id,source_revision,freeze_id) VALUES
+      ('old','a','failed',1,'d1',1,'f1'), ('latest','a','failed',2,'d1',1,'f2'),
+      ('partial','a','failed',3,'d1',2,'f3'), ('open','a','running',4,'d1',3,'f4'),
+      ('out','a','queued',5,'d1',4,'f5'), ('other','a','queued',6,'d2',1,'f6'),
+      ('foreign','b','queued',7,'d3',1,'f7'), ('nohold','a','queued',8,'d1',5,'f7');
+    INSERT INTO credit_ledger SELECT freeze_id,user_id,'freeze',7,NULL,7,-7 FROM generation_jobs WHERE id!='nohold';
+    INSERT INTO credit_ledger VALUES
+      ('r1','a','refund',NULL,'f1',-7,7), ('r2','a','refund',NULL,'f2',-7,7),
+      ('r3','a','refund',NULL,'f3',-7,3);
+  `)
+  const failures = generations.match(/const FAILED_PREVIEWS: &str = "([^"]+)"/)[1]
+  const sql = server('src/generations/batch.rs').match(/"(SELECT j.id, j.status,[^"]+)"/)[1]
+    .replace('{FAILED_PREVIEWS}', () => failures).replace('FOR UPDATE OF j', '')
+    .replace('=ANY($3)', ' IN (SELECT value FROM json_each($3))')
+    .replace("jsonb_typeof(j.params->'sections')", "json_type(j.params,'$.sections')")
+  const query = db.prepare(sql)
+  const args = { $1: 'a', $2: 'd1', $3: JSON.stringify(['foreign', 'old', 'latest', 'partial', 'open', 'other', 'nohold']) }
+  const rows = query.all(args)
+  assert.deepEqual(rows.map(row => [row.id, row.retryable, row.refunded, row.open_hold]), [
+    ['latest', 1, 1, null], ['nohold', 0, 0, null], ['old', 0, 1, null],
+    ['open', 0, 0, 7], ['partial', 1, 0, null],
+  ])
+  assert.deepEqual(query.all({ ...args, $1: 'b' }), [])
+  db.exec("UPDATE projects SET deleted_at=1 WHERE id='dawn'")
+  assert.deepEqual(query.all(args), [])
+})

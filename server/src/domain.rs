@@ -87,6 +87,7 @@ pub struct SongVersion {
     pub parent_version_id: Option<Uuid>,
     pub generation_job_id: Option<Uuid>,
     pub favorite: bool,
+    pub milestone: bool,
     pub is_release: bool,
     pub tags: Vec<String>,
     pub change_summary: String,
@@ -115,6 +116,7 @@ pub struct VersionNode {
     pub created_at: OffsetDateTime,
     pub has_lyrics: bool,
     pub favorite: bool,
+    pub milestone: bool,
     pub is_release: bool,
     #[schema(required = true, minimum = 1, maximum = 5)]
     pub rating: Option<i16>,

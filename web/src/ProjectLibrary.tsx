@@ -3,6 +3,8 @@ import { Load, useAction } from './WorkspaceApi'
 import type { RequestApi } from './WorkspaceApi'
 import { Locale } from './locale'
 import { ProjectDetails, ProjectStatsPanel } from './ProjectStatsPanel'
+import { ProjectExportPanel } from './ProjectExportPanel'
+import { exportCopy } from './projectExport'
 import { statsCopy } from './projectStats'
 import { changeTrash, trashCopy, validTrash } from './projectTrash'
 import type { TrashAction, TrashItem } from './projectTrash'
@@ -12,7 +14,7 @@ import {
 } from './projects'
 import type { Project, ProjectLanguage, ProjectTemplate, TemplateDetail } from './projects'
 
-type Operation = { kind: 'template' | 'clone' | 'fromTemplate' | 'rename' | 'remove' | 'preview' | 'stats' | 'details', id: string }
+type Operation = { kind: 'template' | 'clone' | 'fromTemplate' | 'rename' | 'remove' | 'preview' | 'stats' | 'details' | 'export', id: string }
 type Notice = 'templateSaved' | 'projectCloned' | 'projectCreated' | 'renamed' | 'removed'
 type Copy = typeof projectCopy[ProjectLanguage]
 
@@ -247,12 +249,17 @@ export function ProjectLibrary({ api, onProjectsChanged }: { api: RequestApi, on
           <button type="button" className="text-button" disabled={busy} onClick={() => open('details', project)}>{stats.details}</button>
           <button type="button" className="text-button" disabled={busy} onClick={() => open('stats', project)}>{stats.stats}</button>
           <button type="button" className="text-button" disabled={busy}
+            aria-expanded={operation?.id === project.id && kind === 'export'}
+            onClick={() => open('export', project)}>{exportCopy[lang].open}</button>
+          <button type="button" className="text-button" disabled={busy}
             onClick={() => choose({ kind: 'move', item: project })}>{trash.move}</button>
         </div>
         {confirmation(project.id)}
         {operation?.id === project.id && (kind === 'template' || kind === 'clone') && form}
         {operation?.id === project.id && kind === 'stats' && <ProjectStatsPanel api={api} project={project} lang={lang} close={close} />}
         {operation?.id === project.id && kind === 'details' && <ProjectDetails api={api} project={project} lang={lang} close={close} />}
+        {operation?.id === project.id && kind === 'export' &&
+          <ProjectExportPanel key={project.user_id} api={api} project={project} lang={lang} close={close} />}
       </article>)}
         {projectPage > 0 && <button type="button" className="text-button" disabled={busy} onClick={() => changePage(projectPage - 1, setProjectPage)}>{stats.previous}</button>}
         {items.length > 20 && <button type="button" className="text-button" disabled={busy} onClick={() => changePage(projectPage + 1, setProjectPage)}>{stats.next}</button>}

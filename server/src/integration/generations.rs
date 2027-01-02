@@ -1795,6 +1795,19 @@ async fn duplicate_simulation_tiers_are_private_and_frozen() {
 #[test]
 fn generation_endpoints_document_access_and_media() {
     let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
+    let batch = &doc["paths"]["/api/songs/{song_id}/generations/batch"]["post"];
+    assert_eq!(batch["security"], json!([{"bearerAuth": []}]));
+    assert_eq!(
+        batch["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/GenerationBatch"
+    );
+    assert_eq!(
+        batch["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/GenerationReceipt"
+    );
+    for code in ["400", "401", "409", "500"] {
+        assert!(batch["responses"][code].is_object());
+    }
     let schemas = &doc["components"]["schemas"];
     let queue_schema = "#/components/schemas/GenerationQueue";
     assert_eq!(
@@ -2437,6 +2450,74 @@ async fn project_stats_isolate_accounts_and_count_refunded_and_held_credits_once
             changed.last_activity_at
         );
         assert_eq!(request(&app, &a, &empty_path, None, S::OK).await, initial);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_jobs_require_session_before_preview_or_confirmation() {
+    let app = app_with_state(AppState::unconfigured());
+    let path = format!("/api/songs/{}/generations/batch", Uuid::nil());
+    let mut input = json!({"action":"cancel","job_ids":[Uuid::nil()],"queue_version":0});
+    request(&app, "", &path, Some(input.clone()), S::UNAUTHORIZED).await;
+    input["confirmed_credits"] = json!([5]);
+    request(&app, "", &path, Some(input), S::UNAUTHORIZED).await;
+}
+
+#[tokio::test]
+async fn generation_selection_is_song_scoped_and_settles_only_confirmed_holds() {
+    with_database(|db| async move {
+        let owner = user(&db).await;
+        let other = user(&db).await;
+        fund_amount(&db, owner, 20).await;
+        fund_amount(&db, other, 10).await;
+        let state = AppState::new(db.clone(), Uuid::new_v4().to_string());
+        let a = issue_token(&state, owner, "access", 60).unwrap();
+        let b = issue_token(&state, other, "access", 60).unwrap();
+        let app = app_with_state(state);
+        let source = failed_song(&db, &app, &a, owner).await;
+        let sibling = failed_song(&db, &app, &a, owner).await;
+        let foreign = failed_song(&db, &app, &b, other).await;
+        let song: Uuid = sqlx::query_scalar("SELECT song_id FROM generation_jobs WHERE id=$1")
+            .bind(source)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let path = format!("/api/songs/{song}/generations/batch");
+        let version = request(&app, &a, QUEUE, None, S::OK).await["queue_version"]
+            .as_i64()
+            .unwrap();
+        let mut input =
+            json!({"action":"retry","queue_version":version,"job_ids":[sibling,source,foreign]});
+        let before = ledger(&db, owner).await;
+        let preview = request(&app, &a, &path, Some(input.clone()), S::OK).await;
+        assert_eq!(preview["preview"], true);
+        assert_eq!(
+            preview["items"],
+            json!([
+                {"job_id":sibling,"status":"unavailable","credits":0},
+                {"job_id":source,"status":"ready","credits":5},
+                {"job_id":foreign,"status":"unavailable","credits":0}
+            ])
+        );
+        assert_eq!(ledger(&db, owner).await, before);
+        input["confirmed_credits"] = json!([0, 5, 0]);
+        let result = request(&app, &a, &path, Some(input.clone()), S::OK).await;
+        assert_eq!(result["items"][1]["status"], "retried");
+        assert_eq!(ledger(&db, owner).await, (15, 5, 3, 0, 2));
+        request(&app, &a, &path, Some(input), S::CONFLICT).await;
+        let next = &result["items"][1]["replacement_id"];
+        let mut cancel =
+            json!({"action":"cancel","queue_version":version+1,"job_ids":[next,source]});
+        let quote = request(&app, &a, &path, Some(cancel.clone()), S::OK).await;
+        assert_eq!(quote["items"][0]["credits"], 5);
+        assert_eq!(ledger(&db, owner).await, (15, 5, 3, 0, 2));
+        cancel["confirmed_credits"] = json!([5, 0]);
+        let closed = request(&app, &a, &path, Some(cancel.clone()), S::OK).await;
+        assert_eq!(closed["items"][0]["status"], "cancelled");
+        request(&app, &a, &path, Some(cancel), S::CONFLICT).await;
+        assert_eq!(ledger(&db, owner).await, (20, 0, 3, 0, 3));
+        assert_eq!(ledger(&db, other).await, (10, 0, 1, 0, 1));
     })
     .await;
 }

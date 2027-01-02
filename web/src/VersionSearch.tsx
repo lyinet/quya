@@ -1,47 +1,11 @@
 import { useContext, useEffect, useEffectEvent, useState } from 'react'
 import { Locale } from './locale'
-import { searchVersions, tagLimit, validVersionTag, versionCopy } from './versions'
+import { searchVersions, tagLimit, validVersionTag, versionCopy, versionSearchCopy as labels } from './versions'
 import type { VersionFilter, VersionNode } from './versions'
 import type { RequestApi } from './WorkspaceApi'
 
 const languages = ['en', 'zh', 'zh-Hant'] as const
 type SearchLanguage = typeof languages[number]
-const labels = {
-  en: {
-    language: 'Search and tag language', name: 'English', search: 'Search versions',
-    hint: 'Version name, V number or saved lyrics', allTags: 'Match all selected tags',
-    clear: 'Clear filters', empty: 'No versions match these filters.', searching: 'Searching versions…',
-    invalidQuery: 'Use up to 200 characters without null characters.',
-    failed: 'Could not search versions.', retry: 'Retry search', tags: 'Tags', input: 'New tag',
-    add: 'Add tag', remove: 'Remove tag', duplicate: 'This tag already exists.',
-    invalid: 'Use 1–32 characters without commas or control characters.', full: 'Limit of 12 tags reached.',
-    saveFailed: 'Could not confirm the tag change. Retry it or reload versions before editing tags.',
-    retryTags: 'Retry tag change',
-  },
-  zh: {
-    language: '搜索与标签语言', name: '简体中文', search: '搜索版本',
-    hint: '版本名、版本号或已保存的歌词', allTags: '匹配全部所选标签',
-    clear: '清除筛选', empty: '没有符合筛选条件的版本。', searching: '正在搜索版本…',
-    invalidQuery: '搜索词最多 200 个字符，不能含空字符。',
-    failed: '无法搜索版本。', retry: '重试搜索', tags: '标签', input: '新标签',
-    add: '添加标签', remove: '删除标签', duplicate: '该标签已存在。',
-    invalid: '请输入 1 到 32 个字符，不能含逗号或控制字符。', full: '已达到 12 个标签的上限。',
-    saveFailed: '无法确认标签是否已保存。请重试本次修改或重新加载版本后再编辑标签。',
-    retryTags: '重试标签修改',
-  },
-  'zh-Hant': {
-    language: '搜尋與標籤語言', name: '繁體中文', search: '搜尋版本',
-    hint: '版本名稱、版本號或已儲存的歌詞', allTags: '符合所有已選標籤',
-    clear: '清除篩選', empty: '沒有符合篩選條件的版本。', searching: '正在搜尋版本…',
-    invalidQuery: '搜尋詞最多 200 個字元，不能含空字元。',
-    failed: '無法搜尋版本。', retry: '重試搜尋', tags: '標籤', input: '新標籤',
-    add: '新增標籤', remove: '刪除標籤', duplicate: '此標籤已存在。',
-    invalid: '請輸入 1 到 32 個字元，不能含逗號或控制字元。', full: '已達 12 個標籤的上限。',
-    saveFailed: '無法確認標籤是否已儲存。請重試本次修改或重新載入版本後再編輯標籤。',
-    retryTags: '重試標籤修改',
-  },
-}
-
 const noMatches = new Set<string>()
 
 export function useVersionSearch(api: RequestApi, songId: string, snapshot: string) {
@@ -96,12 +60,13 @@ export function useVersionSearch(api: RequestApi, songId: string, snapshot: stri
   }
 }
 
-export function VersionSearch({ search, nodes, clear, filter, empty, retryTags }: {
+export function VersionSearch({ search, nodes, clear, filter, empty, noMilestones, retryTags }: {
   search: ReturnType<typeof useVersionSearch>
   nodes: VersionNode[]
   clear: () => void
   filter: VersionFilter
   empty: boolean
+  noMilestones: string
   retryTags?: { name: string, disabled: boolean, retry: () => void }
 }) {
   const copy = labels[search.lang]
@@ -109,6 +74,7 @@ export function VersionSearch({ search, nodes, clear, filter, empty, retryTags }
     ? { empty: '尚無版本。', none: '尚未收藏任何版本。', noHighRated: '尚無評分達 4 星的版本。' }
     : versionCopy[search.lang]
   const emptyMessage = search.active ? copy.empty : !nodes.length ? tree.empty
+    : filter === 'milestones' ? noMilestones
     : filter === 'favorites' ? tree.none : tree.noHighRated
   // A selected tag stays removable even when the last version carrying it changes.
   const choices = new Set([...nodes.flatMap(node => node.tags ?? []), ...search.tags])

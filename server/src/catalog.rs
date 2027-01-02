@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::{
     Json, Router,
     extract::FromRequestParts,
-    http::{HeaderMap, StatusCode, request::Parts},
+    http::{HeaderMap, StatusCode, header, request::Parts},
     response::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
@@ -27,7 +27,8 @@ use quya_server::{
     drafts::{ComparedVersion, RestoreLyrics, VersionComparison},
     generations::{
         CancelQueuedGenerations, DefaultProviderProfile, DuplicateProviderProfile, Generation,
-        GenerationHistory, GenerationQueue, ProviderProfile, ProviderProfileCopy, ProviderProfiles,
+        GenerationAction, GenerationBatch, GenerationHistory, GenerationItem, GenerationOutcome,
+        GenerationQueue, GenerationReceipt, ProviderProfile, ProviderProfileCopy, ProviderProfiles,
         QueueCancellation, QueueMove, QueueRetry, QueuedPreview, RenameProviderProfile,
         ReorderGeneration, RetryFailedGenerations, SetQueuePause, SubmitGeneration,
     },
@@ -67,6 +68,7 @@ pub(super) fn routes() -> Router<AppState> {
             axum::routing::delete(trash::purge),
         )
         .route("/projects/{project_id}/stats", get(project_stats))
+        .route("/projects/{project_id}/export", get(export_project))
         .route(
             "/projects/{project_id}/template",
             post(save_project_template),
@@ -86,6 +88,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/songs/{song_id}/versions/batch", post(batch_versions))
         .route("/songs/{song_id}/version-search", post(search_versions))
         .route("/versions/{version_id}/tags", put(set_tags))
+        .route("/versions/{version_id}/milestone", put(set_milestone))
         .route("/versions/{version_id}", get(version))
         .route("/versions/{version_id}/favorite", put(set_favorite))
         .route("/versions/{version_id}/release", put(set_release))
@@ -385,6 +388,27 @@ async fn project(Session(repo): Session, path: Id) -> Result<Json<Project>, ApiE
     Ok(Json(repo.project(id(path)?).await?))
 }
 
+/// Download the active project's JSON files and SHA-256 manifest in a POSIX tar archive.
+#[utoipa::path(get, path = "/projects/{project_id}/export", params(("project_id" = Uuid, Path)),
+    responses((status = 200, body = Vec<u8>, content_type = "application/x-tar"),
+        (status = 400, body = ErrorResponse), (status = 401, body = ErrorResponse),
+        (status = 404, body = ErrorResponse), (status = 500, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn export_project(Session(repo): Session, path: Id) -> Result<Response, ApiError> {
+    let project_id = id(path)?;
+    let archive = repo.export_project(project_id).await?;
+    let name = format!("attachment; filename=\"quya-project-{project_id}.tar\"");
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/x-tar"),
+            (header::CONTENT_DISPOSITION, name.as_str()),
+            (header::CACHE_CONTROL, "private, no-store"),
+        ],
+        archive,
+    )
+        .into_response())
+}
+
 /// Project counts and settled credits in a single account-scoped snapshot.
 #[utoipa::path(get, path = "/projects/{project_id}/stats", params(("project_id" = Uuid, Path)),
     responses((status = 200, body = ProjectStats), (status = 400, body = ErrorResponse),
@@ -581,6 +605,28 @@ async fn set_tags(
 ) -> Result<StatusCode, ApiError> {
     let labels = normalize_tags(&body(payload)?.tags, "每个版本最多 12 个标签")?;
     repo.set_version_tags(id(path)?, &labels).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct SetMilestone {
+    milestone: bool,
+}
+
+/// Pin or unpin one owned version. 标记或取消本账号的版本里程碑。
+#[utoipa::path(put, path = "/versions/{version_id}/milestone",
+    params(("version_id" = Uuid, Path)), request_body = SetMilestone,
+    responses((status = 204, description = "Saved / 已保存"), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse), (status = 404, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn set_milestone(
+    Session(repo): Session,
+    path: Id,
+    payload: Payload<SetMilestone>,
+) -> Result<StatusCode, ApiError> {
+    repo.set_version_milestone(id(path)?, body(payload)?.milestone)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -807,15 +853,15 @@ impl Modify for BearerAuth {
     paths(projects, create_project, trash::list, trash::remove, trash::restore, trash::purge,
         project_templates, save_project_template, clone_project,
         create_project_from_template, template_detail, rename_project_template, delete_project_template,
-        project, project_stats, songs, create_song, song, versions, create_version, version,
-        version_tree, batch_versions, search_versions, set_tags, set_favorite, set_release, set_rating,
+        project, project_stats, export_project, songs, create_song, song, versions, create_version, version,
+        version_tree, batch_versions, search_versions, set_tags, set_milestone, set_favorite, set_release, set_rating,
         blind_results, record_blind_result, clear_blind_results,
         drafts::list, drafts::detail, drafts::save, drafts::reuse, drafts::release_sheet, drafts::lyric_pair, drafts::compare_versions, drafts::restore_lyrics,
         generations::profiles, generations::set_default_profile, generations::profile_copies,
         generations::duplicate_profile, generations::rename_profile,
         generations::delete_profile,
         generations::submit, generations::queue, generations::set_pause, generations::cancel_all, generations::retry_failed, generations::cancel,
-        generations::reorder, generations::replay, generations::history,
+        generations::reorder, generations::replay, generations::history, generations::batch,
         generations::detail, generations::audio,
         credit_balance, credit_ledger, job_events, inspirations::list, inspirations::create,
         inspirations::detail, inspirations::update, inspirations::delete, inspirations::analyze,
@@ -823,7 +869,8 @@ impl Modify for BearerAuth {
     components(schemas(CreateProject, CreateSong, CopyProject, SaveProjectTemplate, NewVersion, Project, ProjectTemplate, Song, SongVersion, RestoreLyrics,
         ProjectStats, TrashedProject, RestoreProject, PurgeProject, TemplateDetail, TemplateSong, TemplateVersion,
         VersionBatch, BatchAction, VersionOutcome, BatchStatus,
-        VersionNode, VersionComparison, ComparedVersion, VersionSearch, SetVersionTags, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,
+        GenerationAction, GenerationBatch, GenerationReceipt, GenerationItem, GenerationOutcome,
+        VersionNode, VersionComparison, ComparedVersion, VersionSearch, SetVersionTags, SetMilestone, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,
         CreditAccount, CreditLedgerEntry, JobEvent, JobStatus, Generation, GenerationHistory, ReorderGeneration, QueueMove, SubmitGeneration, ProviderProfile, DuplicateProviderProfile, ProviderProfileCopy, RenameProviderProfile,
         ProviderProfiles, DefaultProviderProfile, GenerationQueue, QueuedPreview, SetQueuePause, CancelQueuedGenerations, QueueCancellation, RetryFailedGenerations, QueueRetry)),
     modifiers(&BearerAuth, &InspirationPatchSchema)

@@ -12,7 +12,7 @@ import { batchCopy } from './versionBatch'
 import type { VersionOutcome } from './versionBatch'
 import {
   blindResultsUrl, blindWinRate, comparisonReducer, emptyComparison, loadVersions, needsVersionRead, recommendedVersionId,
-  isRestoredVersion, restoreLyricsPath, saveBlindResult, saveFavorite, saveRating, saveRelease, saveTags, sides,
+  isRestoredVersion, restoreLyricsPath, saveBlindResult, saveFavorite, saveMilestone, saveRating, saveRelease, saveTags, sides,
   stars, versionCopy, versionFilters, versionLanguages, versionMetadata, versionOrders, versionRows, visibleVersionRows,
 } from './versions'
 import type {
@@ -96,6 +96,7 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
   const [comparing, setComparing] = useState(false)
   const { busy: editing, error, run, clearError } = useAction()
   const { busy: tagging, run: writeTags } = useAction()
+  const { busy: marking, run: writeMark, error: markError, clearError: clearMarkError } = useAction()
   const [unconfirmed, setUnconfirmed] = useState<TagChange>()
   const restoring = useAction()
   const [restoreSourceId, setRestoreSourceId] = useState<string>()
@@ -111,10 +112,10 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
   const nodes = result?.nodes ?? []
   const batch = useVersionBatch({
     api, songId, nodes, currentId, lang, canDeleteCurrent: allowReuse, apply: applyBatch, setDeleting: onDeleting,
-    disabled: loading || !!result?.refreshFailed || !!unconfirmed || editing || tagging ||
+    disabled: loading || !!result?.refreshFailed || !!unconfirmed || editing || tagging || marking ||
       recording.busy || clearing.busy || restoring.busy,
   })
-  const busy = editing || tagging || batch.busy
+  const busy = editing || tagging || marking || batch.busy
   const historyBusy = recording.busy || clearing.busy
   const writing = busy || historyBusy || restoring.busy
   const read = useEffectEvent((signal: AbortSignal) => loadVersions(api, songId, signal))
@@ -130,6 +131,7 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
         snapshotKey: previous?.key === key ? previous.snapshotKey : key,
       }))
       clearError()
+      clearMarkError()
       if (unconfirmed) {
         unconfirmed.done?.(nodes.find(node => node.id === unconfirmed.id)?.tags ?? [])
         setUnconfirmed(undefined)
@@ -143,7 +145,7 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
       }))
     })
     return () => controller.abort()
-  }, [key, latest, loading, writing, clearError, unconfirmed])
+  }, [key, latest, loading, writing, clearError, clearMarkError, unconfirmed])
 
   function applyBatch(items: VersionOutcome[]) {
     const statuses = new Map(items.map(item => [item.version_id, item.status]))
@@ -218,6 +220,14 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
     })
   }
 
+  function setMilestone(id: string, milestone: boolean) {
+    void writeMark(signal => saveMilestone(api, id, milestone, signal), () => {
+      setResult(prev => prev?.nodes ? {
+        ...prev, nodes: prev.nodes.map(item => item.id === id ? { ...item, milestone } : item),
+      } : prev)
+    })
+  }
+
   function setTags(change: TagChange) {
     // PUT replaces the entire list. Until confirmed, only replay this exact edit.
     if (busy || loading || (unconfirmed && change !== unconfirmed)) return
@@ -272,6 +282,7 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
   const allRows = versionRows(nodes)
   const search = useVersionSearch(api, songId, `${snapshotKey}:${revision}:${nodes.length}`)
   const rows = visibleVersionRows(allRows, filter, order, search.tags, search.matches)
+  const pinned = rows.filter(({ node }) => node.milestone)
   const showBranches = order === 'tree' && filter === 'all' && !search.active
   const a = allRows.find(({ node }) => node.id === selection.A)
   const b = allRows.find(({ node }) => node.id === selection.B)
@@ -307,11 +318,19 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
           {copy.refresh}
         </button>
       </div>
-      {result?.nodes && <VersionSearch search={search} nodes={nodes} filter={filter}
+      {result?.nodes && <VersionSearch search={search} nodes={nodes} filter={filter} noMilestones={copy.noMilestones}
         clear={() => { search.clear(); setFilter('all') }} empty={!rows.length}
         retryTags={unconfirmed && !tagging ? {
           name: unconfirmed.name, disabled: busy || loading, retry: () => setTags(unconfirmed),
         } : undefined} />}
+      {pinned.length > 0 && <nav className="version-pins" aria-label={copy.pinned}>
+        <strong>{copy.pinned} · {pinned.length}</strong>
+        {pinned.map(({ node }) => <a key={node.id} href={`#version-${node.id}`}>
+          V{node.version_number}{node.change_summary && <> · <bdi>{node.change_summary}</bdi></>}
+        </a>)}
+      </nav>}
+      {marking && <p role="status">{copy.marking}</p>}
+      {markError && <p role="alert" className="form-error">{copy.markFailed}</p>}
       {/* Remount to abort a pending export when the language or saved snapshot changes. */}
       {result?.nodes && <ReleaseSheetActions key={`${lang}:${release?.id}:${loading}:${writing}`}
         api={api} songId={songId} release={release} disabled={writing || loading || !!result.refreshFailed} />}
@@ -369,7 +388,8 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
             )
             const indent = showBranches ? Math.min(depth, 5) : 0
             return (
-              <li key={node.id} style={{ paddingInlineStart: `calc(${indent} * var(--branch-step))` }}>
+              <li key={node.id} id={`version-${node.id}`} tabIndex={-1}
+                style={{ paddingInlineStart: `calc(${indent} * var(--branch-step))` }}>
                 <div className={indent ? 'version-branch' : ''}>
                   <strong>{name}</strong>{node.change_summary && <> · <bdi>{node.change_summary}</bdi></>}
                   {' · '}{parent ? `${copy.parent} V${parent}` : copy.root}
@@ -392,6 +412,11 @@ function SongVersions({ api, songId, currentId, revision, base, latest, generati
                 </div>
                 <div className="version-actions">
                   {batch.toggle(node)}
+                  <button type="button" aria-label={`${node.milestone ? copy.unmark : copy.mark} ${name}`}
+                    aria-pressed={!!node.milestone} disabled={busy || loading || !!result.refreshFailed}
+                    onClick={() => setMilestone(node.id, !node.milestone)}>
+                    {node.milestone ? copy.unmark : copy.mark}
+                  </button>
                   {!recommended && releaseAction}
                   <button type="button" aria-label={`${favoriteLabel} ${name}`} title={favoriteLabel}
                     aria-pressed={node.favorite} disabled={busy || loading}

@@ -18,6 +18,23 @@
 }
 .version-toolbar > :first-child, .version-list li > :first-child { margin-inline-end: auto; }
 .version-filters { gap: .25rem; }
+.version-pins {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding: .7rem;
+  background: var(--tint);
+  border-radius: 12px;
+}
+.version-pins a {
+  color: var(--focus-ink);
+  background: var(--surface);
+  padding: .35rem .6rem;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.version-list li:target { background: var(--tint); scroll-margin: .75rem; }
 .version-search { display: grid; gap: .6rem; min-width: 0; }
 .version-search .version-toolbar > label:first-child { flex: 1 1 21rem; min-width: 0; }
 .version-search label, .version-tags { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
