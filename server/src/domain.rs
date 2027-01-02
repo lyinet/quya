@@ -282,6 +282,9 @@ pub struct JobEvent {
     pub sequence: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage: Option<PreviewStage>,
+    #[sqlx(json(nullable))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<crate::providers::PreviewRecovery>,
     pub status: JobStatus,
     pub attempts: i32,
     pub cost_credits: i64,

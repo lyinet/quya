@@ -1,0 +1,23 @@
+.recovery-controls {
+  flex-basis: 100%;
+  min-width: 0;
+  padding-block: .45rem;
+  color: var(--ink);
+}
+.recovery-controls summary { font-weight: 650; }
+.recovery-controls p { color: var(--muted); margin: .55rem 0; }
+.recovery-controls .secondary-button { margin: 0 .35rem .4rem 0; }
+.recovery-notice {
+  display: grid;
+  gap: .2rem;
+  padding: .6rem .75rem;
+  margin-block: .45rem;
+  font-size: .86rem;
+  font-variant-numeric: tabular-nums;
+  background: var(--bg);
+  border-inline-start: .2rem solid var(--focus-ink);
+  border-radius: .45rem;
+  overflow-wrap: anywhere;
+}
+.recovery-notice[data-status="failed"] { border-color: var(--accent); }
+.preview-events .recovery-notice { font-weight: 400; }

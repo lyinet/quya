@@ -25,7 +25,7 @@ use crate::{
     domain::{JobStatus, NewVersion},
     drafts::Genes,
     project_budget::{self, ProjectBudgetError},
-    providers::{MOCK_MUSIC_COST, MOCK_MUSIC_MODEL, PreviewPlan},
+    providers::{MOCK_MUSIC_COST, MOCK_MUSIC_MODEL, MockScenario, PreviewPlan, PreviewRecovery},
     repository::{Channels, Workspace},
 };
 
@@ -77,6 +77,23 @@ pub struct SubmitGeneration {
     /// Fail this first simulated preview once. Retries always run normally.
     #[serde(default)]
     simulate_failure: bool,
+    /// A local fault scenario for this submission only. Never inherited on replay.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = MockScenario, required = false)]
+    simulate_recovery: Option<MockScenario>,
+}
+
+impl SubmitGeneration {
+    fn scenario(&self) -> Result<Option<MockScenario>, GenerationError> {
+        if self.retry_of.is_some() {
+            return Ok(None);
+        }
+        match (self.simulate_failure, self.simulate_recovery) {
+            (true, Some(_)) => Err(GenerationError::Invalid),
+            (true, None) => Ok(Some(MockScenario::Reject)),
+            (false, scenario) => Ok(scenario),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, ToSchema)]
@@ -175,6 +192,9 @@ pub struct Generation {
     pub status: JobStatus,
     pub revision: i32,
     pub attempts: i32,
+    #[sqlx(json(nullable))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<PreviewRecovery>,
     pub cost_credits: i64,
     pub error_code: Option<String>,
     pub version_id: Option<Uuid>,
@@ -204,6 +224,9 @@ pub struct GenerationHistory {
     pub status: JobStatus,
     pub revision: i32,
     pub attempts: i32,
+    #[sqlx(json(nullable))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<PreviewRecovery>,
     pub cost_credits: i64,
     pub error_code: Option<String>,
     pub version_id: Option<Uuid>,
@@ -280,6 +303,7 @@ const FAILED_PREVIEWS: &str = "SELECT j.id, j.created_at, NOT EXISTS (
 
 const DETAIL: &str =
     "SELECT j.id, j.status, j.source_revision AS revision, j.attempts, j.cost_credits,
+            preview_recovery(j.id) AS recovery,
             j.error_code, v.id AS version_id, v.version_number, v.audio_url,
             COALESCE(j.params->>'provider', 'mock') = 'mock' AS mock,
             j.params->>'mock_reason' AS mock_reason,
@@ -383,14 +407,18 @@ pub(crate) async fn bump_queue_version(conn: &mut PgConnection) -> sqlx::Result<
 
 // Batch retries and replays keep the frozen profile, including the legacy default.
 // Never copy a one-shot failure instruction to a new attempt.
-fn prepare_preview(params: &mut Value, simulate_failure: bool) {
+fn prepare_preview(params: &mut Value, scenario: Option<MockScenario>) {
     if params["provider_profile"].is_null() {
         params["provider_profile"] = json!(ProviderProfile::default());
     }
-    if simulate_failure {
-        params["simulate_failure"] = json!(true);
-    } else if let Some(snapshot) = params.as_object_mut() {
+    if let Some(snapshot) = params.as_object_mut() {
         snapshot.remove("simulate_failure");
+        snapshot.remove("simulate_recovery");
+    }
+    match scenario {
+        Some(MockScenario::Reject) => params["simulate_failure"] = json!(true),
+        Some(other) => params["simulate_recovery"] = json!(other),
+        None => {}
     }
 }
 
@@ -406,6 +434,7 @@ impl Workspace {
     pub async fn generation_history(&self, song_id: Uuid) -> sqlx::Result<Vec<GenerationHistory>> {
         sqlx::query_as(
             "SELECT j.id, j.status, j.source_revision AS revision, j.attempts,
+                    preview_recovery(j.id) AS recovery,
                     j.cost_credits, j.error_code, v.id AS version_id,
                     v.version_number, v.audio_url,
                     COALESCE(j.params->>'provider', 'mock') = 'mock' AS mock,
@@ -436,6 +465,7 @@ impl Workspace {
         if input.revision < 1 {
             return Err(GenerationError::Invalid);
         }
+        let scenario = input.scenario()?;
         let mut tx = self.db.begin().await?;
         // All submissions take the queue lock before the lyrics lock. A batch
         // may insert a referencing job for this draft in the same transaction.
@@ -498,7 +528,7 @@ impl Workspace {
                         source.song_id,
                         source.project_id,
                         source.preview_params(profile, copy, name),
-                        input.simulate_failure && input.retry_of.is_none(),
+                        scenario,
                     )
                     .await?;
                 bump_queue_version(&mut tx).await?;
@@ -682,7 +712,7 @@ impl Workspace {
             source.song_id,
             source.project_id,
             source.params,
-            false,
+            None,
         )
         .await
     }
@@ -945,7 +975,7 @@ impl Workspace {
                         source.song_id,
                         source.project_id,
                         source.params,
-                        false,
+                        None,
                     )
                     .await?;
                 bump_queue_version(&mut tx).await?;
@@ -971,9 +1001,9 @@ impl Workspace {
         song_id: Uuid,
         project_id: Uuid,
         mut params: Value,
-        simulate_failure: bool,
+        scenario: Option<MockScenario>,
     ) -> Result<Uuid, GenerationError> {
-        prepare_preview(&mut params, simulate_failure);
+        prepare_preview(&mut params, scenario);
         // Rank enabled music channels, but never contact them in mock mode.
         let route = Channels::music_route(conn).await?;
         let channel = route.as_ref().map(|(r, _)| r.channel_id);
@@ -1049,6 +1079,9 @@ impl Workspace {
                 .as_object_mut()
                 .and_then(|p| p.remove("sections"))
                 .ok_or_else(|| sqlx::Error::Protocol("missing generation snapshot".into()))?;
+            if let Some(snapshot) = params.as_object_mut() {
+                snapshot.remove("simulate_recovery");
+            }
             let version = self
                 .insert_version(
                     conn,
@@ -1163,15 +1196,18 @@ mod tests {
     #[test]
     fn replay_keeps_the_profile_but_drops_one_shot_failure() {
         let mut params = json!({"provider_profile": "high_quality", "provider_profile_copy": 2, "provider_profile_name": "Night"});
-        prepare_preview(&mut params, true);
+        prepare_preview(&mut params, Some(MockScenario::Reject));
         assert_eq!(params["simulate_failure"], true);
-        prepare_preview(&mut params, false);
+        prepare_preview(&mut params, Some(MockScenario::Failover));
+        assert_eq!(params["simulate_recovery"], "failover");
+        assert!(params.get("simulate_failure").is_none());
+        prepare_preview(&mut params, None);
         assert_eq!(
             params,
             json!({"provider_profile": "high_quality", "provider_profile_copy": 2, "provider_profile_name": "Night"})
         );
         let mut legacy = json!({});
-        prepare_preview(&mut legacy, false);
+        prepare_preview(&mut legacy, None);
         assert_eq!(legacy["provider_profile"], "balanced");
         assert_eq!(ProviderProfile::from(None), ProviderProfile::Balanced);
         assert_eq!(

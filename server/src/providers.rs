@@ -8,10 +8,13 @@ use crate::domain::Inspiration;
 
 mod contract;
 mod health;
+mod recovery;
 pub use contract::*;
 pub use health::{
     HealthSimulation, ModelCapability, ProviderConnection, ProviderHealth, ProviderModel,
 };
+pub(crate) use recovery::LocalMusicProvider;
+pub use recovery::{MockRoute, MockScenario, PreviewRecovery};
 
 pub trait LlmProvider: Sync {
     fn generate_text(&self, prompt: &str) -> impl Future<Output = ProviderResult<String>> + Send;
@@ -140,12 +143,13 @@ impl LlmProvider for MockProvider {
 pub(crate) fn preview_request(
     id: uuid::Uuid,
     snapshot: &str,
-) -> Result<MusicRequest, ProviderError> {
+) -> Result<(MusicRequest, Option<MockScenario>), ProviderError> {
     #[derive(serde::Deserialize)]
     struct Snapshot {
         provider: String,
         #[serde(default)]
         simulate_failure: bool,
+        simulate_recovery: Option<MockScenario>,
         source_revision: i32,
         direction: crate::producers::Direction,
         sections: Vec<crate::drafts::LyricSection>,
@@ -167,7 +171,7 @@ pub(crate) fn preview_request(
     if data.simulate_failure {
         return Err(ProviderError::SimulatedFailure);
     }
-    Ok(MusicRequest {
+    let request = MusicRequest {
         idempotency_key: id.to_string(),
         revision: data.source_revision,
         model: MOCK_MUSIC_MODEL.into(),
@@ -176,10 +180,13 @@ pub(crate) fn preview_request(
             "sections": data.sections,
         })
         .to_string(),
-    })
+    };
+    Ok((request, data.simulate_recovery))
 }
 
 impl MusicProvider for MockProvider {
+    const LOCAL_FAILOVER: bool = true;
+
     async fn generate_music(&self, prompt: &str) -> ProviderResult<Media> {
         Ok(Generated {
             output: Media {
@@ -250,7 +257,8 @@ mod tests {
                 "instruments":["synth"],"vocals":"soft","perspective":"first"},
             "sections":[{"kind":"verse","text":"Sample"},{"kind":"chorus","text":"测试"}]
         });
-        let request = preview_request(id, &snapshot.to_string()).unwrap();
+        let (request, scenario) = preview_request(id, &snapshot.to_string()).unwrap();
+        assert_eq!(scenario, None);
         assert_eq!(request.idempotency_key, id.to_string());
         assert_eq!(request.revision, 2);
         assert_eq!(request.model, MOCK_MUSIC_MODEL);
@@ -266,7 +274,7 @@ mod tests {
         assert!(!ProviderError::SimulatedFailure.retryable());
         snapshot["simulate_failure"] = json!(false);
         assert_eq!(
-            preview_request(id, &snapshot.to_string()).unwrap().prompt,
+            preview_request(id, &snapshot.to_string()).unwrap().0.prompt,
             request.prompt
         );
         for (key, value) in [

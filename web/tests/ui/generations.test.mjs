@@ -8050,3 +8050,106 @@ test('preview stages reject a mismatched terminal, support read-only retry and a
   assert.equal(container.findAll('ARTICLE').length, 0)
   assert.deepEqual(state.posts, [])
 })
+
+function mockDecision(provider, next_provider = null, backoff_seconds = 0, retryable = next_provider ? true : null) {
+  return { provider, next_provider, retryable, backoff_seconds, max_attempts: 3 }
+}
+
+test('automatic recovery from the saved editor shows each failover and one final version in three languages', async t => {
+  const { render, click, state, language, container, button } = setup(t, [], { tree: true })
+  state.nodes = []
+  state.respond = () => {
+    state.rows = [job('recovery', 'queued')]
+    return state.rows[0]
+  }
+  await render()
+  assert.equal(button('Simulate failover').getAttribute('type'), 'button')
+  await language('zh')
+  assert.ok(button('模拟自动重试'))
+  await language('zh-TW')
+  assert.ok(button('模擬連續故障'))
+  await language('en')
+  await click('Simulate failover')
+  assert.deepEqual(state.posts, [[base, {
+    draft_id: 'draft', revision: 2, provider_profile: 'balanced', simulate_recovery: 'failover',
+  }]])
+  const stream = state.streams.at(-1)
+  const send = (status, attempts, recovery, error_code = null, stage) =>
+    act(async () => stream.send({ job_id: 'recovery', attempts, status, recovery, error_code, stage }))
+  await send('running', 1, mockDecision('mock_a'))
+  await send('queued', 1, mockDecision('mock_a', 'mock_b', 1), 'provider_unavailable')
+  assert.match(container.textContent, /Provider failoverMock A → Mock BAttempt 1\/3 · Backoff 1 s/)
+  await send('running', 2, mockDecision('mock_b'))
+  await send('running', 2, undefined, null, 'rendering')
+  await send('queued', 1, mockDecision('mock_a', 'mock_b', 1), 'provider_unavailable')
+  assert.match(container.textContent, /Using backup providerMock BAttempt 2\/3/)
+  assert.doesNotMatch(container.textContent, /Backoff 1 s/)
+  await language('zh')
+  await send('queued', 2, mockDecision('mock_b', 'mock_c', 2), 'provider_rate_limited')
+  assert.match(container.textContent, /供应商故障转移模拟 B → 模拟 C尝试 2\/3 · 退避 2 秒/)
+  await language('zh-Hant')
+  assert.match(container.textContent, /供應商故障轉移模擬 B → 模擬 C嘗試 2\/3 · 退避 2 秒/)
+  const finalRecovery = mockDecision('mock_c')
+  await send('running', 3, finalRecovery)
+  state.rows = [{ ...job('recovery', 'succeeded'), attempts: 3, version_number: 7, version_id: 'v7',
+    queue_version: 6, cost_credits: 5, recovery: finalRecovery }]
+  await send('succeeded', 3, finalRecovery)
+  assert.match(container.textContent, /已復原並產生成功模擬 C嘗試 3\/3/)
+  await language('en')
+  assert.match(container.textContent, /Recovered successfullyMock CAttempt 3\/3.*V7 saved/)
+  assert.equal(state.posts.length, 1)
+  assert.notEqual(button('Save draft').getAttribute('disabled'), null)
+})
+
+test('automatic recovery history distinguishes backoff, exhaustion and permanent errors without resubmitting', async t => {
+  const terminal = mockDecision('mock_c', null, 0, true)
+  const done = { ...job('done', 'failed'), attempts: 3, error_code: 'provider_timeout', recovery: terminal }
+  const permanent = { ...job('reject', 'failed'), error_code: 'invalid_input',
+    recovery: mockDecision('mock_a', null, 0, false) }
+  const { state, render, container, click, language } = setup(t, [done, permanent], { noPreview: true })
+  await render()
+  assert.match(container.textContent, /Automatic retries exhaustedMock CAttempt 3\/3/)
+  assert.match(container.textContent, /No automatic retry for this errorMock AAttempt 1\/3/)
+  await click('Show progress events')
+  const stream = state.streams.at(-1)
+  await act(async () => {
+    let sequence = 0
+    const emit = (status, attempts, recovery, error_code) =>
+      stream.send({ job_id: 'done', sequence: ++sequence, status, attempts, recovery, error_code })
+    emit('queued', 0)
+    emit('running', 1, mockDecision('mock_a'))
+    emit('queued', 1, mockDecision('mock_a', 'mock_b', 1), 'provider_unavailable')
+    emit('running', 2, mockDecision('mock_b'))
+    emit('queued', 2, mockDecision('mock_b', 'mock_c', 2), 'provider_rate_limited')
+    emit('running', 3, mockDecision('mock_c'))
+    emit('failed', 3, terminal, 'provider_timeout')
+  })
+  const audit = () => container.findAll('ARTICLE')[0].findAll('OL')[0].textContent
+  assert.match(audit(), /Mock A → Mock B.*Backoff 1 s.*Mock B → Mock C.*Backoff 2 s.*Automatic retries exhausted/)
+  await language('zh-TW')
+  assert.match(audit(), /模擬 A → 模擬 B.*已用盡自動重試次數.*供應商回應逾時/)
+  assert.equal(state.streams.length, 1)
+  assert.deepEqual(state.posts, [])
+})
+
+test('automatic recovery displays a same-provider retry and respects dirty draft protection', async t => {
+  const { render, click, state, container } = setup(t, [], { noPreview: true })
+  state.respond = () => {
+    state.rows = [job('retry', 'queued')]
+    return state.rows[0]
+  }
+  await render()
+  await click('Simulate a retry')
+  assert.equal(state.posts[0][1].simulate_recovery, 'retry_once')
+  await act(async () => state.streams.at(-1).send({
+    job_id: 'retry', status: 'queued', attempts: 1, error_code: 'provider_pending',
+    recovery: mockDecision('mock_a', 'mock_a', 1),
+  }))
+  assert.match(container.textContent, /Automatic retryMock AAttempt 1\/3 · Backoff 1 s/)
+  assert.doesNotMatch(container.textContent, /Mock A →/)
+  const dirty = setup(t, [], { noPreview: true, dirty: true })
+  await dirty.render()
+  for (const label of ['Simulate a retry', 'Simulate failover', 'Simulate repeated outages']) {
+    assert.notEqual(dirty.button(label).getAttribute('disabled'), null)
+  }
+})

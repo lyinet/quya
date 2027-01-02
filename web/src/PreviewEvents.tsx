@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useId, useState } from 'react'
 import { generationHistoryCopy, generationHistoryStatus, readPreviewEvents } from './generations'
 import type { Generation, GenerationHistoryLanguage, Progress } from './generations'
 import type { RequestApi } from './WorkspaceApi'
+import { RecoveryNotice } from './PreviewRecovery'
 
 type Props = { api: RequestApi, job: Generation, lang: GenerationHistoryLanguage }
 
@@ -60,6 +61,7 @@ function EventList({ api, job, lang }: Props) {
           {event.attempts > 0 && copy.attempt.replace('{number}', String(event.attempts)) + ' · '}
           {event.stage ? copy[event.stage] : event.status === 'queued' && event.attempts > 0
             ? copy.waitingRetry : generationHistoryStatus(event.status, lang)}
+          {!event.stage && <RecoveryNotice event={event} lang={lang} showReason />}
         </li>
       ))}
     </ol>

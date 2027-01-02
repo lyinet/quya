@@ -6,6 +6,7 @@ pub mod domain;
 pub mod drafts;
 pub mod generations;
 pub mod jobs;
+pub mod lyric_analysis;
 pub mod producers;
 pub mod project_budget;
 pub mod project_comparison;

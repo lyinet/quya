@@ -1,0 +1,22 @@
+{
+  "sections": ["方格微光！\r\n\r\n紙船過江。\n石格微光", "", "Orbit LIGHT...\nCopper night!\nORBIT light?\nBlue"],
+  "report": {
+    "lines": [
+      { "section": 1, "line": 1, "characters": 4, "syllables": 4, "ending": "光", "rhyme": "ang", "group": 1 },
+      { "section": 1, "line": 3, "characters": 4, "syllables": 4, "ending": "江", "rhyme": "ang", "group": 1 },
+      { "section": 1, "line": 4, "characters": 4, "syllables": 4, "ending": "光", "rhyme": "ang", "group": 1 },
+      { "section": 3, "line": 1, "characters": 10, "syllables": 3, "ending": "LIGHT", "rhyme": "ight", "group": 2 },
+      { "section": 3, "line": 2, "characters": 11, "syllables": 3, "ending": "night", "rhyme": "ight", "group": 2 },
+      { "section": 3, "line": 3, "characters": 10, "syllables": 3, "ending": "light", "rhyme": "ight", "group": 2 },
+      { "section": 3, "line": 4, "characters": 4, "syllables": 1, "ending": "Blue", "rhyme": "oo", "group": null }
+    ],
+    "typical_syllables": 3,
+    "regularity": 80,
+    "suggestions": [
+      { "kind": "near_repeat", "line_index": 2, "reference_index": 0 },
+      { "kind": "repeat", "line_index": 5, "reference_index": 3 },
+      { "kind": "extend", "line_index": 6, "reference_index": null },
+      { "kind": "unpaired", "line_index": 6, "reference_index": null }
+    ]
+  }
+}

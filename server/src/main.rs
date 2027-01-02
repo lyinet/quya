@@ -591,6 +591,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lyric_analysis_requires_a_session_before_reading_the_snapshot() {
+        let request = Request::post("/api/drafts/analyze")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"sections":["quartz"]}"#))
+            .unwrap();
+        let response = app().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
     async fn health_returns_ok_and_version() {
         let response = get_json("/api/health").await;
         assert_eq!(

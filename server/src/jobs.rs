@@ -14,13 +14,14 @@ use crate::{
         ProviderProfile, audio_url, bump_queue_version, lock_queue, next_queue_priority,
     },
     providers::{
-        Generated, ImageProvider, LlmProvider, Media, MusicAdapter, MusicProvider, ProviderError,
-        preview_request,
+        Generated, ImageProvider, LlmProvider, Media, MockRoute, MusicAdapter, MusicProvider,
+        PreviewRecovery, ProviderError, preview_request,
     },
     repository::Workspace,
 };
 
 mod preview;
+mod recovery;
 
 const MAX_ATTEMPTS: i32 = 3;
 const LEASE_SECONDS: i32 = 60;
@@ -77,6 +78,8 @@ struct QueueJob {
     provider_profile: ProviderProfile,
     status: JobStatus,
     attempts: i32,
+    #[sqlx(json(nullable))]
+    recovery: Option<PreviewRecovery>,
     cost_credits: i64,
     #[sqlx(skip)]
     result: Option<Value>,
@@ -103,6 +106,11 @@ impl QueueJob {
             (Queued, Action::Claim) if self.attempts < MAX_ATTEMPTS => {
                 self.status = Running;
                 self.attempts += 1;
+                if let Some(previous) = self.recovery {
+                    self.recovery = Some(PreviewRecovery::active(
+                        previous.next_provider.unwrap_or(previous.provider),
+                    ));
+                }
                 self.error_code = None;
                 self.result = None;
                 Some(LEASE_SECONDS)
@@ -130,13 +138,17 @@ impl QueueJob {
     fn fail(&mut self, reason: Failure) -> i32 {
         self.error_code = Some(reason.code().into());
         self.result = None;
-        if reason.retryable() && self.attempts < MAX_ATTEMPTS {
+        let delay = if reason.retryable() && self.attempts < MAX_ATTEMPTS {
             self.status = JobStatus::Queued;
             1 << (self.attempts - 1).max(0)
         } else {
             self.status = JobStatus::Failed;
             0
+        };
+        if let Some(decision) = &mut self.recovery {
+            decision.record_failure(&reason, delay);
         }
+        delay
     }
 
     async fn persist(&mut self, conn: &mut PgConnection, action: Action) -> sqlx::Result<bool> {
@@ -187,8 +199,13 @@ impl QueueJob {
         .await?;
         if saved.rows_affected() == 0 {
             tracing::debug!(job_id = %self.id, attempts, "任务已删除或租约已失效，丢弃迟到的结果");
-        } else if status == JobStatus::Queued || self.status == JobStatus::Queued || newly_failed {
-            bump_queue_version(conn).await?;
+        } else {
+            if let Some(decision) = self.recovery {
+                self.audit_recovery(conn, decision).await?;
+            }
+            if status == JobStatus::Queued || self.status == JobStatus::Queued || newly_failed {
+                bump_queue_version(conn).await?;
+            }
         }
         Ok(saved.rows_affected() == 1)
     }
@@ -350,6 +367,7 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
         // metadata outside serde_json::Value's range and must not stall polling.
         let job = sqlx::query_as::<_, QueueJob>(
             "SELECT id, user_id, freeze_id, kind, status, attempts, cost_credits,
+                    preview_recovery(id) AS recovery,
                     params->>'provider_profile' AS provider_profile,
                     CASE WHEN freeze_id IS NOT NULL THEN params::text
                          WHEN NOT params ? 'prompt' THEN ''
@@ -372,6 +390,7 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
             tx.commit().await?;
             return Ok(false);
         };
+        job.configure_recovery::<P>();
         let action = match job.status {
             JobStatus::Running => Action::Fail(Failure::LeaseExpired),
             _ => Action::Claim,
@@ -419,6 +438,7 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
 
 #[cfg(test)]
 mod tests {
+    mod failover;
     use super::*;
     use crate::{domain::JobStatus::*, providers::MockProvider};
     use sqlx::postgres::PgConnectOptions;
@@ -450,6 +470,7 @@ mod tests {
             prompt: Some("雨巷".into()),
             provider_profile: ProviderProfile::default(),
             attempts: 0,
+            recovery: None,
             cost_credits: 0,
             result: None,
             error_code: None,

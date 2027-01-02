@@ -54,17 +54,26 @@ pub(super) async fn run(
     if !step.is_zero() {
         sleep(step).await;
     }
-    let request = match preview_request(job.id, job.prompt.as_deref().unwrap_or_default()) {
-        Ok(request) => request,
-        Err(error) => return Ok(Some(Action::Fail(Failure::Provider(error)))),
-    };
+    let (request, scenario) =
+        match preview_request(job.id, job.prompt.as_deref().unwrap_or_default()) {
+            Ok(request) => request,
+            Err(error) => return Ok(Some(Action::Fail(Failure::Provider(error)))),
+        };
     if !progress.record(job, Rendering).await? {
         return Ok(None);
     }
-    let media = match MusicAdapter(provider)
-        .generate(&request, job.attempts > 1)
-        .await
-    {
+    let retry = job.attempts > 1;
+    let rendered = if let Some(decision) = job.recovery {
+        let local = crate::providers::LocalMusicProvider {
+            route: decision.provider,
+            scenario,
+            attempt: job.attempts,
+        };
+        MusicAdapter(&local).generate(&request, retry).await
+    } else {
+        MusicAdapter(provider).generate(&request, retry).await
+    };
+    let media = match rendered {
         Ok(media) => media,
         Err(error) => return Ok(Some(Action::Fail(Failure::Provider(error)))),
     };

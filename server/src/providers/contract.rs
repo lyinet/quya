@@ -123,6 +123,10 @@ pub enum MusicStatus {
 }
 
 pub trait MusicProvider: Sync {
+    /// Only stateless local simulators may switch routes. Stateful adapters
+    /// must reconcile with the original provider and idempotency key.
+    const LOCAL_FAILOVER: bool = false;
+
     fn generate_music(&self, prompt: &str) -> impl Future<Output = ProviderResult<Media>> + Send;
 
     /// Stateless generators finish inline. Stateful providers override both

@@ -14,11 +14,45 @@ export const generationStatuses = ['queued', 'running', 'succeeded', 'failed', '
 
 const previewStages = ['preparing', 'rendering', 'saving'] as const
 
+const mockRoutes = ['mock_a', 'mock_b', 'mock_c'] as const
+type MockRoute = typeof mockRoutes[number]
+export const recoveryScenarios = ['retry_once', 'failover', 'exhaust'] as const
+export type RecoveryScenario = typeof recoveryScenarios[number]
+
+interface Recovery {
+  provider: MockRoute
+  next_provider: MockRoute | null
+  retryable: boolean | null
+  backoff_seconds: number
+  max_attempts: number
+}
+
 export type Progress = {
   stage?: typeof previewStages[number]
+  recovery?: Recovery
   status: typeof generationStatuses[number]
   attempts: number
   error_code: string | null
+}
+
+// Treat recovery metadata as optional on older servers. Only project public
+// fields from a coherent decision, never arbitrary labels from an SSE frame.
+export function previewRecovery(event: Progress): Recovery | undefined {
+  if (!event.recovery || event.status === 'cancelled') return
+  const { provider, next_provider, retryable, backoff_seconds, max_attempts } = event.recovery
+  const current = mockRoutes.indexOf(provider)
+  if (current < 0 || !Number.isSafeInteger(max_attempts) || max_attempts < 1 ||
+      !Number.isSafeInteger(event.attempts) || event.attempts < 1 || event.attempts > max_attempts) return
+  if (event.status === 'queued') {
+    if (retryable !== true || !next_provider || event.attempts >= max_attempts ||
+        !Number.isSafeInteger(backoff_seconds) || backoff_seconds < 1 ||
+        !mockRoutes.includes(next_provider) ||
+        (next_provider !== provider && mockRoutes.indexOf(next_provider) !== current + 1)) return
+  } else {
+    if (next_provider !== null || backoff_seconds !== 0) return
+    if (event.status === 'failed' ? typeof retryable !== 'boolean' : retryable !== null) return
+  }
+  return { provider, next_provider, retryable, backoff_seconds, max_attempts }
 }
 
 export interface Generation extends Progress {
@@ -862,11 +896,25 @@ export function applyProgress(current: Generation, event: Progress | Generation)
     if (event.id !== current.id || event.revision !== current.revision ||
       event.queue_version < current.queue_version || (event.status === 'succeeded' && !savedVersion(event))) return current
     const snapshot = withKnownProfile(event, current)
-    return keep ? { ...snapshot, stage: current.stage } : snapshot
+    // Older history responses can omit the route confirmed by SSE. Keep it
+    // only for the same attempt and decision while accepting new queue data.
+    const confirmed = same && current.mock && snapshot.mock && snapshot.recovery === undefined &&
+      current.error_code === snapshot.error_code && previewRecovery(current)
+    if (!keep && !confirmed) return snapshot
+    return {
+      ...snapshot,
+      ...(keep && { stage: current.stage }),
+      ...(confirmed && { recovery: confirmed }),
+    }
   }
-  if (same && (!stage || keep)) return current
+  const recovery = previewRecovery(event)
+  if (same && (!stage || keep)) {
+    return recovery && !current.recovery ? { ...current, recovery } : current
+  }
   const { status, attempts, error_code } = event
   const next = { ...current, status, attempts, error_code, queue_position: null, estimated_wait_seconds: null }
+  if (recovery) next.recovery = recovery
+  else if (!same) delete next.recovery
   if (stage) next.stage = stage
   else delete next.stage
   return next
@@ -1010,7 +1058,7 @@ export function previewNotice(job?: Pick<Generation, 'mock' | 'mock_reason' | 'e
 }
 
 export function generationPayload(
-  draft: Pick<Draft, 'id' | 'revision'>, previous?: Generation, simulateFailure = false,
+  draft: Pick<Draft, 'id' | 'revision'>, previous?: Generation, simulation: boolean | RecoveryScenario = false,
   profile: ProviderProfile | ProfileSelection = 'balanced',
 ) {
   const retry = previous?.status === 'failed' || previous?.status === 'cancelled'
@@ -1021,7 +1069,9 @@ export function generationPayload(
     revision: draft.revision,
     provider_profile: providerProfile(selected.provider_profile),
     ...(validCopyNumber(number) ? { provider_profile_copy: number } : {}),
-    ...(!previous && simulateFailure ? { simulate_failure: true } : {}),
+    ...(!previous && simulation === true ? { simulate_failure: true } : {}),
+    ...(!previous && typeof simulation === 'string' && recoveryScenarios.includes(simulation)
+      ? { simulate_recovery: simulation } : {}),
     ...(retry ? { retry_of: previous.id } : {}),
   }
 }
@@ -1059,6 +1109,8 @@ async function readEvents(
         }
         const stage = previewStep(data)
         if (stage) event.stage = stage
+        const recovery = previewRecovery(data)
+        if (recovery) event.recovery = recovery
         receive(event, data.sequence)
         if (!isActive(event)) return event
       }

@@ -1155,23 +1155,23 @@ The **Simulated provider** runs locally without a provider key. Save the draft, 
 
 **模擬供應商**在本機執行，無需供應商金鑰。儲存草稿後點選「生成試聽」，任務進入現有佇列，從「排隊中」進入「生成中」。完成後，版本清單會顯示新的子版本，可試聽一秒測試音，扣除 5 點積分。佇列暫停時，任務會等到恢復調度後再開始。如播放失敗，點選「重新載入音訊」可再次讀取已儲存的試聽，不會重複扣費。
 
-To test recovery, choose **Simulate one failure** on a saved revision with no prior job. The failed job returns the 5 reserved credits and creates no version. Choose **Retry generation** for this job or **Retry all my failed jobs** for eligible failures across all songs. Each retry reserves 5 credits and runs normally.
+To test manual recovery, choose **Simulate one failure** on a saved revision with no prior job. The failed job returns the 5 reserved credits and creates no version. Choose **Retry generation** for this job or **Retry all my failed jobs** for eligible failures across all songs. Each manual retry creates a new job and reserves 5 credits. [Automatic retries](#s96) share the original hold.
 
-要验证失败恢复，在尚未提交过任务的已保存修订上点击「模拟失败一次」。任务失败后退回冻结的 5 积分，不创建版本。点击「重试生成」单独重试，或点击「重试我的全部失败任务」批量重试账号下所有歌曲中符合条件的失败任务。每次重试重新冻结 5 积分，按正常流程生成。
+要验证失败恢复，在尚未提交过任务的已保存修订上点击「模拟失败一次」。任务失败后退回冻结的 5 积分，不创建版本。点击「重试生成」单独重试，或点击「重试我的全部失败任务」批量重试账号下所有歌曲中符合条件的失败任务。每次手动重试会新建任务并重新冻结 5 积分。[自动重试](#s96)共用原预留。
 
-要驗證失敗恢復，在尚未提交過任務的已儲存修訂上點選「模擬失敗一次」。任務失敗後退回凍結的 5 點積分，不建立版本。點選「重試生成」單獨重試，或點選「重試我的全部失敗任務」批次重試帳號下所有歌曲中符合條件的失敗任務。每次重試重新凍結 5 點積分，按正常流程生成。
+要驗證失敗恢復，在尚未提交過任務的已儲存修訂上點選「模擬失敗一次」。任務失敗後退回凍結的 5 點積分，不建立版本。點選「重試生成」單獨重試，或點選「重試我的全部失敗任務」批次重試帳號下所有歌曲中符合條件的失敗任務。每次手動重試會建立新任務並重新凍結 5 點積分。[自動重試](#s96)共用原預留。
 
-The local server and its database run the existing worker. The preview path always uses `MockProvider`, even with a configured channel. English is the default. The queue language menu also offers Simplified and Traditional Chinese. To see each stage, pause your queue before submitting and then resume it. After the claim commits, the interactive worker waits outside the queue lock for the [selected profile](#s35) duration. The UI follows job events and song history. Only a committed success with a version number triggers a version list refresh. Changing the queue language or resume time leaves the draft unchanged. If history confirms success before a running receipt arrives at the same queue version, the panel keeps the saved result.
+The local server and its database run the existing worker. Previews use local simulated providers even with a configured channel. English is the default. The queue language menu also offers Simplified and Traditional Chinese. To see each stage, pause your queue before submitting and then resume it. After the claim commits, the interactive worker waits outside the queue lock for the [selected profile](#s35) duration. The UI follows job events and song history. Only a committed success with a version number triggers a version list refresh. Changing the queue language or resume time leaves the draft unchanged. If history confirms success before a running receipt arrives at the same queue version, the panel keeps the saved result.
 
-本地服务端通过现有数据库队列和 worker 执行任务。即使配置了渠道，试听也始终走 `MockProvider`。界面默认英文，队列语言菜单可切换简体和繁体中文。可先暂停队列，提交后再恢复，以观察各阶段。交互服务的 worker 提交领取事务后在队列锁外按[所选档位](#s35)等待。界面根据任务事件和歌曲历史显示进度，只有已提交且带版本号的成功结果才触发版本列表刷新。 切换队列语言或设置恢复时间不会修改草稿。若历史已确认成功，同一队列版本下迟到的「生成中」回执不会覆盖已保存的结果。
+本地服务端通过现有数据库队列和 worker 执行任务。即使配置了渠道，试听也只使用本地模拟供应商。界面默认英文，队列语言菜单可切换简体和繁体中文。可先暂停队列，提交后再恢复，以观察各阶段。交互服务的 worker 提交领取事务后在队列锁外按[所选档位](#s35)等待。界面根据任务事件和歌曲历史显示进度，只有已提交且带版本号的成功结果才触发版本列表刷新。 切换队列语言或设置恢复时间不会修改草稿。若历史已确认成功，同一队列版本下迟到的「生成中」回执不会覆盖已保存的结果。
 
-本機伺服器透過現有資料庫佇列和 worker 執行任務。即使設定了渠道，試聽也一律使用 `MockProvider`。介面預設英文，佇列語言選單可切換簡體和繁體中文。可先暫停佇列，提交後再恢復，以觀察各階段。互動服務的 worker 提交領取交易後在佇列鎖外按[所選檔位](#s35)等待。介面根據任務事件和歌曲歷史顯示進度，只有已提交且帶版本號的成功結果才觸發版本清單重新整理。 切換佇列語言或設定恢復時間不會修改草稿。若歷史已確認成功，同一佇列版本下遲到的「生成中」回執不會覆蓋已儲存的結果。
+本機伺服器透過現有資料庫佇列和 worker 執行任務。即使設定了渠道，試聽也只使用本機模擬供應商。介面預設英文，佇列語言選單可切換簡體和繁體中文。可先暫停佇列，提交後再恢復，以觀察各階段。互動服務的 worker 提交領取交易後在佇列鎖外按[所選檔位](#s35)等待。介面根據任務事件和歌曲歷史顯示進度，只有已提交且帶版本號的成功結果才觸發版本清單重新整理。 切換佇列語言或設定恢復時間不會修改草稿。若歷史已確認成功，同一佇列版本下遲到的「生成中」回執不會覆蓋已儲存的結果。
 
-`POST /api/generations` accepts the optional boolean `simulate_failure` on a first submission. Its default is false. The worker reports `simulated_failure` through the normal failure and refund transaction. Retries and replays drop the flag. `POST /api/generations/queue/retry-failed` uses the confirmed `queue_version`. The panel follows a replacement only after history confirms the receipt’s job IDs and revision. Terminal details must match the event’s job, status and attempt, the current revision and the latest known queue version or a newer one. If a submit or replay receipt arrives late, the panel reads that job once without repeating the POST. Active previews keep polling even when the waiting count is zero. No migration is required.
+`POST /api/generations` accepts the optional boolean `simulate_failure` on a first submission. Its default is false. The worker reports `simulated_failure` through the normal failure and refund transaction. Retries and replays drop the flag. `POST /api/generations/queue/retry-failed` uses the confirmed `queue_version`. The panel follows a replacement only after history confirms the receipt’s job IDs and revision. Terminal details must match the event’s job, status and attempt, the current revision and the latest known queue version or a newer one. If a submit or replay receipt arrives late, the panel reads that job once without repeating the POST. Active previews keep polling even when the waiting count is zero. S32 itself added no migration. The current worker requires [0031](#s96).
 
-首次调用 `POST /api/generations` 可传入布尔值 `simulate_failure`，默认为假。worker 通过原有失败与退款事务记录 `simulated_failure`，重试和复刻均移除该标记。`POST /api/generations/queue/retry-failed` 使用已确认的 `queue_version`。歌曲历史核对回执中的新旧任务 ID 和修订号后，面板才跟踪新任务。终态详情必须与事件的任务、状态、尝试次数及当前修订一致，且队列版本不得低于已知最新版本。若提交或复刻回执迟到，面板只补读一次该任务，不重复提交。即使排队数为零，仍在生成的试听也会继续轮询。无需数据库迁移。
+首次调用 `POST /api/generations` 可传入布尔值 `simulate_failure`，默认为假。worker 通过原有失败与退款事务记录 `simulated_failure`，重试和复刻均移除该标记。`POST /api/generations/queue/retry-failed` 使用已确认的 `queue_version`。歌曲历史核对回执中的新旧任务 ID 和修订号后，面板才跟踪新任务。终态详情必须与事件的任务、状态、尝试次数及当前修订一致，且队列版本不得低于已知最新版本。若提交或复刻回执迟到，面板只补读一次该任务，不重复提交。即使排队数为零，仍在生成的试听也会继续轮询。S32 本身没有新增迁移。当前 worker 需要迁移 [0031](#s96)。
 
-首次呼叫 `POST /api/generations` 可傳入布林值 `simulate_failure`，預設為假。worker 透過原有失敗與退款交易記錄 `simulated_failure`，重試和復刻均移除該標記。`POST /api/generations/queue/retry-failed` 使用已確認的 `queue_version`。歌曲歷史核對回執中的新舊任務 ID 和修訂號後，面板才追蹤新任務。終態詳情必須與事件的任務、狀態、嘗試次數及目前修訂一致，且佇列版本不得低於已知最新版本。若提交或復刻回執遲到，面板只補讀一次該任務，不重複提交。即使排隊數為零，仍在生成的試聽也會繼續輪詢。無需資料庫遷移。
+首次呼叫 `POST /api/generations` 可傳入布林值 `simulate_failure`，預設為假。worker 透過原有失敗與退款交易記錄 `simulated_failure`，重試和復刻均移除該標記。`POST /api/generations/queue/retry-failed` 使用已確認的 `queue_version`。歌曲歷史核對回執中的新舊任務 ID 和修訂號後，面板才追蹤新任務。終態詳情必須與事件的任務、狀態、嘗試次數及目前修訂一致，且佇列版本不得低於已知最新版本。若提交或復刻回執遲到，面板只補讀一次該任務，不重複提交。即使排隊數為零，仍在生成的試聽也會繼續輪詢。S32 本身沒有新增遷移。目前的 worker 需要遷移 [0031](#s96)。
 
 <a id="s33"></a>
 
@@ -2084,11 +2084,11 @@ Authenticated `GET /api/projects/{project_id}/export` returns a private, uncache
 <a id="s86"></a>
 ### S86 · Preview stages / 试听生成步骤 / 試聽產生步驟
 
-Save a new revision and choose **Generate preview**. The local provider produces a one-second WAV without a key. Choose **Cancel this preview** while it runs, or use **Simulate one failure** on a fresh revision and then **Retry generation**. Failure and cancellation return the 5 reserved credits. The retry uses the saved inputs and charges once on success. In **Generation history**, **Show progress events** reads a finished job's attempts without submitting work. **Reload events** repeats only that read.
+Save a new revision and choose **Generate preview**. The local provider produces a one-second WAV without a key. Choose **Cancel this preview** while it runs, or use **Simulate one failure** on a fresh revision and then **Retry generation**. Final failure and cancellation return the 5 reserved credits. The retry uses the saved inputs and charges once on success. In **Generation history**, **Show progress events** reads a finished job's attempts without submitting work. **Reload events** repeats only that read.
 
-保存新修订后点击「生成试听」，本地供应商无需密钥即可生成一秒 WAV。运行中可点击「取消本次试听」，也可在未提交过的修订上点击「模拟失败一次」，然后「重试生成」。失败和取消退回冻结的 5 积分，重试沿用原参数，成功后只扣一次。「生成历史」中点击已结束任务的「查看进度事件」可逐次回看。「重新加载事件」只重读进度。
+保存新修订后点击「生成试听」，本地供应商无需密钥即可生成一秒 WAV。运行中可点击「取消本次试听」，也可在未提交过的修订上点击「模拟失败一次」，然后「重试生成」。最终失败和取消退回冻结的 5 积分，手动重试清除故障标记，成功后只扣一次。「生成历史」中点击已结束任务的「查看进度事件」可逐次回看。「重新加载事件」只重读进度。
 
-儲存新修訂後點選「生成試聽」，本機供應商無需金鑰即可產生一秒 WAV。執行中可點選「取消本次試聽」，也可在未提交過的修訂上點選「模擬失敗一次」，然後「重試生成」。失敗和取消會退回凍結的 5 點積分，重試沿用原參數，成功後只扣一次。「生成歷史」中點選已結束任務的「查看進度事件」可逐次回看。「重新載入事件」只重新讀取進度。
+儲存新修訂後點選「生成試聽」，本機供應商無需金鑰即可產生一秒 WAV。執行中可點選「取消本次試聽」，也可在未提交過的修訂上點選「模擬失敗一次」，然後「重試生成」。最終失敗和取消會退回凍結的 5 點積分，手動重試清除故障標記，成功後只扣一次。「生成歷史」中點選已結束任務的「查看進度事件」可逐次回看。「重新載入事件」只重新讀取進度。
 
 Apply migration `0028_preview_stages.sql` before starting the updated worker. Authenticated `GET /api/jobs/{id}/events` replays the caller's active-project job in sequence order. Each `running` attempt may include `stage` values `preparing`, `rendering` and `saving`. Older events omit this field. A failed snapshot can end at preparation. The worker checks ownership, attempt and lease at each checkpoint. Only a committed terminal result confirms a saved version. Wait estimates use the original claim time.
 
@@ -2189,3 +2189,95 @@ For a one-off API check, append one of the query strings below to `/api/provider
 | `?simulate=failure` | `failed` | `true` |
 | `?simulate=timeout` | `timeout` | `true` |
 | `?simulate=empty` | `connected` | `false` |
+
+<a id="s95"></a>
+
+### S95 · Rhyme & rhythm / 韵脚与节奏 / 韻腳與節奏
+
+In a new or reopened draft, choose **Rhyme & rhythm → Analyze lyrics** below **Add section**. The editor sends the text currently on screen, including unsaved changes. Editing, adding, moving or deleting a section clears the report and aborts an outstanding request. **Analysis language** switches between English (default), Simplified Chinese and Traditional Chinese without another request.
+
+新建或重开草稿，在「添加段落」下方选择「韵脚与节奏 → 分析歌词」。编辑器提交当前文本，包括未保存的修改。编辑、增删或移动段落会清除报告并中止在途请求。「分析语言」默认英文，可切换简体中文和繁体中文，无需重新请求。
+
+新建或重新開啟草稿，選擇「韻腳與節奏 → 分析歌詞」。編輯器送出目前文字，包括尚未儲存的修改。編輯、新增、刪除或移動段落會清除報告並中止進行中的請求。「分析語言」預設英文，可切換簡體中文和繁體中文，無需重新請求。
+
+Authenticated `POST /api/drafts/analyze` accepts an ordered array of section texts. A request may contain 1–32 sections, up to 4,000 Unicode code points per section and 1–512 lines containing letters or numbers. Empty sections, blank lines and punctuation-only lines retain their positions. Invalid input returns 400. A successful response uses `Cache-Control: no-store`. Analysis never saves a version, creates a job or reserves credits.
+
+登录后向 `POST /api/drafts/analyze` 提交按顺序排列的段落文本数组。允许 1–32 段，每段最多 4000 个 Unicode 码点，含字母、汉字或数字的有效行共 1–512 行。空段、空行和纯标点行保留原位置。无效输入返回 400，成功响应禁止缓存。分析不保存版本、不创建任务、不预留积分。
+
+登入後向 `POST /api/drafts/analyze` 提交依序排列的段落文字陣列。允許 1–32 段，每段最多 4000 個 Unicode 碼點，含字母、漢字或數字的有效行共 1–512 行。空段、空行和純標點行保留原位置。無效輸入回傳 400，成功回應禁止快取。分析不儲存版本、不建立任務、不預留積分。
+
+```json
+{"sections":["方格微光！\n\n紙船過江。", "", "Orbit LIGHT...\nCopper night!"]}
+```
+
+| Field / 字段 / 欄位 | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `section`, `line` | One-based source positions. The second result above is 1.3. | 原段号和行号从 1 开始，上例第二条为 1.3。 | 原段號與行號從 1 開始，上例第二筆為 1.3。 |
+| `characters`, `syllables` | Count letters and digits. Estimate one syllable per Han character or digit and use vowel groups for English. | 字数不含空白和标点。汉字和数字逐字估算音节，英文按元音组合估算。 | 字數不含空白和標點。漢字與數字逐字估算音節，英文按母音組合估算。 |
+| `ending`, `rhyme`, `group` | Highlight matching endings by number and color. 光 and 江 share `ang`. LIGHT and night share `ight`. | 同韵结尾按组号着色。光与江同属 `ang`，LIGHT 与 night 同属 `ight`。 | 同韻結尾依組號著色。光與江同屬 `ang`，LIGHT 與 night 同屬 `ight`。 |
+| `typical_syllables`, `regularity` | Median rounded up. Average the smaller of each count and the median divided by the larger, then round to a percentage. One line returns `null` for regularity. | 中位数向上取整。逐行用音节数和中位数中的较小值除以较大值，取平均后四舍五入为百分比。仅一行时整齐度为 `null`。 | 中位數向上取整。逐行用音節數和中位數中的較小值除以較大值，取平均後四捨五入為百分比。僅一行時整齊度為 `null`。 |
+| `suggestions` | Zero-based `line_index` and optional `reference_index` point into the returned `lines` array. | `line_index` 和可空的 `reference_index` 指向结果数组 `lines`，从 0 开始。 | `line_index` 和可為空的 `reference_index` 指向結果陣列 `lines`，從 0 開始。 |
+
+The server groups Mandarin and English separately. It uses an embedded table of single-character Mandarin readings and English spelling heuristics. Polyphonic characters, irregular pronunciations and sung timing can differ. Exact normalized repeats take priority. A near repeat allows one insertion, deletion or substitution in words or characters when the shorter sequence has at least four units. Length advice requires a difference of at least two syllables and 25% of the median. Unpaired endings with a known rhyme can also prompt suggestions.
+
+普通话和英文分开成组。服务端使用内嵌单字读音表和英文拼写规则，多音字、不规则发音及实际演唱节奏可能有差异。优先识别归一化后完全相同的行。按词或字符比较时，较短序列至少有 4 个单位，且只差一次增、删或替换，就视为近重复。偏离中位数至少 2 个音节且达到中位数的 25% 时提示调整长短。已识别但未成组的韵脚也可能触发建议。
+
+普通話和英文分開成組。伺服器使用內嵌單字讀音表和英文拼寫規則，多音字、不規則發音及實際演唱節奏可能有差異。優先辨識正規化後完全相同的行。按詞或字元比較時，較短序列至少有 4 個單位，且只差一次新增、刪除或替換，就視為近重複。偏離中位數至少 2 個音節且達到中位數的 25% 時提示調整長短。已辨識但未成組的韻腳也可能觸發建議。
+
+<a id="s96"></a>
+
+### S96 · Automatic retries and failover / 自动重试与故障转移 / 自動重試與故障轉移
+
+Apply [0031_preview_recovery.sql](../server/migrations/0031_preview_recovery.sql) after 0030 for the API and workers. Save a revision with no previous job. Expand **Music preview → Test automatic recovery**. Each button submits a simulated job. Choose a fresh revision for each scenario. **Queue and history language** controls the recovery messages and defaults to English.
+
+API 和 worker 需要在 0030 后应用迁移 0031。保存一份尚未提交过任务的修订，展开「音乐试听 → 测试自动恢复」。每个按钮都会提交一个模拟任务，测试不同场景时分别使用新修订。恢复提示跟随「队列与生成历史语言」，默认英文。
+
+API 和 worker 需要在 0030 後套用遷移 0031。儲存一份尚未提交過任務的修訂，展開「音樂試聽 → 測試自動復原」。每個按鈕都會提交一個模擬任務，測試不同情境時分別使用新修訂。復原提示跟隨「佇列與生成歷史語言」，預設英文。
+
+| English | 简体中文 | 繁體中文 | `POST /api/generations` | Expected sequence / 预期顺序 / 預期順序 |
+| --- | --- | --- | --- | --- |
+| Simulate a retry | 模拟自动重试 | 模擬自動重試 | `"simulate_recovery":"retry_once"` | A pending → A succeeds / A 等待后原路成功 / A 等待後原路成功 |
+| Simulate failover | 模拟供应商故障转移 | 模擬供應商故障轉移 | `"simulate_recovery":"failover"` | A unavailable → B rate limited → C succeeds / A 不可用 → B 限流 → C 成功 / A 無法使用 → B 限流 → C 成功 |
+| Simulate repeated outages | 模拟连续故障 | 模擬連續故障 | `"simulate_recovery":"exhaust"` | A unavailable → B rate limited → C times out / C 超时后失败 / C 逾時後失敗 |
+| Simulate one failure (separate button) | 模拟失败一次（独立按钮） | 模擬失敗一次（獨立按鈕） | `"simulate_failure":true` or `"simulate_recovery":"reject"` | A stops immediately / A 直接失败 / A 直接失敗 |
+
+Add one field from the table to the authenticated submission with `draft_id` and `revision`. Omit both simulation fields for normal generation. Combining `simulate_failure: true` with `simulate_recovery` on a first submission is invalid. Manual retries and replays clear both flags. The public [provider health check](#s92) runs separately.
+
+登录后在包含 `draft_id` 和 `revision` 的提交中增加表内一个字段。正常生成省略两个模拟字段。首次提交时不可同时启用 `simulate_failure: true` 和 `simulate_recovery`。手动重试和复刻会清除两种标记。[供应商健康检查](#s92)独立运行。
+
+登入後在含有 `draft_id` 和 `revision` 的提交中增加表內一個欄位。正常產生時省略兩個模擬欄位。首次提交時不可同時啟用 `simulate_failure: true` 和 `simulate_recovery`。手動重試和複刻會清除兩種標記。[供應商健康檢查](#s92)獨立執行。
+
+| Rule / 规则 / 規則 | English | 简体中文 | 繁體中文 |
+| --- | --- | --- | --- |
+| `provider_unavailable`, `provider_rate_limited`, `provider_timeout` | Local simulations switch from Mock A to Mock B to Mock C while attempts remain. | 还有尝试次数时，本地模拟供应商按 A → B → C 切换。 | 還有嘗試次數時，本機模擬供應商按 A → B → C 切換。 |
+| `provider_pending`, `lease_expired`, `artifact_unavailable` | Retry on the same route. Pending checks count toward the limit. | 在原供应商重试，等待中的查单也计入上限。 | 在原供應商重試，等待中的查單也計入上限。 |
+| `provider_auth`, `invalid_input`, `invalid_output`, `simulated_failure` | Stop immediately. Unsupported jobs and cost overflow also stop. | 立即停止。不支持的任务类型或费用溢出也会停止。 | 立即停止。不支援的任務類型或費用溢位也會停止。 |
+| Backoff / 退避 | At most 3 attempts including the first. Retry at the queue tail after 1 s, then 2 s. Pauses and other jobs can increase the wait. | 首次在内最多 3 次。重试排到队尾，依次退避 1 秒、2 秒，暂停或排队可能延长等待。 | 含首次最多 3 次。重試排到佇列尾端，依序退避 1 秒、2 秒，暫停或排隊可能延長等待。 |
+| Credits / 积分 / 積分 | All attempts keep one job ID and one 5-credit hold. Success settles once and creates one child version. Final failure or cancellation releases the hold. A manual retry creates a new job with a new hold. | 同一任务共用一笔 5 积分预留。成功结算一次并创建一个子版本，最终失败或取消退回预留。手动重试新建任务并重新预留。 | 同一任務共用一筆 5 點積分預留。成功結算一次並建立一個子版本，最終失敗或取消退回預留。手動重試建立新任務並重新預留。 |
+
+During a run, the preview shows the current attempt, route and scheduled delay. After completion, choose **Generation history → Show progress events**. Authenticated `GET /api/jobs/{id}/events` reads the owner's audit trail in sequence order. The worker writes `recovery` to the status event in the same transaction as the transition. Job details and song history expose the latest decision. Older events and intermediate stage events may omit it.
+
+运行中查看当前尝试、供应商和退避时间。结束后选择「生成历史 → 查看进度事件」。登录后通过 `GET /api/jobs/{id}/events` 按顺序读取本人任务的审计记录。worker 在状态变更的同一事务中把 `recovery` 写入状态事件。任务详情和歌曲历史展示最近一次决策，旧事件和中间步骤事件可以不含此字段。
+
+執行中查看目前嘗試、供應商和退避時間。結束後選擇「生成歷史 → 查看進度事件」。登入後透過 `GET /api/jobs/{id}/events` 依序讀取本人任務的稽核紀錄。worker 在狀態變更的同一筆交易中把 `recovery` 寫入狀態事件。任務詳情和歌曲歷史顯示最近一次決策，舊事件和中間步驟事件可以不含此欄位。
+
+```json
+{
+  "status": "queued",
+  "attempts": 1,
+  "error_code": "provider_unavailable",
+  "recovery": {
+    "provider": "mock_a",
+    "next_provider": "mock_b",
+    "retryable": true,
+    "backoff_seconds": 1,
+    "max_attempts": 3
+  }
+}
+```
+
+This event excerpt shows a scheduled switch. `retryable` classifies the error. When the limit is reached, a transient error still has `retryable: true`, but `status` is `failed`, `next_provider` is `null` and `backoff_seconds` is zero.
+
+上面的事件片段表示已安排转移。`retryable` 表示错误分类。达到次数上限后，临时错误仍标为 `true`，此时状态为 `failed`，`next_provider` 为 `null`，退避秒数为 0。
+
+上方事件片段表示已安排轉移。`retryable` 表示錯誤分類。達到次數上限後，暫時性錯誤仍標為 `true`，此時狀態為 `failed`，`next_provider` 為 `null`，退避秒數為 0。

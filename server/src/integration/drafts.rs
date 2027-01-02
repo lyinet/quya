@@ -244,6 +244,7 @@ fn draft_routes_require_auth_and_expose_structured_sections() {
     let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
     for (path, method) in [
         (LIST, "get"),
+        ("/api/drafts/analyze", "post"),
         ("/api/versions/{version_id}/reuse", "get"),
         ("/api/versions/{version_id}/restore-lyrics", "post"),
         ("/api/drafts/{id}", "get"),
@@ -269,6 +270,17 @@ fn draft_routes_require_auth_and_expose_structured_sections() {
         "#/components/schemas/RestoreLyrics"
     );
     let schemas = &doc["components"]["schemas"];
+    let analyze = &doc["paths"]["/api/drafts/analyze"]["post"];
+    assert_eq!(
+        analyze["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/AnalyzeLyrics"
+    );
+    assert_eq!(
+        analyze["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/LyricAnalysis"
+    );
+    assert!(schemas["LyricAnalysis"]["properties"]["suggestions"].is_object());
+    assert!(schemas["AnalyzedLine"]["properties"]["group"].is_object());
     for model in ["DraftStart", "Draft"] {
         assert!(schemas[model]["properties"]["reuse"].is_object());
     }

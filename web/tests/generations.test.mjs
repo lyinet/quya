@@ -715,3 +715,40 @@ test('preview stages replay only matching terminal events, with contiguous curso
   await assert.rejects(read(frames, { ...job, mock: false }), TypeError)
   await assert.rejects(read(frames, { ...job, status: 'running' }), TypeError)
 })
+
+test('automatic recovery survives a same-attempt history poll without route metadata', () => {
+  const initial = {
+    id: 'simulated', revision: 2, mock: true, status: 'running', attempts: 1,
+    error_code: null, queue_version: 4, queue_position: null, estimated_wait_seconds: null,
+  }
+  const decision = {
+    provider: 'mock_a', next_provider: 'mock_b', retryable: true, backoff_seconds: 1, max_attempts: 3,
+  }
+  const retry = applyProgress(initial, {
+    status: 'queued', attempts: 1, error_code: 'provider_unavailable', recovery: decision,
+  })
+  assert.deepEqual(retry.recovery, decision)
+  // A compatible history response can update position and omit the optional
+  // recovery field while the event stream is still waiting for the next claim.
+  const poll = {
+    ...initial, status: 'queued', error_code: 'provider_unavailable',
+    queue_version: 5, queue_position: 4, estimated_wait_seconds: 7,
+  }
+  const refreshed = applyProgress(retry, poll)
+  assert.equal(refreshed.queue_position, 4)
+  assert.equal(refreshed.estimated_wait_seconds, 7)
+  assert.deepEqual(refreshed.recovery, decision, 'The confirmed A → B switch should stay visible during backoff')
+  assert.equal(poll.recovery, undefined)
+  assert.equal(applyProgress(retry, { ...poll, error_code: 'provider_pending' }).recovery, undefined)
+  const updated = { ...decision, next_provider: 'mock_a' }
+  assert.deepEqual(applyProgress(retry, { ...poll, recovery: updated }).recovery, updated)
+  const second = { ...initial, attempts: 2, queue_version: 6 }
+  assert.equal(applyProgress(refreshed, second).recovery, undefined)
+  const active = { ...decision, provider: 'mock_b', next_provider: null, retryable: null, backoff_seconds: 0 }
+  const rendering = applyProgress(second, { status: 'running', attempts: 2, stage: 'rendering', error_code: null, recovery: active })
+  const snapshot = applyProgress(rendering, second)
+  assert.equal(snapshot.stage, 'rendering')
+  assert.deepEqual(snapshot.recovery, active)
+  assert.equal(applyProgress(snapshot, { ...second, status: 'cancelled' }).recovery, undefined)
+  assert.equal(applyProgress(snapshot, { ...second, status: 'queued', error_code: 'provider_pending' }).recovery, undefined)
+})

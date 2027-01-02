@@ -1077,7 +1077,7 @@ impl Modify for BearerAuth {
         vote_project_comparison, project_comparison_history, export_project, songs, create_song, song, versions, create_version, version,
         version_tree, batch_versions, search_versions, set_tags, set_milestone, set_favorite, set_release, set_rating,
         blind_results, record_blind_result, clear_blind_results,
-        drafts::list, drafts::detail, drafts::save, drafts::reuse, drafts::release_sheet, drafts::lyric_pair, drafts::compare_versions, drafts::restore_lyrics,
+        drafts::list, drafts::analyze, drafts::detail, drafts::save, drafts::reuse, drafts::release_sheet, drafts::lyric_pair, drafts::compare_versions, drafts::restore_lyrics,
         generations::profiles, generations::set_default_profile, generations::profile_copies,
         generations::duplicate_profile, generations::rename_profile,
         generations::delete_profile,

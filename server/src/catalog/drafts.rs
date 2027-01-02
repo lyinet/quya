@@ -1,7 +1,8 @@
 //! Authenticated lyric drafts / 登录后可用的歌词草稿。
 use axum::{
     Json, Router,
-    http::StatusCode,
+    http::{StatusCode, header},
+    response::IntoResponse,
     routing::{get, post},
 };
 use quya_server::{
@@ -10,6 +11,7 @@ use quya_server::{
         ComparisonError, Draft, DraftError, DraftSummary, LyricPair, ReleaseSheet, RestoreLyrics,
         SaveDraft, VersionComparison, VersionReuse,
     },
+    lyric_analysis::{AnalyzeLyrics, LyricAnalysis},
 };
 use uuid::Uuid;
 
@@ -34,6 +36,7 @@ pub(super) fn routes() -> Router<AppState> {
             post(restore_lyrics),
         )
         .route("/drafts", get(list))
+        .route("/drafts/analyze", post(analyze))
         .route("/drafts/{id}", get(detail).put(save))
 }
 
@@ -65,6 +68,22 @@ pub(super) async fn list(
     query: ListQuery,
 ) -> Result<Json<Vec<DraftSummary>>, ApiError> {
     Ok(Json(repo.drafts(page(query)?).await?))
+}
+
+/// Analyze up to 512 lyric lines without saving. 分析当前歌词，不保存草稿。分析目前歌詞，不儲存草稿。
+#[utoipa::path(post, path = "/drafts/analyze", request_body = AnalyzeLyrics,
+    responses((status = 200, body = LyricAnalysis), (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse)), security(("bearerAuth" = [])))]
+pub(super) async fn analyze(
+    _: Session,
+    payload: Payload<AnalyzeLyrics>,
+) -> Result<impl IntoResponse, ApiError> {
+    let report = body(payload)?.analyze().ok_or_else(|| {
+        ApiError::bad_request(
+            "Expected 1–512 lyric lines. / 请输入 1–512 行有效歌词。 / 請輸入 1–512 行有效歌詞。",
+        )
+    })?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(report)))
 }
 
 /// Reopen a version with its original direction. 按草稿 ID 恢复原方案与歌词。
@@ -166,4 +185,31 @@ pub(super) async fn reuse(
     path: Id,
 ) -> Result<Json<VersionReuse>, ApiError> {
     Ok(Json(repo.version_reuse(id(path)?).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use quya_server::repository::Workspace;
+    use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn lyric_analysis_handler_only_needs_an_editor_snapshot() {
+        let session = || Session(Workspace::new(AppState::unconfigured().db, Uuid::nil()));
+        let payload = |data| Ok(Json(serde_json::from_value(data).unwrap()));
+        let response = analyze(session(), payload(json!({"sections":["光\n江"]})))
+            .await
+            .unwrap()
+            .into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let report: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(report["lines"][1]["group"], 1);
+        let Err(error) = analyze(session(), payload(json!({"sections":["..."]}))).await else {
+            panic!("expected empty analysis rejection");
+        };
+        assert_eq!(error.into_response().status(), StatusCode::BAD_REQUEST);
+    }
 }

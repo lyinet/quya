@@ -9,6 +9,7 @@ import type { ProducerRoute } from './producers'
 import { DirectionDetails } from './DirectionDetails'
 import { Locale, useText } from './locale'
 import { GenerationPanel } from './GenerationPanel'
+import { LyricAnalysisPanel } from './LyricAnalysisPanel'
 import type { GenerationHistoryLanguage } from './generations'
 import './drafts.css'
 import { VersionTree } from './VersionTree'
@@ -106,6 +107,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
   const item = (saved ?? source).direction
   const [title, setTitle] = useState(item.title)
   const [sections, setSections] = useState<Section[]>(() => saved?.sections ?? [seed?.section ?? {kind: 'verse', text: ''}])
+  const [editNumber, setEditNumber] = useState(0)
   const [dirty, setDirty] = useState(false)
   const { run, busy, error } = useAction()
   const guardRef = useContext(DraftLeaveGuard)
@@ -130,6 +132,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
 
   function update(next: Section[]) {
     setDirty(true)
+    setEditNumber(n => n + 1)
     setSections(next)
   }
 
@@ -229,6 +232,7 @@ function DraftForm({ api, navigate, draft: saved, source, back, seed, onSave, on
             onClick={() => update([...sections, nextSection(sections)])}>
             ＋ {t('Add section', '添加段落')}
           </button>
+          <LyricAnalysisPanel api={api} sections={sections} revision={editNumber} language={generationLanguage[0] ?? lang} />
           <div className="draft-footer">
             <span role="status">{saved
               ? dirty ? t('Unsaved changes', '更改尚未保存') : t('Saved', '已保存')

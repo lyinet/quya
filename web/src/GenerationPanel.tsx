@@ -1,6 +1,7 @@
 import { useCallback, useContext, useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import { ProfileAccount, ProfilePicker, useProviderProfiles } from './ProviderProfiles'
 import { PreviewEvents } from './PreviewEvents'
+import { RecoveryControls, RecoveryNotice } from './PreviewRecovery'
 import { AudioPreview } from './AudioPreview'
 import { Load, useAction } from './WorkspaceApi'
 import type { RequestApi, ServerTimeSample } from './WorkspaceApi'
@@ -19,6 +20,7 @@ import {
 } from './generations'
 import type {
   Generation, GenerationHistory, GenerationHistoryLanguage, GenerationQueue, QueueCancellation, QueuePause, QueueRetry,
+  RecoveryScenario,
 } from './generations'
 import { Locale, useText } from './locale'
 import {
@@ -407,13 +409,13 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
     setJob(queue.reconcileReceipt(next))
   }
 
-  function submit(simulateFailure = false) {
+  function submit(simulation: boolean | RecoveryScenario = false) {
     // A replay can belong to an older revision or another draft of this song.
     if (fromHistory && job) return execute({ id: job.id, revision: job.revision, kind: 'retry' })
     setCommand(undefined)
     void run(async signal => {
       const receipt = await api<Generation>('/api/generations', {
-        method: 'POST', signal, body: JSON.stringify(generationPayload(draft, job, simulateFailure, profiles.selected)),
+        method: 'POST', signal, body: JSON.stringify(generationPayload(draft, job, simulation, profiles.selected)),
       })
       return confirmReceipt(receipt, draft.revision, signal)
     }, acceptPreview)
@@ -642,6 +644,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
         {submitting && copy.submitting}
         {fromHistory && job && <p lang={lang}>{copy.revision} {job.revision}</p>}
         {(job?.status === 'queued' || job?.status === 'failed') && notice.error && <p>{notice.error}</p>}
+        {job?.mock && <RecoveryNotice event={job} lang={lang} />}
         {job?.status === 'queued' && <>
           <span lang={lang}>{paused ? copy.pausedJob : job.attempts ? copy.waitingRetry : copy.queued}</span>
           <QueueHint job={job} lang={lang} paused={paused} ready={positionReady(job, queue.queueVersion)}
@@ -677,6 +680,7 @@ function Preview({ api, draft, dirty, initial, onVersion, language, deletedVersi
           {!job && <button type="button" className="secondary-button" disabled={submitDisabled} onClick={() => submit(true)}>
             {copy.simulateFailure}
           </button>}
+          {!job && <RecoveryControls lang={lang} disabled={submitDisabled} submit={submit} />}
         </div>
       )}
       {error && !batch && <p role="alert" className="form-error">{actionError}</p>}
@@ -1461,6 +1465,7 @@ function HistoryItems({ api, history, current, lang, receipt, queueVersion, paus
             {jobs.toggle(item, awaitingHistory)}
             {match && <p>{match}</p>}
             <QueueHint job={item} lang={lang} paused={paused} ready={ready} />
+            {item.mock && <RecoveryNotice event={item} lang={lang} showReason />}
             <p>{copy[item.mock ? 'simulation' : 'unavailable']}
               {item.mock && ` · ${profileName(item, lang)}`} · {new Date(item.created_at).toLocaleString(lang)}
             </p>
