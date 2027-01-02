@@ -1067,6 +1067,10 @@ function CopyHistory({ rows, hasHistory, lang, resultsId, format }: HistoryExpor
 
 const historyDownloadFormats = [
   {
+    serialize: historyJSON, filename: 'quya-generation-history.json', type: 'application/json;charset=utf-8',
+    label: 'downloadJSON', success: 'jsonDownloadStarted', failure: 'downloadJSONFailed',
+  },
+  {
     // Only the CSV file needs a BOM for Excel to recognize UTF-8.
     serialize: (rows: HistoryExportRow[]) => '\uFEFF' + historyCSV(rows),
     filename: 'quya-generation-history.csv', type: 'text/csv;charset=utf-8',

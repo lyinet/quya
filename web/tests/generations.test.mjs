@@ -3,7 +3,7 @@ import test from 'node:test'
 import { existsSync, readFileSync } from 'node:fs'
 import { URL } from 'node:url'
 import { applyProgress, cancelGenerationPath, followGeneration, fusionGenerationLabel, generationHistoryCopy, generationHistoryStatus,
-  generationHistoryText, generationPayload, profileId, profileName, profileNameIssue, profileReference, readProfileCopies, trimProfileName, providerProfile, profileSeconds, withKnownProfile, isGenerationHistory, previewNotice, providerCopy,
+  generationHistoryText, generationLanguage, generationPayload, profileId, profileName, profileNameIssue, profileReference, readProfileCopies, trimProfileName, providerProfile, profileSeconds, withKnownProfile, isGenerationHistory, previewNotice, providerCopy,
   generationQueuePath, queuePausePath, isQueuePause, cancelAllQueuedPath, retryFailedPath, isGenerationQueue, isQueueCancellation, isQueueRetry,
   createQueueClock, localResumeTime, queueHint, replayGenerationPath, reorderGenerationPath,
   readDefaultProfileId, readProviderProfiles, resumeCountdown } from '../src/generations.ts'
@@ -516,6 +516,14 @@ test('queue hints are one-based, localized, and hidden for invalid or stale data
   for (const lang of ['en', 'zh', 'zh-Hant']) {
     assert.deepEqual(Object.keys(generationHistoryCopy[lang]), Object.keys(generationHistoryCopy.en))
     assert.ok(Object.values(generationHistoryCopy[lang]).every(text => text.trim()))
+  }
+})
+
+test('history JSON download uses English by default and resolves both Chinese locale tags', () => {
+  assert.equal(generationHistoryCopy[generationLanguage('')].downloadJSON, 'Download JSON')
+  for (const [tag, label] of [['zh-CN', '下载 JSON'], ['zh-TW', '下載 JSON']]) {
+    assert.equal(generationHistoryCopy[tag], generationHistoryCopy[generationLanguage(tag)])
+    assert.equal(generationHistoryCopy[tag].downloadJSON, label)
   }
 })
 

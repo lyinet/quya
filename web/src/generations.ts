@@ -169,10 +169,10 @@ export function isQueueCancellation(value: unknown, snapshot: GenerationQueue): 
 export const generationHistoryLanguages = ['en', 'zh', 'zh-TW'] as const
 export type GenerationHistoryLanguage = keyof typeof historyTranslations
 
-// The queue, audio player and version tree share the original zh-Hant key.
+// The queue, audio player and version tree share the original zh and zh-Hant keys.
 export function generationLanguage(value: string): GenerationHistoryLanguage {
   if (value === 'zh-TW' || value === 'zh-Hant') return 'zh-Hant'
-  return value === 'zh' ? 'zh' : 'en'
+  return value === 'zh' || value === 'zh-CN' ? 'zh' : 'en'
 }
 
 const historyTranslations = {
@@ -186,6 +186,8 @@ const historyTranslations = {
     markdownTableCopied: 'Markdown table copied',
     copyTSV: 'Copy TSV', copyingTSV: 'Copying TSV…', tsvCopied: 'TSV copied',
     copyCSV: 'Copy CSV', copyingCSV: 'Copying CSV…', csvCopied: 'CSV copied',
+    downloadJSON: 'Download JSON', jsonDownloadStarted: 'JSON download started',
+    downloadJSONFailed: 'Could not start the JSON download. Check browser permissions and try again.',
     downloadCSV: 'Download CSV', csvDownloadStarted: 'CSV download started',
     downloadCSVFailed: 'Could not start the CSV download. Check browser permissions and try again.',
     downloadTSV: 'Download TSV', tsvDownloadStarted: 'TSV download started',
@@ -313,6 +315,8 @@ const historyTranslations = {
     markdownTableCopied: '已复制 Markdown 表格',
     copyTSV: '复制 TSV', copyingTSV: '正在复制 TSV…', tsvCopied: '已复制 TSV',
     copyCSV: '复制 CSV', copyingCSV: '正在复制 CSV…', csvCopied: '已复制 CSV',
+    downloadJSON: '下载 JSON', jsonDownloadStarted: '已开始下载 JSON',
+    downloadJSONFailed: '无法开始下载 JSON，请检查浏览器权限后重试。',
     downloadCSV: '下载 CSV', csvDownloadStarted: '已开始下载 CSV',
     downloadCSVFailed: '无法开始下载 CSV，请检查浏览器权限后重试。',
     downloadTSV: '下载 TSV', tsvDownloadStarted: '已开始下载 TSV',
@@ -438,6 +442,8 @@ const historyTranslations = {
     markdownTableCopied: '已複製 Markdown 表格',
     copyTSV: '複製 TSV', copyingTSV: '正在複製 TSV…', tsvCopied: '已複製 TSV',
     copyCSV: '複製 CSV', copyingCSV: '正在複製 CSV…', csvCopied: '已複製 CSV',
+    downloadJSON: '下載 JSON', jsonDownloadStarted: '已開始下載 JSON',
+    downloadJSONFailed: '無法開始下載 JSON，請檢查瀏覽器權限後重試。',
     downloadCSV: '下載 CSV', csvDownloadStarted: '已開始下載 CSV',
     downloadCSVFailed: '無法開始下載 CSV，請檢查瀏覽器權限後重試。',
     downloadTSV: '下載 TSV', tsvDownloadStarted: '已開始下載 TSV',
@@ -555,7 +561,9 @@ const historyTranslations = {
   },
 } as const
 
-export const generationHistoryCopy = { ...historyTranslations, 'zh-TW': historyTranslations['zh-Hant'] }
+export const generationHistoryCopy = {
+  ...historyTranslations, 'zh-CN': historyTranslations.zh, 'zh-TW': historyTranslations['zh-Hant'],
+}
 
 export interface ProfileSelection {
   provider_profile: ProviderProfile

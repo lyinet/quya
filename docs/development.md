@@ -1716,3 +1716,25 @@ The header lists `title`, `status`, `provider`, `model` and `created_at`. Tabs s
 「已开始下载 TSV」显示任务条数，不含表头。历史为空时，页面提示「没有可下载的生成历史。」筛选后无匹配时，页面提示「没有符合条件的任务可下载。」两种情况均不发起下载。若无法开始下载，请检查浏览器权限后重试。
 
 「已開始下載 TSV」顯示任務筆數，不含標頭。歷史為空時，頁面提示「沒有可下載的生成歷史。」篩選後沒有符合條件的任務時，頁面提示「沒有符合條件的任務可下載。」兩種情況均不啟動下載。若無法開始下載，請檢查瀏覽器權限後重試。
+
+<a id="s57"></a>
+
+### S57 · Download visible generation history as JSON / 下载可见生成历史为 JSON 文件 / 下載可見生成歷史為 JSON 檔案
+
+Select **Download JSON** to save the visible jobs as `quya-generation-history.json` without writing to the clipboard. The current search, status, provider, model and [creation date](#s51) filters apply. The array follows the [display order](#s46) at click time.
+
+点击「下载 JSON」，将符合当前搜索、状态、供应商、模型和[创建日期](#s51)条件的可见任务保存为 `quya-generation-history.json`。数组沿用点击时的[显示顺序](#s46)，下载不会改写剪贴板。
+
+點選「下載 JSON」，將符合目前搜尋、狀態、供應商、模型和[建立日期](#s51)條件的可見任務儲存為 `quya-generation-history.json`。陣列沿用點選當下的[顯示順序](#s46)，下載不會寫入剪貼簿。
+
+The UTF-8 file matches [Copy JSON](#s47) byte for byte, with two-space indentation, no BOM and no trailing newline. Each job includes `title`, live `status`, `provider` and `model` when available, and the original `created_at` timestamp. Prompts and lyrics stay out of the file, even when a prompt matches the search.
+
+UTF-8 文件内容与[复制 JSON](#s47) 逐字一致，采用两个空格缩进，无 BOM 或末尾换行。每条任务包含 `title`、实时 `status`、可用时的 `provider` 和 `model`，以及原始时间戳 `created_at`。即使搜索命中提示词，也不会导出提示词或歌词。
+
+UTF-8 檔案內容與[複製 JSON](#s47) 的位元組完全一致，採用兩個空格縮排，無 BOM 或結尾換行。每筆任務包含 `title`、即時 `status`、可用時的 `provider` 和 `model`，以及原始時間戳記 `created_at`。即使搜尋符合提示詞，也不會匯出提示詞或歌詞。
+
+**JSON download started** shows the number of jobs in the array. An empty history shows “No history to download.” A filter with no matches shows “No matching jobs to download.” Neither starts a download. If the download fails to start, check browser permissions and try again.
+
+「已开始下载 JSON」显示数组中的任务条数。历史为空时提示「没有可下载的生成历史。」筛选后无匹配时提示「没有符合条件的任务可下载。」两种情况均不发起下载。若无法开始下载，请检查浏览器权限后重试。
+
+「已開始下載 JSON」顯示陣列中的任務筆數。歷史為空時提示「沒有可下載的生成歷史。」篩選後沒有符合條件的任務時提示「沒有符合條件的任務可下載。」兩種情況均不啟動下載。若無法開始下載，請檢查瀏覽器權限後重試。

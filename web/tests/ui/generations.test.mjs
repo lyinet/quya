@@ -274,7 +274,7 @@ test('history date rolls over at local midnight without polling or keeping stale
   assert.deepEqual([state.historyReads, state.accountReads], reads)
 })
 
-test('history date counts combine with live status, search, provider and model for all copies, CSV and TSV downloads', async t => {
+test('history date counts combine with live status, search, provider and model for all copies and JSON, CSV and TSV downloads', async t => {
   const { writes, texts } = historyClipboard(t)
   const downloads = historyDownloads(t)
   const stamp = days => new Date(2027, 0, 3 - days, 12).toISOString()
@@ -308,7 +308,13 @@ test('history date counts combine with live status, search, provider and model f
   const a = { ...z, title: 'A Moon', created_at: stamp(3) }
   const older = { ...z, title: 'Moon', created_at: stamp(30) }
   const feedback = label => historyExportFeedback(button, label).textContent
-  const checkTableExports = async (...rows) => {
+  const checkExports = async (...rows) => {
+    assert.equal(feedback('Download JSON'), '')
+    await click('Copy JSON')
+    assert.deepEqual(writes.at(-1), rows)
+    await checkHistoryDownload(click, downloads, texts, 'JSON')
+    assert.equal(feedback('Download JSON'), 'JSON download started · ' + rows.length)
+    assert.equal(feedback('Copy JSON'), 'JSON copied · ' + rows.length)
     assert.equal(feedback('Copy Markdown table'), '')
     await click('Copy Markdown table')
     const lines = rows.map(row => '| ' + Object.values(row).join(' | ') + ' |')
@@ -330,26 +336,24 @@ test('history date counts combine with live status, search, provider and model f
     assert.equal(feedback('Copy CSV'), 'CSV copied · ' + rows.length)
   }
   assert.deepEqual(historyRevisions(container), [2, 7])
-  await click('Copy JSON')
-  assert.deepEqual(writes, [[z, a]])
-  await checkTableExports(z, a)
+  await checkExports(z, a)
   await click('Oldest first')
   assert.deepEqual(historyRevisions(container), [7, 2])
   await click('Copy Markdown')
   assert.equal(texts.at(-1), [a, z].map(row => '- title: ' + row.title +
     '\n  - status: running\n  - provider: alpha\n  - model: Slate\n  - created_at: ' + row.created_at).join('\n\n'))
-  await checkTableExports(a, z)
+  await checkExports(a, z)
   await click('Title A–Z')
-  await checkTableExports(a, z)
+  await checkExports(a, z)
   await click('Older (1)')
   assert.deepEqual(historyRevisions(container), [9])
-  await checkTableExports(older)
+  await checkExports(older)
   assert.deepEqual(historyOptions(container, 'Model'), ['All models (1)', 'Slate (1)'])
   await click('All dates (4)')
   assert.equal(historyResults(container), 'Matching jobs · 4 / 8')
   // Title order now differs from both time orders. Equal titles keep their API order.
   assert.deepEqual(historyRevisions(container), [7, 8, 9, 2])
-  await checkTableExports(a, { ...older, created_at: stamp(10) }, older, z)
+  await checkExports(a, { ...older, created_at: stamp(10) }, older, z)
   assert.deepEqual(downloads.revoked, [])
   t.mock.timers.tick(0)
   assert.deepEqual(downloads.revoked, downloads.links.map(link => link.href))
@@ -379,10 +383,11 @@ test('history date zero matches, empty history, clearing and account reset in al
   await click('Copy Markdown table')
   const tableFeedback = () => historyExportFeedback(button, 'Copy Markdown table').textContent
   assert.equal(tableFeedback(), 'No history to copy. Clipboard unchanged.')
-  await click('Download CSV')
-  assert.equal(downloadFeedback(button).textContent, 'No history to download.')
-  await click('Download TSV')
-  assert.equal(downloadFeedback(button, 'Download TSV').textContent, 'No history to download.')
+  const downloadLabels = ['Download CSV', 'Download TSV', 'Download JSON']
+  for (const label of downloadLabels) {
+    await click(label)
+    assert.equal(downloadFeedback(button, label).textContent, 'No history to download.')
+  }
   for (const [lang, dates, empty] of labels) {
     await language(lang)
     assertHistoryDates(container, [0, 0, 0, 0, 0], 1, dates)
@@ -396,10 +401,11 @@ test('history date zero matches, empty history, clearing and account reset in al
   await language('en')
   // The visible list is still empty, but the reason has changed since the refresh.
   assert.equal(tableFeedback(), '')
-  assert.equal(downloadFeedback(button).textContent, '')
-  assert.equal(downloadFeedback(button, 'Download TSV').textContent, '')
-  await click('Download TSV')
-  assert.equal(downloadFeedback(button, 'Download TSV').textContent, 'No matching jobs to download.')
+  for (const label of downloadLabels) {
+    assert.equal(downloadFeedback(button, label).textContent, '')
+    await click(label)
+    assert.equal(downloadFeedback(button, label).textContent, 'No matching jobs to download.')
+  }
   await click('Last 7 days (2)')
   await click('Title A–Z')
   await searchHistory(container, 'Z')
@@ -409,8 +415,10 @@ test('history date zero matches, empty history, clearing and account reset in al
   await click('Today (0)')
   await click('Copy Markdown table')
   assert.equal(tableFeedback(), 'No matching jobs to copy. Clipboard unchanged.')
-  await click('Download CSV')
-  assert.equal(downloadFeedback(button).textContent, 'No matching jobs to download.')
+  for (const label of downloadLabels) {
+    await click(label)
+    assert.equal(downloadFeedback(button, label).textContent, 'No matching jobs to download.')
+  }
   assert.deepEqual(downloads.files, [])
   assert.deepEqual(downloads.links, [])
   for (const [lang, dates, , message, json, md, tsv, csv, nothing] of labels) {
@@ -815,7 +823,8 @@ async function checkHistoryDownload(click, downloads, texts, format) {
   assert.equal(downloads.links.length, count)
   assert.deepEqual(downloads.links.at(-1), { download: 'quya-generation-history.' + format.toLowerCase(), href: 'blob:history-' + count })
   const file = downloads.files.at(-1)
-  assert.equal(file.type, format === 'CSV' ? 'text/csv;charset=utf-8' : 'text/tab-separated-values;charset=utf-8')
+  const types = { JSON: 'application/json', CSV: 'text/csv', TSV: 'text/tab-separated-values' }
+  assert.equal(file.type, types[format] + ';charset=utf-8')
   // Blob.text() strips a leading BOM. Only CSV should add one to the copied text.
   const expected = (format === 'CSV' ? '\uFEFF' : '') + texts.at(-1)
   assert.deepEqual(new Uint8Array(await file.arrayBuffer()), new globalThis.TextEncoder().encode(expected))
@@ -888,6 +897,7 @@ test('history CSV guards formula prefixes before quoting and leaves the other fo
 })
 
 for (const [format, record] of [
+  ['JSON', JSON.stringify([{ title: '', status: 'failed', provider: 'mock', created_at: '2026-12-31T20:00:00Z' }], null, 2)],
   ['CSV', historyCSVHeader + '\r\n,failed,mock,,2026-12-31T20:00:00Z'],
   ['TSV', historyTSVHeader + '\n\tfailed\tmock\t\t2026-12-31T20:00:00Z'],
 ]) {
@@ -948,6 +958,36 @@ async function checkHistoryDownloadFeedback(t, format, record) {
   assert.deepEqual(downloads.revoked, downloads.links.map(link => link.href))
   assert.deepEqual(texts, [])
 }
+
+test('history JSON download matches Copy JSON bytes for escapes, Unicode, missing fields and prompt-only matches', async t => {
+  const { texts } = historyClipboard(t)
+  const downloads = historyDownloads(t)
+  const created_at = '2026-12-31T20:00:00.123456789+02:00'
+  const title = '星\t"月" 🎶\r\n\\night'
+  const rows = [
+    { title, provider: 'alpha', route_model: 'Mix', model: 'unused', lyrics: 'omit me' },
+    { direction: { title: 'Dawn' }, prompt: 'silver sky' },
+  ].map((params, i) => ({ ...job('row' + i, 'failed'), mock: false, params, created_at }))
+  const { render, container, click, button } = setup(t, rows, { noPreview: true })
+  await render()
+  assert.equal(button('Download JSON').getAttribute('type'), 'button')
+  assert.equal(button('Download JSON').getAttribute('aria-describedby'), historySearch(container).getAttribute('aria-describedby'))
+  await click('Copy JSON')
+  const dawn = { title: 'Dawn', status: 'failed', created_at }
+  assert.deepEqual(texts, [JSON.stringify([
+    { title, status: 'failed', provider: 'alpha', model: 'Mix', created_at }, dawn,
+  ], null, 2)])
+  await checkHistoryDownload(click, downloads, texts, 'JSON')
+  assert.equal(downloadFeedback(button, 'Download JSON').textContent, 'JSON download started · 2')
+  // Download the new result directly, without copying the matching prompt or reusing the previous JSON.
+  await searchHistory(container, 'silver')
+  assert.equal(downloadFeedback(button, 'Download JSON').textContent, '')
+  await click('Download JSON')
+  assert.equal(texts.length, 1)
+  assert.equal(downloads.links.length, 2)
+  assert.deepEqual(new Uint8Array(await downloads.files[1].arrayBuffer()), new TextEncoder().encode(JSON.stringify([dawn], null, 2)))
+  assert.equal(downloadFeedback(button, 'Download JSON').textContent, 'JSON download started · 1')
+})
 
 test('history TSV download matches Copy TSV bytes for formula prefixes, whitespace, Unicode and blank cells', async t => {
   const { texts } = historyClipboard(t)
@@ -1434,20 +1474,32 @@ test('history search matches a final sigma and expanded uppercase letters in lit
   assert.deepEqual(state.posts, [])
 })
 
-test('history JSON clears feedback when a same-status row changes export fields', async t => {
-  const { clipboard, writes } = historyClipboard(t)
+test('history JSON download uses refreshed fields while a same-status copy is pending', async t => {
+  const { clipboard, writes, texts } = historyClipboard(t)
+  const downloads = historyDownloads(t)
   const initial = { ...job('same', 'failed'), params: { title: 'Before', provider: 'mock', route_model: 'one' } }
   const { render, state, container, click, button } = setup(t, [initial], { noPreview: true })
+  const feedback = () => downloadFeedback(button, 'Download JSON').textContent
   await render()
   clipboard.pending = Promise.withResolvers()
   await click('Copy JSON')
   assert.equal(writes[0][0].title, 'Before')
+  await checkHistoryDownload(click, downloads, texts, 'JSON')
+  assert.equal(feedback(), 'JSON download started · 1')
   state.rows = [{ ...initial, params: { title: 'After', provider: 'example', route_model: 'two' } }]
   await act(async () => globalThis.document.emit('visibilitychange'))
   assert.doesNotMatch(container.textContent, /JSON copied|Copying…/)
   assert.equal(button('Copy JSON').getAttribute('disabled'), null)
+  assert.equal(feedback(), '')
+  await click('Download JSON')
+  const expected = [{ title: 'After', status: 'failed', provider: 'example', model: 'two', created_at: initial.created_at }]
+  const bytes = new Uint8Array(await downloads.files[1].arrayBuffer())
+  assert.deepEqual(bytes, new TextEncoder().encode(JSON.stringify(expected, null, 2)))
   await act(async () => clipboard.pending.resolve())
   assert.doesNotMatch(container.textContent, /JSON copied|Could not copy JSON/)
+  assert.equal(feedback(), 'JSON download started · 1')
+  assert.equal(downloads.links.length, 2)
+  assert.equal(texts.length, 1)
   assert.equal(writes.length, 1)
 })
 
