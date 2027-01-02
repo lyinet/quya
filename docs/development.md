@@ -2665,3 +2665,49 @@ node --experimental-strip-types --test --test-isolation=none --test-concurrency=
 ~~~sh
 node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec --test-name-pattern='^(generation task|alignment clinic|clinic rules)' tests/draftTrackCopy.test.mjs tests/generationTasksSql.test.mjs tests/ui/generationTasks.test.mjs tests/ui/clinicRules.test.mjs tests/ui/alignmentClinic.test.mjs
 ~~~
+
+<a id="s140"></a>
+
+### S140 · Provider failover drill / 供应商故障切换演练台 / 供應商故障切換演練台
+
+**English** · Sign in and open **Settings → Provider failover drill** at `/settings/providers`. Choose **Run health checks** to see **Latency** and **Last checked**. **Simulate timeout** and **Simulate HTTP 503** inject a failure on Mock A. Check **Failure reason** and confirm **Active provider** is Mock B. Use **Refresh drill** to read **Recent preview tasks** and **Drill history** without changing the route. Rechecking preserves the fault. **Undo switch** probes both routes again and restores Mock A.
+
+**简体中文** · 登录后打开「设置 → 供应商故障切换演练台」，路径为 `/settings/providers`。点「运行健康检查」，查看「延迟」和「最近检查时间」。点「模拟超时」或「模拟 HTTP 503」让 Mock A 故障。核对「失败原因」，确认「当前供应商」为 Mock B。点「刷新演练」读取「最近的试听任务」与「演练记录」。再次检查仍保留故障，点「撤销切换」重新检查两路并恢复 Mock A。
+
+**繁體中文** · 登入後開啟「設定 → 供應商故障切換演練台」，路徑為 `/settings/providers`。點選「執行健康檢查」，查看「延遲」和「最近檢查時間」。點選「模擬逾時」或「模擬 HTTP 503」讓 Mock A 故障。核對「失敗原因」，確認「目前供應商」為 Mock B。點選「重新整理演練」讀取「最近的試聽任務」與「演練記錄」。再次檢查仍保留故障，點選「復原切換」重新檢查兩路並恢復 Mock A。
+
+**English** · Apply `0039_provider_drills.sql` before running the API and worker. Authenticated `GET /api/providers/drill` returns the account's last 20 records and up to 8 ordinary previews, active tasks first. `POST /api/providers/drill` accepts `check`, `timeout`, `http503` or `undo` as the action. Send the last observed revision for changes. Refresh after HTTP 409. Local probes cost no credits and contact no external provider. The worker reads the route before the first dispatch, retaining the same job, snapshot and credit hold. Already dispatched work, retries and explicit recovery scenarios keep their routes. Undo leaves the output provider in history.
+
+**简体中文** · 启动 API 和工作进程前应用 `0039_provider_drills.sql`。登录后，`GET /api/providers/drill` 返回当前账户最近 20 条记录和最多 8 个普通试听任务，活动任务优先。`POST /api/providers/drill` 的 action 可为 `check`、`timeout`、`http503` 或 `undo`。切换和撤销需带上次读取的 revision，遇到 HTTP 409 先刷新。探测在本地运行，不联系外部供应商，不消耗积分。工作进程在首次派发前读取路线，保留任务、快照与预留积分。已派发任务、重试及单独的自动恢复测试保持原路线，撤销不会改写历史输出。
+
+**繁體中文** · 啟動 API 和工作程序前套用 `0039_provider_drills.sql`。登入後，`GET /api/providers/drill` 傳回目前帳號最近 20 筆記錄和最多 8 個普通試聽任務，進行中的任務優先。`POST /api/providers/drill` 的 action 可為 `check`、`timeout`、`http503` 或 `undo`。切換和復原須附上次讀取的 revision，遇到 HTTP 409 先重新整理。檢查在本機執行，不聯絡外部供應商，不消耗點數。工作程序在首次派發前讀取路線，保留任務、快照與預留點數。已派發任務、重試及獨立的自動復原測試保留原路線，復原不會改寫歷史輸出。
+
+<a id="s141"></a>
+
+### S141 · Backup & restore drill / 备份与恢复演练 / 備份與還原演練
+
+**English** · Open **Projects → Backup & restore drill → Create snapshot**. After **Integrity verified**, review **View manifest** and choose **Download snapshot**. To rehearse from disk, use **Open a saved snapshot** for the same project. **Verify integrity** repeats the checks. **Run restore drill** checks the file again, remaps references and reads the restored rows back. **Restore drill passed** shows the entry count and **Isolated namespace**. Choose **Inspect restored version** to check lyrics, melody note count, draft branches and generated output. **Undo restore** or closing the panel removes the temporary copy.
+
+**简体中文** · 打开「项目 → 备份与恢复演练 → 创建快照」。看到「完整性校验通过」后，点「查看清单」核对内容，再点「下载快照」。在同一项目用「打开已保存的快照」选择本地文件。「校验完整性」可重复检查。「运行恢复演练」会再次校验文件、重建引用并逐条回读。「恢复演练成功」显示条目数和「隔离命名空间」。用「查看恢复的版本」核对歌词、旋律音符数、草稿分支和生成结果。点「撤销恢复」或关闭面板可清除临时副本。
+
+**繁體中文** · 開啟「專案 → 備份與還原演練 → 建立快照」。看到「完整性驗證通過」後，點選「檢視清單」核對內容，再點選「下載快照」。在同一專案用「開啟已儲存的快照」選擇本機檔案。「驗證完整性」可重複檢查。「執行還原演練」會再次驗證檔案、重建參照並逐筆回讀。「還原演練成功」顯示筆數和「隔離命名空間」。用「檢視還原的版本」核對歌詞、旋律音符數、草稿分支和生成結果。點選「撤銷還原」或關閉面板可清除暫存副本。
+
+**English** · Authenticated `GET /api/projects/{project_id}/backup` reads an active project in a single read-only, repeatable-read transaction. The `quya-backup` v1 TAR holds six JSON documents covering project details and budget, songs, versions, lyrics, generation references and draft history. History includes melody, alignment, merges and attachments. A checkout can make `source_revision` differ from `source_snapshot_revision`. The latter points to the actual retained snapshot. Audio, account data and credit transactions are excluded.
+
+**简体中文** · 登录后，`GET /api/projects/{project_id}/backup` 在同一个只读可重复读事务中获取未移入回收站的项目。`quya-backup` v1 TAR 的六份 JSON 分别保存项目资料和预算、歌曲、版本、歌词、生成任务引用及草稿历史。历史包含旋律、对齐、合并和挂载。切回旧快照后，写入修订号 `source_revision` 可能与实际快照 `source_snapshot_revision` 不同。备份不含音频、账户数据和积分流水。
+
+**繁體中文** · 登入後，`GET /api/projects/{project_id}/backup` 在同一個唯讀可重複讀取交易中取得未移入資源回收筒的專案。`quya-backup` v1 TAR 的六份 JSON 分別儲存專案資料和預算、歌曲、版本、歌詞、生成任務參照及草稿歷史。歷史包含旋律、對齊、合併與掛載。切回舊快照後，寫入修訂號 `source_revision` 可能與實際快照 `source_snapshot_revision` 不同。備份不含音訊、帳號資料和點數明細。
+
+**English** · On HTTPS or localhost, `readBackup` checks the TAR structure, `SHA256SUMS` for `manifest.json`, each file's SHA-256, sizes, counts and links. **Snapshot damaged or incomplete** and **Incompatible backup version** indicate different failures. Either failure or a project mismatch stops the import before allocation. `restoreBackup` builds six browser memory tables per drill. Draft and attachment counts describe subsets of those rows. No file is uploaded, no live records change, and queued jobs remain inert.
+
+**简体中文** · 通过 HTTPS 或 localhost 访问。 `readBackup` 检查 TAR 结构，用 `SHA256SUMS` 核对 `manifest.json`，再核对各文件的 SHA-256、大小、记录数和引用。「快照损坏或不完整」「备份版本不兼容」或项目不匹配时，在分配命名空间前停止，不写入数据。`restoreBackup` 在浏览器内存建立六张表。草稿和挂载数已包含在对应记录中。文件不上传，在线项目不变，排队任务不会执行。
+
+**繁體中文** · 透過 HTTPS 或 localhost 存取。`readBackup` 檢查 TAR 結構，用 `SHA256SUMS` 核對 `manifest.json`，再核對各檔案的 SHA-256、大小、記錄數與參照。「快照損壞或不完整」「備份版本不相容」或專案不符時，在分配命名空間前停止，不寫入資料。`restoreBackup` 在瀏覽器記憶體建立六張表。草稿與掛載數已包含在對應記錄中。檔案不上傳，線上專案不變，排隊任務不會執行。
+
+**Targeted checks / 定向验证 / 定向驗證**
+
+~~~sh
+cargo test --locked --offline -j 1 -p quya-server --lib --bin quya-server -- provider_drill project_backup_ project_export_ --test-threads=1
+cd web
+node --experimental-strip-types --test --test-isolation=none --test-concurrency=1 --test-reporter=spec --test-name-pattern='^(provider drill|project backup|backup integrity|project export and backup)' tests/ui/providerSettings.test.mjs tests/providerDrillSql.test.mjs tests/projectExport.test.mjs tests/ui/backupIntegrity.test.mjs tests/ui/projectExport.test.mjs
+~~~

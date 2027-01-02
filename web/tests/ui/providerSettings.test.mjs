@@ -4,6 +4,7 @@ import test from 'node:test'
 import { act, h, mount } from './render.mjs'
 import { isProviderHealth, providerHealthCopy } from '../../src/providerHealth.ts'
 
+const { window, document } = globalThis
 const { App } = createRequire(import.meta.url)('../../src/App.tsx')
 const path = '/settings/providers'
 const connected = {
@@ -160,4 +161,117 @@ test('provider copy is complete and inconsistent or malformed reports are reject
     { status: 'failed' }, { status: 'timeout', models: [] }, { detail: 'synthetic' },
     { models: [null] }, { models: [{ id: 'mock-music', capability: 'unknown' }] },
   ]) assert.equal(isProviderHealth({ ...connected, ...patch }), false)
+})
+
+const { isDrillReport, providerDrillCopy } = createRequire(import.meta.url)('../../src/providerDrill.ts')
+const taskId = '10000000-0000-4000-8000-000000000010'
+const task = { id: taskId, status: 'running', progress_percent: 25, provider: null }
+const probe = { status: 'healthy', latency_ms: 3 }
+const check = { action: 'check', primary: probe, standby: probe, active: 'mock_a', checked_at: '2027-01-02T12:00:00Z' }
+const checked = { revision: 1, records: [check], tasks: [task] }
+const outage = {
+  ...check, action: 'timeout', active: 'mock_b', primary: { status: 'timeout', latency_ms: 25 },
+  checked_at: '2027-01-02T12:00:01Z',
+}
+const switched = { revision: 2, records: [outage, check], tasks: [{ ...task, progress_percent: 60 }] }
+
+test('provider drill in English checks both routes, switches a running task to standby and undoes without losing it', async t => {
+  const { open, container, state, click, calls, button } = browser(t)
+  await open()
+  assert.match(container.textContent, /Provider settings.*Provider failover drill/)
+  const reply = data => { state.respond = () => Response.json(data) }
+  reply(checked)
+  await click('Run health checks')
+  assert.match(container.textContent, /Active provider · Mock A.*Primary · Mock AHealthyLatency · 3 ms.*Standby · Mock BHealthy/)
+  assert.ok(container.textContent.includes(taskId + 'Running · 25%'))
+  reply(switched)
+  await click('Simulate timeout')
+  assert.match(container.textContent, /Active provider · Mock B.*Failure reason · Timed outLatency · 25 ms.*Drill history.*Switched to standby/)
+  assert.ok(container.textContent.includes(taskId + 'Running · 60%'))
+  assert.equal(container.findAll('TIME')[1].getAttribute('dateTime'), outage.checked_at)
+  const completed = { ...switched, tasks: [{ ...task, status: 'succeeded', progress_percent: 100, provider: 'mock_b' }] }
+  reply(completed)
+  await click('Refresh drill')
+  assert.ok(container.textContent.includes(taskId + 'Completed · 100% · Mock B'))
+  reply({ ...completed, revision: 3, records: [
+    { ...check, action: 'undo', checked_at: '2027-01-02T12:00:04Z' }, ...completed.records,
+  ] })
+  await click('Undo switch')
+  assert.match(container.textContent, /Active provider · Mock A.*Primary restored.*Switched to standby.*Health check/)
+  assert.ok(container.textContent.includes(taskId + 'Completed · 100% · Mock B'))
+  assert.equal(button('Simulate HTTP 503').getAttribute('disabled'), null)
+  assert.deepEqual(calls.slice(1).map(({ url, options }) => {
+    assert.equal(url, '/api/providers/drill')
+    assert.equal(options.cache, 'no-store')
+    return options.method === 'POST' ? JSON.parse(options.body) : 'GET'
+  }), [{ action: 'check' }, { action: 'timeout', revision: 1 }, 'GET', { action: 'undo', revision: 2 }])
+})
+
+test('provider drill simulates HTTP 503 once, rechecks without resetting and translates all controls', async t => {
+  const { open, state, language, click, calls, container, button } = browser(t)
+  await open()
+  state.respond = () => Response.json(checked)
+  await click('Refresh drill')
+  const failure = { ...outage, action: 'http503', primary: { status: 'http503', latency_ms: 0 } }
+  const pending = Promise.withResolvers()
+  state.respond = () => pending.promise
+  await act(async () => {
+    const control = button('Simulate HTTP 503')
+    control.emit('click')
+    control.emit('click')
+  })
+  assert.equal(calls.length, 3)
+  assert.deepEqual(JSON.parse(calls[2].options.body), { action: 'http503', revision: 1 })
+  await act(async () => pending.resolve(Response.json({ ...switched, records: [failure, check] })))
+  assert.match(container.textContent, /HTTP 503 · Service unavailableLatency · <1 ms/)
+  await language('zh-CN')
+  assert.match(container.textContent, /供应商故障切换演练台.*撤销切换.*当前供应商 · Mock B.*失败原因 · HTTP 503 · 服务不可用.*演练记录/)
+  state.respond = () => Response.json({ ...switched, revision: 3, records: [{ ...failure, action: 'check' }, failure, check] })
+  await click('运行健康检查')
+  await language('zh-TW')
+  assert.match(container.textContent, /供應商故障切換演練台.*復原切換.*目前供應商 · Mock B.*HTTP 503 · 服務無法使用.*執行中.*演練記錄/)
+  assert.equal(calls.length, 4)
+  for (const lang of ['zh-CN', 'zh-TW']) {
+    assert.deepEqual(Object.keys(providerDrillCopy[lang]).sort(), Object.keys(providerDrillCopy.en).sort())
+    assert.ok(Object.values(providerDrillCopy[lang]).every(label => label.trim()))
+  }
+})
+
+test('provider drill blocks stale switches and ignores late or contradictory receipts until refresh', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { open, state, click, button, container } = browser(t)
+  await open()
+  state.respond = () => Response.json(checked)
+  await click('Run health checks')
+  state.respond = () => new Response(null, { status: 409 })
+  await click('Simulate timeout')
+  assert.match(container.textContent, /The drill changed/)
+  assert.notEqual(button('Simulate timeout').getAttribute('disabled'), null)
+  state.respond = () => Response.json(switched)
+  await click('Refresh drill')
+  const pending = Promise.withResolvers()
+  state.respond = () => pending.promise
+  await click('Undo switch')
+  await act(async () => t.mock.timers.tick(8000))
+  assert.match(container.textContent, /Could not confirm the route/)
+  state.respond = () => Response.json(switched)
+  await click('Refresh drill')
+  await act(async () => pending.resolve(Response.json(checked)))
+  assert.match(container.textContent, /Active provider · Mock B/)
+  state.respond = () => Response.json({ ...switched, revision: 3, records: [check, outage, check] })
+  await click('Run health checks')
+  assert.match(container.textContent, /Could not confirm the route/)
+  assert.doesNotMatch(container.textContent, /Active provider · Mock A/)
+})
+
+test('provider drill rejects invalid status, progress, route and history data', () => {
+  assert.equal(isDrillReport({ revision: 0, records: [], tasks: [] }), true)
+  for (const patch of [
+    { revision: -1 }, { records: [] }, { tasks: [task, task] }, { tasks: [{ ...task, progress_percent: 100 }] },
+    { tasks: [{ ...task, provider: 'mock_b' }] }, { tasks: [null] }, { records: [null] },
+    { records: [{ ...check, active: 'mock_b' }] }, { records: [{ ...check, checked_at: 'invalid' }] },
+    { records: [{ ...check, primary: { ...probe, latency_ms: -1 } }] }, { records: [{ ...check, standby: outage.primary }] },
+  ]) assert.equal(isDrillReport({ ...checked, ...patch }), false)
+  assert.equal(isDrillReport(switched, checked, 'http503'), false)
+  assert.equal(isDrillReport(checked, switched), false)
 })

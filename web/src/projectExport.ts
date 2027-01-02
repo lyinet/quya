@@ -52,7 +52,7 @@ function index(rows: Row[], field = 'id') {
   return result
 }
 
-function checkLinks(projectId: string, [project, songs, versions, lyrics, jobs]: Row[][]) {
+export function checkLinks(projectId: string, [project, songs, versions, lyrics, jobs]: Row[][]) {
   check(project[0]?.id === projectId && typeof project[0].name === 'string')
   const songMap = index(songs)
   const versionMap = index(versions)

@@ -4,6 +4,8 @@ import type { RequestApi } from './WorkspaceApi'
 import { Locale } from './locale'
 import { ProjectDetails, ProjectStatsPanel } from './ProjectStatsPanel'
 import { ShareLinks } from './ShareLinks'
+import { ProjectBackupPanel } from './ProjectBackupPanel'
+import { projectBackupCopy } from './projectBackupCopy'
 import { ProjectExportPanel } from './ProjectExportPanel'
 import { ProjectBudgetPanel } from './ProjectBudgetPanel'
 import { ProjectTakeComparisonPanel } from './ProjectTakeComparisonPanel'
@@ -19,7 +21,7 @@ import {
 } from './projects'
 import type { Project, ProjectLanguage, ProjectTemplate, TemplateDetail } from './projects'
 
-type Operation = { kind: 'template' | 'clone' | 'fromTemplate' | 'rename' | 'remove' | 'preview' | 'stats' | 'details' | 'export' | 'release' | 'budget' | 'takeComparison', id: string }
+type Operation = { kind: 'template' | 'clone' | 'fromTemplate' | 'rename' | 'remove' | 'preview' | 'stats' | 'details' | 'export' | 'backup' | 'release' | 'budget' | 'takeComparison', id: string }
 type Notice = 'templateSaved' | 'projectCloned' | 'projectCreated' | 'renamed' | 'removed'
 type Copy = typeof projectCopy[ProjectLanguage]
 
@@ -141,7 +143,7 @@ export function ProjectLibrary({ api, onProjectsChanged }: { api: RequestApi, on
   }
 
   function submit() {
-    if (!operation || busy || kind === 'preview' || kind === 'remove' || kind === 'stats' || kind === 'details' || kind === 'budget' || kind === 'takeComparison') return
+    if (!operation || busy || kind === 'preview' || kind === 'remove' || kind === 'backup' || kind === 'stats' || kind === 'details' || kind === 'budget' || kind === 'takeComparison') return
     const payload = copyProjectPayload(name, description)
     if (!payload.name || [...payload.name].length > 120) {
       setValidation(namingTemplate ? 'invalidName' : 'nameRequired')
@@ -260,6 +262,9 @@ export function ProjectLibrary({ api, onProjectsChanged }: { api: RequestApi, on
             aria-expanded={operation?.id === project.id && kind === 'export'}
             onClick={() => open('export', project)}>{exportCopy[lang].open}</button>
           <button type="button" className="text-button" disabled={busy}
+            aria-expanded={operation?.id === project.id && kind === 'backup'}
+            onClick={() => open('backup', project)}>{projectBackupCopy[lang].open}</button>
+          <button type="button" className="text-button" disabled={busy}
             aria-expanded={operation?.id === project.id && kind === 'release'}
             onClick={() => open('release', project)}>{releasePackageCopy[lang].open}</button>
           <button type="button" className="text-button" disabled={busy}
@@ -273,6 +278,8 @@ export function ProjectLibrary({ api, onProjectsChanged }: { api: RequestApi, on
         {operation?.id === project.id && kind === 'budget' && <ProjectBudgetPanel api={api} project={project} lang={lang} copy={copy} close={close} />}
         {operation?.id === project.id && kind === 'takeComparison' && <ProjectTakeComparisonPanel api={api} project={project} lang={lang} copy={copy} close={close} />}
         {operation?.id === project.id && kind === 'details' && <ProjectDetails api={api} project={project} lang={lang} close={close} />}
+        {operation?.id === project.id && kind === 'backup' &&
+          <ProjectBackupPanel key={project.user_id + ':' + project.id} api={api} project={project} lang={lang} close={close} />}
         {operation?.id === project.id && (kind === 'export' || kind === 'release') &&
           <ProjectExportPanel key={kind + ':' + project.user_id} api={api} project={project} lang={lang}
             release={kind === 'release'} close={close} />}

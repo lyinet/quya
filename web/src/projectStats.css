@@ -27,3 +27,21 @@
 .project-export li { margin-block: .6rem; font-size: .85rem; }
 .project-export code { display: block; color: var(--muted); overflow-wrap: anywhere; }
 .project-export [role="alert"] { color: var(--danger, var(--ink)); }
+
+.project-backup > p { margin-block: .5rem; }
+.project-backup label { display: grid; gap: .35rem; max-width: 100%; min-width: 0; }
+.project-backup input, .project-backup select { max-width: 100%; min-width: 0; }
+.project-backup .account-actions { margin-block: 1rem; flex-wrap: wrap; }
+.project-backup .backup-preview {
+  display: grid;
+  gap: .65rem;
+  padding: .85rem;
+  border-inline-start: 3px solid var(--accent);
+  background: var(--bg);
+}
+.backup-preview blockquote {
+  white-space: pre-wrap;
+  overflow: auto;
+  max-height: 12rem;
+  line-height: 1.6;
+}

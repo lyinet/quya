@@ -1,4 +1,5 @@
 //! A single read-only snapshot. Only the listed fields leave the workspace.
+mod backup;
 use futures_util::TryStreamExt;
 use ring::digest::{SHA256, digest};
 use serde::Serialize;
@@ -89,21 +90,40 @@ fn finish_file(
     })
 }
 
-fn seal(mut archive: Vec<u8>, project_id: Uuid, files: Vec<Entry>) -> Result<Vec<u8>> {
+fn append(archive: &mut Vec<u8>, path: &'static str, body: &[u8]) -> Result<Entry> {
     let start = archive.len();
     archive.resize(start + BLOCK, 0);
+    archive.extend_from_slice(body);
+    finish_file(archive, start, path, 1)
+}
+
+fn seal(mut archive: Vec<u8>, project_id: Uuid, files: Vec<Entry>) -> Result<Vec<u8>> {
     let manifest = serde_json::json!({
         "format": "quya-project", "version": 1, "project_id": project_id, "files": files
     });
-    serde_json::to_writer(&mut archive, &manifest)
-        .map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
-    finish_file(&mut archive, start, "manifest.json", 1)?;
+    let body = serde_json::to_vec(&manifest).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    append(&mut archive, "manifest.json", &body)?;
     archive.resize(archive.len() + 2 * BLOCK, 0);
     Ok(archive)
 }
 
 impl Workspace {
     pub async fn export_project(&self, project_id: Uuid) -> Result<Vec<u8>> {
+        let (archive, entries, _) = self.project_files(project_id, &FILES).await?;
+        seal(archive, project_id, entries)
+    }
+
+    pub async fn backup_project(&self, project_id: Uuid) -> Result<Vec<u8>> {
+        let (archive, entries, captured_at) =
+            self.project_files(project_id, &backup::FILES).await?;
+        backup::seal(archive, project_id, entries, captured_at)
+    }
+
+    async fn project_files(
+        &self,
+        project_id: Uuid,
+        files: &[(&'static str, &'static str)],
+    ) -> Result<(Vec<u8>, Vec<Entry>, time::OffsetDateTime)> {
         let mut tx = self.db.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx)
@@ -112,8 +132,9 @@ impl Workspace {
             .execute(&mut *tx)
             .await?;
         let mut archive = Vec::new();
-        let mut entries = Vec::with_capacity(FILES.len());
-        for (path, projection) in FILES {
+        let captured_at = time::OffsetDateTime::now_utc();
+        let mut entries = Vec::with_capacity(files.len());
+        for &(path, projection) in files {
             // PostgreSQL serializes a row at a time, preserving JSONB sections,
             // big integers and timestamps without buffering a second project.
             let sql = format!("SELECT row_to_json(item)::text FROM ({projection}) item");
@@ -143,7 +164,7 @@ impl Workspace {
             entries.push(finish_file(&mut archive, start, path, count)?);
         }
         tx.commit().await?;
-        seal(archive, project_id, entries)
+        Ok((archive, entries, captured_at))
     }
 }
 

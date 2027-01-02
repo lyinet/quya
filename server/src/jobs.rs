@@ -321,7 +321,7 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
 
     async fn execute(
         &self,
-        job: &QueueJob,
+        job: &mut QueueJob,
         progress: &impl preview::PreviewProgress,
     ) -> sqlx::Result<Option<Action>> {
         let delay = if self.simulate_progress {
@@ -398,7 +398,7 @@ impl<P: LlmProvider + MusicProvider + ImageProvider, S: ArtifactStore> Worker<P,
         self.persist(&mut tx, &mut job, action).await?;
         tx.commit().await?;
         if job.status == JobStatus::Running {
-            let Some(action) = self.execute(&job, &self.db).await? else {
+            let Some(action) = self.execute(&mut job, &self.db).await? else {
                 // Lost the lease or cancelled before storing any audio.
                 return Ok(true);
             };
@@ -448,9 +448,15 @@ mod tests {
     struct Trace {
         stages: std::sync::Mutex<Vec<PreviewStage>>,
         stop_at: Option<PreviewStage>,
+        standby_for: Option<Uuid>,
     }
 
     impl preview::PreviewProgress for Trace {
+        async fn standby(&self, user_id: Uuid) -> sqlx::Result<bool> {
+            assert_eq!(self.stages.lock().unwrap().last(), Some(&Rendering));
+            Ok(self.standby_for == Some(user_id))
+        }
+
         async fn record(&self, _: &QueueJob, stage: PreviewStage) -> sqlx::Result<bool> {
             if self.stop_at == Some(stage) {
                 return Ok(false);
@@ -524,14 +530,14 @@ mod tests {
                 stop_at: Some(stop),
                 ..Trace::default()
             };
-            assert!(worker.execute(&job, &trace).await.unwrap().is_none());
+            assert!(worker.execute(&mut job, &trace).await.unwrap().is_none());
             assert_eq!(trace.stages.into_inner().unwrap(), expected);
             assert!(!root.exists());
         }
         params["simulate_failure"] = json!(true);
         job.prompt = Some(params.to_string());
         let trace = Trace::default();
-        let outcome = worker.execute(&job, &trace).await.unwrap().unwrap();
+        let outcome = worker.execute(&mut job, &trace).await.unwrap().unwrap();
         assert_eq!(trace.stages.into_inner().unwrap(), [Preparing]);
         assert_eq!(job.advance(outcome), Some(0));
         assert_eq!((job.status, job.cost_credits), (Failed, 0));
@@ -565,7 +571,7 @@ mod tests {
             job.prompt = Some(params.to_string());
             assert_eq!(job.advance(Action::Claim), Some(LEASE_SECONDS));
             let trace = Trace::default();
-            let outcome = worker.execute(&job, &trace).await.unwrap().unwrap();
+            let outcome = worker.execute(&mut job, &trace).await.unwrap().unwrap();
             assert_eq!(
                 trace.stages.into_inner().unwrap(),
                 [Preparing, Rendering, Saving]
@@ -710,7 +716,7 @@ mod tests {
         ] {
             let mut job = queued(kind);
             job.advance(Action::Claim);
-            let outcome = worker.execute(&job, &worker.db).await.unwrap().unwrap();
+            let outcome = worker.execute(&mut job, &worker.db).await.unwrap().unwrap();
             job.advance(outcome);
             assert_eq!((job.status, job.cost_credits), (Succeeded, cost));
             assert!(job.result.unwrap()[field].is_string());
@@ -722,7 +728,7 @@ mod tests {
             let mut job = queued(kind);
             job.prompt = prompt;
             job.advance(Action::Claim);
-            let outcome = worker.execute(&job, &worker.db).await.unwrap().unwrap();
+            let outcome = worker.execute(&mut job, &worker.db).await.unwrap().unwrap();
             job.advance(outcome);
             assert_eq!((job.status, job.attempts), (Failed, 1));
             assert_eq!(job.error_code.as_deref(), Some(code));

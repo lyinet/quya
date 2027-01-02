@@ -29,18 +29,19 @@ use quya_server::{
     },
     drafts::{ComparedVersion, RestoreLyrics, VersionComparison},
     generations::{
-        CancelQueuedGenerations, DefaultProviderProfile, DuplicateProviderProfile, Generation,
-        GenerationAction, GenerationAttachment, GenerationBatch, GenerationHistory, GenerationItem,
-        GenerationOutcome, GenerationQueue, GenerationReceipt, ProviderProfile,
-        ProviderProfileCopy, ProviderProfiles, QueueCancellation, QueueMove, QueueRetry,
-        QueuedPreview, RenameProviderProfile, ReorderGeneration, RetryFailedGenerations,
-        SetQueuePause, SubmitGeneration,
+        CancelQueuedGenerations, DefaultProviderProfile, DrillTask, DuplicateProviderProfile,
+        Generation, GenerationAction, GenerationAttachment, GenerationBatch, GenerationHistory,
+        GenerationItem, GenerationOutcome, GenerationQueue, GenerationReceipt, ProviderDrill,
+        ProviderProfile, ProviderProfileCopy, ProviderProfiles, QueueCancellation, QueueMove,
+        QueueRetry, QueuedPreview, RenameProviderProfile, ReorderGeneration,
+        RetryFailedGenerations, RunDrill, SetQueuePause, SubmitGeneration,
     },
     project_budget::{ProjectBudget, ProjectBudgetError},
     project_comparison::{
         ProjectComparisonError, ProjectTake, ProjectTakeComparison, ProjectTakeHistory,
     },
     project_trash::{PurgeProject, RestoreProject, TrashedProject},
+    providers::{DrillAction, DrillProbe, DrillRecord, ProbeStatus},
     repository::{TemplateError, Workspace},
     shares::{CreatedShare, ShareDuration, ShareLink, ShareScope, SharedLyrics, SharedVersion},
     version_batch::{BatchAction, BatchStatus, VersionBatch, VersionOutcome},
@@ -103,6 +104,7 @@ pub(super) fn routes() -> Router<AppState> {
             put(vote_project_comparison),
         )
         .route("/projects/{project_id}/export", get(export_project))
+        .route("/projects/{project_id}/backup", get(backup_project))
         .route(
             "/projects/{project_id}/template",
             post(save_project_template),
@@ -511,7 +513,22 @@ async fn project(Session(repo): Session, path: Id) -> Result<Json<Project>, ApiE
 async fn export_project(Session(repo): Session, path: Id) -> Result<Response, ApiError> {
     let project_id = id(path)?;
     let archive = repo.export_project(project_id).await?;
-    let name = format!("attachment; filename=\"quya-project-{project_id}.tar\"");
+    project_tar("project", project_id, archive)
+}
+
+/// Read-only backup with draft branches, attachment links and an integrity manifest.
+#[utoipa::path(get, path = "/projects/{project_id}/backup", params(("project_id" = Uuid, Path)),
+    responses((status = 200, body = Vec<u8>, content_type = "application/x-tar"),
+        (status = 400, body = ErrorResponse), (status = 401, body = ErrorResponse),
+        (status = 404, body = ErrorResponse), (status = 500, body = ErrorResponse)),
+    security(("bearerAuth" = [])))]
+async fn backup_project(Session(repo): Session, path: Id) -> Result<Response, ApiError> {
+    let project_id = id(path)?;
+    project_tar("backup", project_id, repo.backup_project(project_id).await?)
+}
+
+fn project_tar(kind: &str, project_id: uuid::Uuid, archive: Vec<u8>) -> Result<Response, ApiError> {
+    let name = format!("attachment; filename=\"quya-{kind}-{project_id}.tar\"");
     Ok((
         [
             (header::CONTENT_TYPE, "application/x-tar"),
@@ -1087,13 +1104,14 @@ impl Modify for BearerAuth {
         project_templates, save_project_template, clone_project,
         create_project_from_template, template_detail, rename_project_template, delete_project_template,
         project, project_stats, project_budget, set_project_budget, project_takes, start_project_comparison,
-        vote_project_comparison, project_comparison_history, export_project, songs, create_song, song, versions, create_version, version,
+        vote_project_comparison, project_comparison_history, export_project, backup_project, songs, create_song, song, versions, create_version, version,
         discussion::get, discussion::change,
         shares::create, shares::list, shares::revoke, shares::read, shares::check,
         version_tree, batch_versions, search_versions, set_tags, set_milestone, set_favorite, set_release, set_rating,
         blind_results, record_blind_result, clear_blind_results,
         drafts::list, drafts::analyze, drafts::detail, drafts::save, drafts::history, drafts::snapshot, drafts::change_head,
         drafts::reuse, drafts::release_sheet, drafts::lyric_pair, drafts::compare_versions, drafts::restore_lyrics,
+        generations::drill, generations::run_drill,
         generations::profiles, generations::set_default_profile, generations::profile_copies,
         generations::duplicate_profile, generations::rename_profile,
         generations::delete_profile,
@@ -1108,6 +1126,7 @@ impl Modify for BearerAuth {
         VersionDiscussion, DiscussionChange, CommentAction, CommentThread, VersionComment, CommentAnchor, LyricLine,
         ShareScope, ShareDuration, ShareLink, CreatedShare, SharedLyrics, SharedVersion,
         VersionBatch, BatchAction, VersionOutcome, BatchStatus,
+        DrillAction, DrillProbe, DrillRecord, ProbeStatus, ProviderDrill, DrillTask, RunDrill,
         GenerationAction, GenerationBatch, GenerationReceipt, GenerationItem, GenerationOutcome,
         VersionNode, VersionComparison, ComparedVersion, VersionSearch, SetVersionTags, SetMilestone, SetFavorite, SetRelease, SetRating, SetBlindResult, BlindResult, BlindScore,
         CreditAudit, AuditBalances, AuditEntry, AuditProject, AuditTotals,

@@ -1497,6 +1497,20 @@ async fn project_export_requires_a_session_and_documents_binary_output() {
 }
 
 #[tokio::test]
+async fn project_backup_requires_a_session_and_documents_binary_output() {
+    let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
+    let endpoint = &doc["paths"]["/api/projects/{project_id}/backup"]["get"];
+    assert_eq!(endpoint["security"], json!([{"bearerAuth": []}]));
+    assert!(endpoint["responses"]["200"]["content"]["application/x-tar"].is_object());
+    for status in ["400", "401", "404", "500"] {
+        assert!(endpoint["responses"][status].is_object());
+    }
+    let app = app_with_state(AppState::unconfigured());
+    let path = format!("/api/projects/{}/backup", Uuid::nil());
+    request(&app, "", &path, None, StatusCode::UNAUTHORIZED).await;
+}
+
+#[tokio::test]
 async fn project_archive_is_private_read_only_and_excludes_trashed_projects() {
     with_database(|db| async move {
         let owner = user(&db).await;

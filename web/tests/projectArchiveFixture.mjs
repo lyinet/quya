@@ -39,11 +39,15 @@ export function releaseExample() {
   return docs
 }
 
-export function archive(docs = example(), edit = () => {}) {
+export function archive(docs = example(), edit = () => {}, backup = false) {
   const parts = []
   const manifest = { format: 'quya-project', version: 1, project_id: docs['project.json'].id, files: [] }
+  if (backup) Object.assign(manifest, {
+    format: 'quya-backup', snapshot_id: '10000000-0000-4000-8000-000000000020',
+    captured_at: '2027-01-02T12:00:00Z',
+  })
   function add(path, data) {
-    const body = Buffer.from(JSON.stringify(data))
+    const body = Buffer.from(path === 'SHA256SUMS' ? data : JSON.stringify(data))
     const header = Buffer.alloc(512)
     header.write(path)
     header.write('0000600', 100)
@@ -59,6 +63,33 @@ export function archive(docs = example(), edit = () => {}) {
   }
   for (const [path, data] of Object.entries(docs)) manifest.files.push(add(path, data))
   edit(manifest)
-  add('manifest.json', manifest)
+  const meta = add('manifest.json', manifest)
+  if (backup) add('SHA256SUMS', meta.sha256 + '  manifest.json\n')
   return new globalThis.Blob([...parts, Buffer.alloc(1024)], { type: 'application/x-tar' })
+}
+
+export function backupExample(id = 'p1') {
+  const data = example(id)
+  Object.assign(data['project.json'], { description: 'Demo', budget_credits: '100' })
+  const base = {
+    version_id: 'one', sections: [{ kind: 'verse', text: 'Synthetic tide', chords: ['Am'] }],
+    melody: [{ start: 0, end: 4, pitch: 60 }], alignment: null,
+  }
+  data['lyrics.json'] = [{ ...structuredClone(base), editable: true, revision: 6,
+    head_revision: 2, forbidden_words: [] }]
+  data['history.json'] = [
+    { ...base, sections: [{ kind: 'verse', text: 'Before' }], revision: 1, parent_revision: null,
+      fork: false, merge_revision: null, attached_version_id: null },
+    { ...base, revision: 2, parent_revision: 1, fork: false, merge_revision: null, attached_version_id: 'two' },
+    { ...base, revision: 3, parent_revision: 1, fork: true, merge_revision: null, attached_version_id: null },
+    { ...base, revision: 5, parent_revision: 2, fork: true, merge_revision: 3, attached_version_id: null },
+  ]
+  Object.assign(data['generations.json'][0], { source_revision: 6, source_snapshot_revision: 2 })
+  data['generations.json'].push({ source_revision: 5, source_snapshot_revision: 5, id: 'waiting', song_id: 'song', source_version_id: 'one',
+    version_id: null, status: 'queued' })
+  return data
+}
+
+export function backupArchive(data = backupExample(), edit) {
+  return archive(data, edit, true)
 }

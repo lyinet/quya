@@ -3,6 +3,8 @@ use super::*;
 use crate::domain::PreviewStage;
 
 pub(super) trait PreviewProgress: Sync {
+    fn standby(&self, user_id: Uuid) -> impl Future<Output = sqlx::Result<bool>> + Send;
+
     /// False means this attempt no longer owns the job. Stop without settling.
     fn record(
         &self,
@@ -12,6 +14,10 @@ pub(super) trait PreviewProgress: Sync {
 }
 
 impl PreviewProgress for PgPool {
+    async fn standby(&self, user_id: Uuid) -> sqlx::Result<bool> {
+        crate::generations::drill_standby(self, user_id).await
+    }
+
     async fn record(&self, job: &QueueJob, stage: PreviewStage) -> sqlx::Result<bool> {
         // Serialize with cancellation and the status trigger. Check the deadline
         // after locking, then release the lock before any provider or file I/O.
@@ -40,7 +46,7 @@ impl PreviewProgress for PgPool {
 }
 
 pub(super) async fn run(
-    job: &QueueJob,
+    job: &mut QueueJob,
     provider: &impl MusicProvider,
     store: &impl ArtifactStore,
     progress: &impl PreviewProgress,
@@ -62,8 +68,16 @@ pub(super) async fn run(
     if !progress.record(job, Rendering).await? {
         return Ok(None);
     }
+    if !step.is_zero() {
+        sleep(step).await;
+    }
     let retry = job.attempts > 1;
-    let rendered = if let Some(decision) = job.recovery {
+    let rendered = if let Some(decision) = &mut job.recovery {
+        // Preserve explicit recovery scenarios and reconciliation of retries.
+        // A drill never reclaims a job or replaces its reserved credits.
+        if !retry && scenario.is_none() && progress.standby(job.user_id).await? {
+            decision.provider = MockRoute::MockB;
+        }
         let local = crate::providers::LocalMusicProvider {
             route: decision.provider,
             scenario,
@@ -77,9 +91,6 @@ pub(super) async fn run(
         Ok(media) => media,
         Err(error) => return Ok(Some(Action::Fail(Failure::Provider(error)))),
     };
-    if !step.is_zero() {
-        sleep(step).await;
-    }
     if !progress.record(job, Saving).await? {
         return Ok(None);
     }

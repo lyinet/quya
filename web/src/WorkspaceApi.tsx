@@ -1,6 +1,7 @@
 import { useText } from './locale'
 import { providerStatusPath } from './providerStatus'
 import { providerHealthPath } from './providerHealth'
+import { providerDrillPath } from './providerDrill'
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { apiError, clearSession, refreshSession } from './auth'
@@ -116,6 +117,7 @@ export function useWorkspaceApi({ session, setSession }: {
       response.status !== (options.method === 'POST' ? 201 : options.method === 'DELETE' ? 204 : 200)) {
       throw new TypeError('Unconfirmed sharing change')
     }
+    if (url === providerDrillPath && response.status !== 200) throw new TypeError('Incomplete drill response')
     if (url.endsWith('/discussion') && response.status !== 200) throw new TypeError('Incomplete discussion')
     if (url.startsWith('/api/credits/audit?') && response.status !== 200) {
       throw new TypeError('Incomplete credit audit')
@@ -138,7 +140,7 @@ export function useWorkspaceApi({ session, setSession }: {
       if (date && new Date(date).toUTCString() === date) onServerTime({ utc: Date.parse(date), receivedAt })
     }
     if (responseType === 'stream') return response.body as T
-    if (url.startsWith('/api/projects/') && url.endsWith('/export') &&
+    if (url.startsWith('/api/projects/') && (url.endsWith('/export') || url.endsWith('/backup')) &&
       (response.status !== 200 || response.headers.get('content-type')?.split(';')[0] !== 'application/x-tar')) {
       throw new TypeError('Incomplete project archive')
     }

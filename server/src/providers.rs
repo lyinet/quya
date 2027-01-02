@@ -7,9 +7,11 @@ use utoipa::ToSchema;
 use crate::domain::Inspiration;
 
 mod contract;
+mod drill;
 mod health;
 mod recovery;
 pub use contract::*;
+pub use drill::{DrillAction, DrillProbe, DrillRecord, ProbeStatus};
 pub use health::{
     HealthSimulation, ModelCapability, ProviderConnection, ProviderHealth, ProviderModel,
 };

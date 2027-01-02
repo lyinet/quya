@@ -4,11 +4,11 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { archive, example } from './projectArchiveFixture.mjs'
 import { exportCopy, verifyProjectArchive } from '../src/projectExport.ts'
-import { projectArchivePath, projectLanguage } from '../src/projects.ts'
+import { projectArchivePath, projectBackupPath, projectLanguage } from '../src/projects.ts'
 
 const verify = file => verifyProjectArchive(file, 'p1', new AbortController().signal)
 
-test('project export uses the five scoped projections for empty, foreign, active and trashed projects', t => {
+function projectFixture(t) {
   const db = new DatabaseSync(':memory:')
   t.after(() => db.close())
   const source = readFileSync(new URL('../../server/src/project_export.rs', import.meta.url), 'utf8')
@@ -38,8 +38,13 @@ test('project export uses the five scoped projections for empty, foreign, active
       ('denied','s1','b','music','failed',3,NULL,0,1,NULL,'{}','excluded',1,2),
       ('outside','s2','b','music','queued',0,NULL,0,1,NULL,'{}','excluded',1,2);
   `)
-  assert.deepEqual([...queries.keys()], ['PROJECT', 'SONGS', 'VERSIONS', 'LYRICS', 'GENERATIONS'])
   const read = (key, user = 'a', id = 'p1') => db.prepare(queries.get(key)).all({ $1: user, $2: id })
+  return { db, queries, read }
+}
+
+test('project export uses the five scoped projections for empty, foreign, active and trashed projects', t => {
+  const { db, queries, read } = projectFixture(t)
+  assert.deepEqual([...queries.keys()], ['PROJECT', 'SONGS', 'VERSIONS', 'LYRICS', 'GENERATIONS'])
   for (const key of queries.keys()) {
     assert.deepEqual(read(key, 'b'), [])
     assert.deepEqual(read(key, 'a', 'p2'), [])
@@ -103,4 +108,38 @@ test('project export rejects broken version and generation references even with 
     change(data)
     await assert.rejects(verify(archive(data)), TypeError)
   }
+})
+
+test('project backup SQL scopes all six documents and pins a checked-out revision with its attachment', t => {
+  assert.equal(projectBackupPath('p/1'), '/api/projects/p%2F1/backup')
+  const { db, queries, read } = projectFixture(t)
+  const source = readFileSync(new URL('../../server/src/project_export/backup.rs', import.meta.url), 'utf8')
+  for (const [, key, sql] of source.matchAll(/const (\w+): &str =\s*"([^"]+)";/g)) queries.set(key, sql)
+  assert.equal(queries.size, 6)
+  db.exec(`
+    ALTER TABLE projects ADD COLUMN budget_credits INTEGER DEFAULT 0;
+    ALTER TABLE lyrics ADD COLUMN head_revision INTEGER DEFAULT 1;
+    ALTER TABLE lyrics ADD COLUMN melody TEXT DEFAULT '[]';
+    ALTER TABLE lyrics ADD COLUMN alignment TEXT;
+    CREATE TABLE draft_snapshots(draft_id TEXT, revision INTEGER, parent_revision INTEGER,
+      merge_revision INTEGER, fork INTEGER, sections TEXT, melody TEXT, alignment TEXT);
+    INSERT INTO draft_snapshots VALUES ('draft',1,NULL,NULL,0,'[]','[]',NULL),
+      ('foreign',1,NULL,NULL,0,'excluded','[]',NULL);
+    CREATE TABLE draft_generation_attachments(draft_id TEXT, revision INTEGER, version_id TEXT);
+    INSERT INTO draft_generation_attachments VALUES ('draft',1,'leaf');
+    UPDATE generation_jobs SET params=json_set(params,'$.source_head_revision',1) WHERE id='job';
+  `)
+  for (const key of queries.keys()) {
+    assert.deepEqual(read(key, 'b'), [])
+    assert.deepEqual(read(key, 'a', 'p2'), [])
+    assert.equal(read(key, 'a', 'empty').length, Number(key === 'PROJECT'))
+    assert.doesNotMatch(JSON.stringify(read(key)), /excluded|user_id|audio_url|params|result|draft_id/)
+  }
+  assert.equal(read('PROJECT')[0].budget_credits, '0')
+  assert.equal(read('LYRICS')[0].head_revision, 1)
+  assert.equal(read('HISTORY')[0].attached_version_id, 'leaf')
+  assert.deepEqual(read('GENERATIONS').map(row => [row.id, row.source_revision, row.source_snapshot_revision]),
+    [['job', 2, 1], ['failed', 1, null]])
+  db.exec("UPDATE projects SET deleted_at=10 WHERE id='p1'")
+  for (const key of queries.keys()) assert.deepEqual(read(key), [])
 })

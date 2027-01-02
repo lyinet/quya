@@ -2601,3 +2601,38 @@ async fn generation_selection_is_song_scoped_and_settles_only_confirmed_holds() 
     })
     .await;
 }
+
+#[tokio::test]
+async fn provider_drill_requires_a_session_and_documents_conflicts() {
+    const PATH: &str = "/api/providers/drill";
+    let app = app_with_state(AppState::unconfigured());
+    request(&app, "", PATH, None, S::UNAUTHORIZED).await;
+    request(
+        &app,
+        "",
+        PATH,
+        Some(json!({"action":"check"})),
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
+    for method in ["get", "post"] {
+        let endpoint = &doc["paths"][PATH][method];
+        assert_eq!(endpoint["security"], json!([{"bearerAuth": []}]));
+        assert_eq!(
+            endpoint["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/ProviderDrill"
+        );
+    }
+    let post = &doc["paths"][PATH]["post"];
+    assert!(post["responses"]["409"].is_object());
+    assert_eq!(
+        post["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/RunDrill"
+    );
+    let error = crate::ApiError::from(quya_server::generations::GenerationError::DrillConflict);
+    assert_eq!(
+        (error.status, error.code),
+        (S::CONFLICT, "provider_drill_conflict")
+    );
+}

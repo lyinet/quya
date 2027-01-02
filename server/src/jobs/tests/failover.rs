@@ -36,8 +36,12 @@ async fn exercise(scenario: &str, expected: &[(MockRoute, Option<&str>, i32)], s
         assert_eq!(job.advance(Action::Claim), Some(LEASE_SECONDS));
         assert_eq!(job.attempts as usize, i + 1);
         assert_eq!(job.recovery, Some(PreviewRecovery::active(provider)));
-        let trace = Trace::default();
-        let action = worker.execute(&job, &trace).await.unwrap().unwrap();
+        // Explicit scenarios must retain their own sequence even during a drill.
+        let trace = Trace {
+            standby_for: Some(job.user_id),
+            ..Trace::default()
+        };
+        let action = worker.execute(&mut job, &trace).await.unwrap().unwrap();
         assert_eq!(job.advance(action), Some(delay));
         assert_eq!(job.error_code.as_deref(), code);
         assert_eq!(job.freeze_id, Some(hold));
@@ -131,5 +135,68 @@ fn recovery_policy_keeps_local_faults_on_the_current_route() {
             job.recovery.is_none(),
             "a non-preview job cannot switch routes"
         );
+    }
+}
+
+#[tokio::test]
+async fn provider_drill_switch_after_claim_preserves_running_preview_and_single_hold() {
+    use crate::providers::{DrillAction, DrillRecord};
+    let store =
+        LocalArtifacts::new(std::env::temp_dir().join(format!("quya-drill-{}", Uuid::new_v4())));
+    let worker = Worker::with_store(
+        PgPool::connect_lazy_with(PgConnectOptions::new()),
+        MockProvider,
+        store.clone(),
+    );
+    let owner = Uuid::new_v4();
+    let mut record = DrillRecord::run(None, DrillAction::Check).await.unwrap();
+    for (action, user, expected) in [
+        (DrillAction::Timeout, owner, MockB),
+        (DrillAction::Check, Uuid::new_v4(), MockA),
+        (DrillAction::Undo, owner, MockA),
+        (DrillAction::Http503, owner, MockB),
+    ] {
+        let mut job = queued("music");
+        let (id, hold) = (job.id, Uuid::new_v4());
+        job.user_id = user;
+        job.freeze_id = Some(hold);
+        let input = synthetic_preview("fast").to_string();
+        job.prompt = Some(input.clone());
+        job.configure_recovery::<MockProvider>();
+        assert_eq!(job.advance(Action::Claim), Some(LEASE_SECONDS));
+        assert_eq!(job.status, Running);
+        record = DrillRecord::run(Some(&record), action).await.unwrap();
+        let trace = Trace {
+            standby_for: (record.active == MockB).then_some(owner),
+            ..Trace::default()
+        };
+        let outcome = worker.execute(&mut job, &trace).await.unwrap().unwrap();
+        assert_eq!(
+            trace.stages.into_inner().unwrap(),
+            [Preparing, Rendering, Saving]
+        );
+        assert_eq!(job.advance(outcome), Some(0));
+        assert_eq!(job.advance(complete()), None);
+        assert_eq!((job.id, job.freeze_id, job.attempts), (id, Some(hold), 1));
+        assert_eq!((job.status, job.cost_credits), (Succeeded, 5));
+        assert_eq!(job.recovery.unwrap().provider, expected);
+        assert_eq!(job.prompt.as_ref().unwrap(), &input);
+        let request = preview_request(id, &input).unwrap().0;
+        let local = crate::providers::LocalMusicProvider {
+            route: expected,
+            scenario: None,
+            attempt: 1,
+        };
+        let bytes = store.read(id, 1).await.unwrap();
+        assert!(
+            bytes
+                == local
+                    .generate_music(&request.prompt)
+                    .await
+                    .unwrap()
+                    .output
+                    .bytes
+        );
+        store.discard(id, 1).await.unwrap();
     }
 }

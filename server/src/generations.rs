@@ -2,11 +2,14 @@
 //! one database commit, with the existing leased queue between them.
 mod attachment;
 mod batch;
+mod drill;
 mod profiles;
 pub use attachment::GenerationAttachment;
 pub use batch::{
     GenerationAction, GenerationBatch, GenerationItem, GenerationOutcome, GenerationReceipt,
 };
+pub(crate) use drill::drill_standby;
+pub use drill::{DrillTask, ProviderDrill, RunDrill};
 pub use profiles::{
     DefaultProviderProfile, DeleteProviderProfile, DeletedProviderProfile,
     DuplicateProviderProfile, ProviderProfileCopy, ProviderProfiles, RenameProviderProfile,
@@ -304,6 +307,8 @@ pub enum GenerationError {
     InvalidResumeTime,
     #[error("Only queued generations can be reprioritized")]
     NotReorderable,
+    #[error("Provider drill changed")]
+    DrillConflict,
     #[error("The generation queue changed")]
     QueueConflict,
 }

@@ -6,6 +6,7 @@ import type { ProjectLanguage } from './projects'
 import { isProviderHealth, providerHealthCopy, providerHealthPath } from './providerHealth'
 import type { ProviderHealth } from './providerHealth'
 import { useWorkspaceApi } from './WorkspaceApi'
+import { ProviderDrillPanel } from './ProviderDrillPanel'
 import './providerSettings.css'
 
 type CheckResult = ProviderHealth | 'network' | 'timeout'
@@ -100,6 +101,7 @@ export function ProviderSettings({ session, setSession }: {
             <li key={model.id}><strong>{copy[model.capability]}</strong><code>{model.id}</code></li>
           ))}</ul>)}
       </section>
+      <ProviderDrillPanel api={api} lang={lang} />
     </main>
   )
 }

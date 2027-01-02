@@ -14,8 +14,8 @@ use quya_server::{
         CancelQueuedGenerations, DefaultProviderProfile, DeleteProviderProfile,
         DeletedProviderProfile, DuplicateProviderProfile, Generation, GenerationAttachment,
         GenerationBatch, GenerationError, GenerationHistory, GenerationQueue, GenerationReceipt,
-        ProviderProfileCopy, ProviderProfiles, QueueCancellation, QueueRetry,
-        RenameProviderProfile, ReorderGeneration, RetryFailedGenerations, SetQueuePause,
+        ProviderDrill, ProviderProfileCopy, ProviderProfiles, QueueCancellation, QueueRetry,
+        RenameProviderProfile, ReorderGeneration, RetryFailedGenerations, RunDrill, SetQueuePause,
         SubmitGeneration,
     },
 };
@@ -26,6 +26,7 @@ use crate::{ApiError, AppState, ErrorResponse};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/providers/drill", get(drill).post(run_drill))
         .route("/provider-profiles", get(profiles))
         .route("/provider-profiles/default", post(set_default_profile))
         .route("/provider-profiles/copies", get(profile_copies))
@@ -93,6 +94,11 @@ impl From<GenerationError> for ApiError {
                 StatusCode::CONFLICT,
                 "generation_not_reorderable",
                 "Only queued jobs can be reprioritized / 仅可调整排队任务 / 僅可調整排隊任務",
+            ),
+            GenerationError::DrillConflict => Self::new(
+                StatusCode::CONFLICT,
+                "provider_drill_conflict",
+                "Refresh the drill before switching. / 请刷新演练后再切换。 / 請重新整理演練後再切換。",
             ),
             GenerationError::QueueConflict => Self::new(
                 StatusCode::CONFLICT,
@@ -373,4 +379,24 @@ pub(super) async fn audio(
         bytes,
     )
         .into_response())
+}
+
+/// Read the current account's recent mock checks and previews.
+#[utoipa::path(get, path="/providers/drill",
+    responses((status=200, body=ProviderDrill), (status=401, body=ErrorResponse)),
+    security(("bearerAuth"=[])))]
+pub(super) async fn drill(Session(repo): Session) -> Result<Json<ProviderDrill>, ApiError> {
+    Ok(Json(repo.provider_drill(None).await?))
+}
+
+/// Probe both local providers and atomically record the routing decision.
+#[utoipa::path(post, path="/providers/drill", request_body=RunDrill,
+    responses((status=200, body=ProviderDrill), (status=400, body=ErrorResponse),
+        (status=401, body=ErrorResponse), (status=409, body=ErrorResponse)),
+    security(("bearerAuth"=[])))]
+pub(super) async fn run_drill(
+    Session(repo): Session,
+    payload: Payload<RunDrill>,
+) -> Result<Json<ProviderDrill>, ApiError> {
+    Ok(Json(repo.provider_drill(Some(body(payload)?)).await?))
 }

@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { act, h, mount, ProjectLibrary, RequestError, useWorkspaceApi } from './render.mjs'
-import { archive, example, releaseExample } from '../projectArchiveFixture.mjs'
+import { archive, backupArchive, backupExample, example, releaseExample } from '../projectArchiveFixture.mjs'
 import { exportCopy, readTarEntries } from '../../src/projectExport.ts'
 import { releasePackageCopy } from '../../src/releasePackageCopy.ts'
+import { projectBackupCopy } from '../../src/projectBackupCopy.ts'
 
-function setup(t) {
+function setup(t, endpoint = 'export') {
   const ui = mount(t)
-  const state = { calls: [], account: 'a', blob: archive(), downloads: [], revoked: [] }
+  const state = { calls: [], requests: [], account: 'a', blob: archive(), downloads: [], revoked: [] }
   const api = async (url, options) => {
     if (url.startsWith('/api/projects?')) return [{ id: 'p1', user_id: state.account, name: 'Sea / 夜', description: '' }]
     if (url.startsWith('/api/project-templates?')) return []
-    assert.equal(url, '/api/projects/p1/export')
+    state.requests.push([url, options?.method ?? 'GET'])
+    assert.equal(url, '/api/projects/p1/' + endpoint)
     assert.equal(options.responseType, 'blob')
     assert.equal(options.redirect, 'error')
     state.calls.push(options.signal)
@@ -50,7 +52,14 @@ function setup(t) {
     }
     assert.ok(ui.container.textContent.includes(text), 'Expected ' + text)
   }
-  return { ...ui, has, change, language, state, waitFor, show: () => ui.render(h(ProjectLibrary, { api, key: state.account })) }
+  const choose = file => act(async () => {
+    const input = ui.container.findAll('INPUT').find(element => element.type === 'file')
+    assert.ok(input, 'Backup input')
+    assert.equal(input.getAttribute('disabled'), null)
+    input.files = [file]
+    input.emit('change')
+  })
+  return { ...ui, has, change, choose, language, state, waitFor, show: () => ui.render(h(ProjectLibrary, { api, key: state.account })) }
 }
 
 test('release package exports the selected mock versions, preserving manual prompts across languages', async t => {
@@ -253,7 +262,7 @@ test('project export drops late results on closing, switching accounts and movin
   }
 })
 
-test('project export rejects HTTP partial content and unexpected media types before reading an archive', async t => {
+test('project export and backup reject HTTP partial content and unexpected media types before reading an archive', async t => {
   const view = mount(t)
   let api
   function Client() {
@@ -265,11 +274,149 @@ test('project export rejects HTTP partial content and unexpected media types bef
   let status = 206
   let type = 'application/x-tar'
   t.mock.method(globalThis, 'fetch', async () => new Response(file, { status, headers: { 'Content-Type': type } }))
-  const read = () => api('/api/projects/p1/export', { responseType: 'blob' })
-  await assert.rejects(read(), TypeError)
-  status = 200
-  type = 'application/json'
-  await assert.rejects(read(), TypeError)
-  type = 'application/x-tar'
-  assert.equal((await read()).size, file.size)
+  for (const endpoint of ['export', 'backup']) {
+    const read = () => api('/api/projects/p1/' + endpoint, { responseType: 'blob' })
+    status = 206
+    await assert.rejects(read(), TypeError)
+    status = 200
+    type = 'application/json'
+    await assert.rejects(read(), TypeError)
+    type = 'application/x-tar'
+    assert.equal((await read()).size, file.size)
+  }
+})
+
+test('project backup in English exports, verifies, reopens, restores 11 isolated entries and undoes the drill', async t => {
+  const { show, state, click, button, has, container, waitFor, choose, change } = setup(t, 'backup')
+  state.blob = backupArchive()
+  await show()
+  await click('Backup & restore drill')
+  assert.equal(state.requests.length, 0)
+  assert.ok(!has('Run restore drill'))
+  await click('Create snapshot')
+  await waitFor('Integrity verified')
+  assert.match(container.textContent, /Backup format v1.*Manifest SHA-256.*history.json.*Draft revisions4.*Editable drafts1.*Attachments1/)
+  await click('Download snapshot')
+  assert.deepEqual(state.downloads, [['quya-backup-10000000-0000-4000-8000-000000000020.tar', 'blob:synthetic-export']])
+  assert.equal(state.file, state.blob)
+  await click('Close backup')
+  await click('Backup & restore drill')
+  assert.ok(!has('Download snapshot'))
+  await choose(state.file)
+  await waitFor('Integrity verified')
+  await click('Verify integrity')
+  await waitFor('Integrity verified')
+  await act(async () => {
+    const run = button('Run restore drill')
+    run.emit('click')
+    run.emit('click')
+  })
+  await waitFor('Restore drill passed')
+  assert.match(container.textContent, /Restored 11 entries.*Isolated namespace.*drill-[a-f0-9-]+.*Draft head · R2.*Melody notes · 1.*Synthetic tide.*R5 ← R2 \+ R3/)
+  assert.notEqual(button('Create snapshot').getAttribute('disabled'), null)
+  const selector = container.findAll('SELECT').find(item => item.getAttribute('aria-label') === 'Inspect restored version')
+  const generated = selector.options[1].getAttribute('value') ?? selector.options[1].value
+  await change('SELECT', 'Inspect restored version', generated)
+  assert.match(container.textContent, /Generation job · R2.*drill-[a-f0-9-]+\/job\/job/)
+  await click('Undo restore')
+  assert.match(container.textContent, /Restore undone. Removed 11 isolated entries/)
+  assert.doesNotMatch(container.textContent, /Isolated namespace|Inspect restored version|Restore drill passed/)
+  assert.ok(has('Run restore drill'))
+  assert.deepEqual(state.requests, [['/api/projects/p1/backup', 'GET']])
+})
+
+test('project backup rejects corruption, incompatible versions and wrong projects without writing, then retries locally', async t => {
+  const { show, state, click, has, container, choose, waitFor } = setup(t, 'backup')
+  await show()
+  await click('Backup & restore drill')
+  await choose(backupArchive())
+  await waitFor('Integrity verified')
+  const allocate = t.mock.method(globalThis.crypto, 'randomUUID')
+  for (const [file, message] of [
+    [backupArchive().slice(0, 1024), 'Snapshot damaged or incomplete'],
+    [backupArchive(undefined, meta => { meta.version = 2 }), 'Incompatible backup version'],
+    [backupArchive(backupExample('p2')), 'belongs to another project'],
+  ]) {
+    await choose(file)
+    await waitFor(message)
+    assert.match(container.textContent, /Nothing was restored/)
+    assert.ok(!has('Run restore drill') && !has('Download snapshot'))
+    assert.doesNotMatch(container.textContent, /Integrity verified|Isolated namespace/)
+  }
+  assert.equal(allocate.mock.callCount(), 0)
+  await choose(backupArchive())
+  await waitFor('Integrity verified')
+  await click('Run restore drill')
+  await waitFor('Restore drill passed')
+  assert.equal(allocate.mock.callCount(), 1)
+  assert.deepEqual(state.requests, [])
+})
+
+test('project backup translates the same snapshot, namespace and undo without another request', async t => {
+  const { show, state, click, language, container, waitFor } = setup(t, 'backup')
+  for (const copy of Object.values(projectBackupCopy)) {
+    assert.deepEqual(Object.keys(copy).sort(), Object.keys(projectBackupCopy.en).sort())
+    assert.ok(Object.values(copy).every(text => text.trim()))
+  }
+  state.blob = backupArchive()
+  await show()
+  await language('zh-CN')
+  await click('备份与恢复演练')
+  await click('创建快照')
+  await waitFor('完整性校验通过')
+  await click('运行恢复演练')
+  await waitFor('恢复演练成功')
+  assert.match(container.textContent, /已恢复 11 条记录.*隔离命名空间.*查看恢复的版本.*撤销恢复/)
+  const namespace = container.textContent.match(/drill-[a-f0-9-]+/)[0]
+  await language('zh-TW')
+  assert.match(container.textContent, /完整性驗證通過.*還原演練成功.*已還原 11 筆記錄.*隔離命名空間.*檢視還原的版本/)
+  assert.ok(container.textContent.includes(namespace))
+  await click('撤銷還原')
+  assert.match(container.textContent, /清除 11 筆隔離記錄/)
+  assert.equal(state.calls.length, 1)
+})
+
+test('project backup aborts a late export and removes the isolated copy on close', async t => {
+  const { show, state, click, container, waitFor, has, choose } = setup(t, 'backup')
+  const pending = Promise.withResolvers()
+  state.blob = pending.promise
+  await show()
+  await click('Backup & restore drill')
+  await click('Create snapshot')
+  await click('Close backup')
+  assert.ok(state.calls[0].aborted)
+  await click('Backup & restore drill')
+  await act(async () => pending.resolve(backupArchive()))
+  assert.ok(!has('Run restore drill'))
+  await choose(backupArchive())
+  await waitFor('Integrity verified')
+  await click('Run restore drill')
+  await waitFor('Restore drill passed')
+  await click('Close backup')
+  await click('Backup & restore drill')
+  assert.doesNotMatch(container.textContent, /Integrity verified|Isolated namespace|Restore drill passed/)
+  assert.ok(!has('Undo restore'))
+})
+
+test('project backup blocks a second root before enabling restore and accepts a corrected file', async t => {
+  const { show, click, choose, waitFor, has, container, state } = setup(t, 'backup')
+  await show()
+  await click('Backup & restore drill')
+  const docs = backupExample()
+  docs['history.json'][1].parent_revision = null
+  const allocate = t.mock.method(globalThis.crypto, 'randomUUID')
+  await choose(backupArchive(docs))
+  await waitFor('Snapshot damaged or incomplete')
+  assert.match(container.textContent, /Nothing was restored/)
+  assert.ok(!has('Run restore drill') && !has('Download snapshot'))
+  assert.equal(allocate.mock.callCount(), 0)
+  docs['history.json'][1].parent_revision = 1
+  await choose(backupArchive(docs))
+  await waitFor('Integrity verified')
+  await click('Run restore drill')
+  await waitFor('Restored 11 entries')
+  await click('Undo restore')
+  assert.match(container.textContent, /Removed 11 isolated entries/)
+  assert.equal(allocate.mock.callCount(), 1)
+  assert.deepEqual(state.requests, [])
 })
